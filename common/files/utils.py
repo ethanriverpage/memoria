@@ -21,7 +21,7 @@ from typing import Optional, Union
 
 import magic
 
-from common.files.types import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from common.files.types import ALL_EXTENSIONS, AUDIO_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -291,24 +291,17 @@ def batch_correct_extensions(
             detected_ext = MIME_TO_EXTENSION.get(mime)
 
             if detected_ext and detected_ext != original_ext:
-                # Check for cross-category conversion (e.g., image -> video)
-                original_is_image = original_ext in IMAGE_EXTENSIONS
-                original_is_video = original_ext in VIDEO_EXTENSIONS
+                # Photos and videos do get mislabelled as each other. Audio is left
+                # alone: audio and video share containers such as MP4.
                 original_is_audio = original_ext in AUDIO_EXTENSIONS
-                detected_is_image = detected_ext in IMAGE_EXTENSIONS
-                detected_is_video = detected_ext in VIDEO_EXTENSIONS
                 detected_is_audio = detected_ext in AUDIO_EXTENSIONS
 
-                # Only allow same-category corrections
-                same_category = (
-                    (original_is_image and detected_is_image)
-                    or (original_is_video and detected_is_video)
-                    or (original_is_audio and detected_is_audio)
-                )
-
-                if not same_category:
+                if (
+                    original_ext not in ALL_EXTENSIONS
+                    or original_is_audio != detected_is_audio
+                ):
                     logger.debug(
-                        f"Skipping cross-category extension correction for {file_path.name}: "
+                        f"Skipping extension correction for {file_path.name}: "
                         f"{original_ext} -> {detected_ext}"
                     )
                     continue

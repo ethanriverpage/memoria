@@ -6,6 +6,7 @@ file extensions based on actual file content using python-magic.
 """
 
 from pathlib import Path
+from unittest.mock import patch
 
 from common.files.utils import batch_correct_extensions
 from tests.fixtures.media_samples import MINIMAL_JPEG, MINIMAL_PNG, MINIMAL_MP4
@@ -80,17 +81,37 @@ class TestBatchCorrectExtensions:
         assert len(result) == 1
         assert str(wrong_jpeg) in result
 
-    def test_cross_category_not_corrected(self, tmp_path: Path):
-        """Test that cross-category corrections are skipped (video extension on image)."""
-        # Create a JPEG with video extension - should not be corrected
-        cross_category_file = tmp_path / "video.mp4"
-        cross_category_file.write_bytes(MINIMAL_JPEG)
+    def test_photo_with_video_extension_corrected(self, tmp_path: Path):
+        """A photo saved with a video extension becomes a photo again."""
+        mislabelled = tmp_path / "video.mov"
+        mislabelled.write_bytes(MINIMAL_JPEG)
 
-        result = batch_correct_extensions([cross_category_file])
+        result = batch_correct_extensions([mislabelled])
 
-        # Cross-category corrections are prevented, file should remain unchanged
-        assert result == {}
-        assert cross_category_file.exists()
+        assert result == {str(mislabelled): str(tmp_path / "video.jpg")}
+        assert (tmp_path / "video.jpg").exists()
+
+    def test_video_with_photo_extension_corrected(self, tmp_path: Path):
+        """A video saved with a photo extension becomes a video again."""
+        mislabelled = tmp_path / "photo.jpg"
+        mislabelled.write_bytes(b"content")
+
+        with patch("common.files.utils.magic.from_file", return_value="video/webm"):
+            result = batch_correct_extensions([mislabelled])
+
+        assert result == {str(mislabelled): str(tmp_path / "photo.webm")}
+
+    def test_audio_and_video_not_swapped(self, tmp_path: Path):
+        """Audio and video share containers, so neither replaces the other."""
+        audio = tmp_path / "voice.m4a"
+        video = tmp_path / "clip.mp4"
+        audio.write_bytes(b"content")
+        video.write_bytes(b"content")
+
+        with patch("common.files.utils.magic.from_file", return_value="video/mp4"):
+            assert batch_correct_extensions([audio]) == {}
+        with patch("common.files.utils.magic.from_file", return_value="audio/mp4"):
+            assert batch_correct_extensions([video]) == {}
 
     def test_nonexistent_file_skipped(self, tmp_path: Path):
         """Test that nonexistent files are skipped without error."""
