@@ -10,6 +10,8 @@ Also provides file iteration matching the upload-only flow so tagging sees
 exactly what files were uploaded.
 """
 
+import base64
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -237,6 +239,18 @@ def _build_local_file_key(file_path: Path) -> tuple:
         return (file_path.name.lower(), 0)
 
 
+def _immich_checksum(file_path: Path) -> Optional[str]:
+    """Return a file's SHA-1 in the base64 form Immich reports."""
+    digest = hashlib.sha1()
+    try:
+        with open(file_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return base64.b64encode(digest.digest()).decode("ascii")
+
+
 def _build_asset_key(asset: Dict[str, Any]) -> tuple:
     """Build lookup key for an Immich asset.
 
@@ -256,7 +270,7 @@ def _build_asset_key(asset: Dict[str, Any]) -> tuple:
 
     # Get file size - try various field names
     size = (
-        asset.get("exifInfo", {}).get("fileSizeInBytes")
+        (asset.get("exifInfo") or {}).get("fileSizeInBytes")
         or asset.get("fileSizeInBytes")
         or asset.get("fileSize")
         or asset.get("size")
@@ -270,10 +284,11 @@ def match_local_files_to_assets(
     local_files: List[Path],
     immich_assets: List[Dict[str, Any]],
 ) -> Dict[Path, str]:
-    """Match local files to Immich assets by filename and size.
+    """Match local files to Immich assets by checksum, or filename and size.
 
-    Uses (filename, size) as the primary matching key. For ambiguous
-    matches (same name+size), logs a warning and uses the first match.
+    The checksum also covers assets Immich has not finished analyzing (no size
+    yet) or already had under another name. For ambiguous (filename, size)
+    matches, logs a warning and uses the first match.
 
     Args:
         local_files: List of local file paths
@@ -290,12 +305,24 @@ def match_local_files_to_assets(
             asset_lookup[key] = []
         asset_lookup[key].append(asset)
 
+    checksum_lookup = {
+        asset["checksum"]: asset["id"]
+        for asset in immich_assets
+        if asset.get("checksum")
+    }
+
     # Match local files
     matched: Dict[Path, str] = {}
     unmatched: List[Path] = []
     ambiguous: List[Path] = []
 
     for file_path in local_files:
+        if checksum_lookup:
+            asset_id = checksum_lookup.get(_immich_checksum(file_path))
+            if asset_id:
+                matched[file_path] = asset_id
+                continue
+
         key = _build_local_file_key(file_path)
         candidates = asset_lookup.get(key, [])
 

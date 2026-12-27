@@ -15,6 +15,9 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+# Largest page the metadata search accepts
+SEARCH_PAGE_SIZE = 1000
+
 # Default platform tag colors (match standalone/test_immich_api.py PLATFORM_TAGS)
 DEFAULT_PLATFORM_COLORS: Dict[str, str] = {
     "Google": "#34A853",
@@ -417,7 +420,32 @@ class ImmichAPIClient:
         if not album_detail:
             return []
 
-        return album_detail.get("assets", [])
+        if "assets" in album_detail:
+            return album_detail["assets"]
+
+        # Newer Immich versions leave the assets out of the album details
+        return self._search_album_assets(album["id"])
+
+    def _search_album_assets(self, album_id: str) -> List[Dict[str, Any]]:
+        """List all assets in an album through the paged metadata search."""
+        assets: List[Dict[str, Any]] = []
+        page = 1
+        while True:
+            response = self._request(
+                "POST",
+                "/search/metadata",
+                json={
+                    "albumIds": [album_id],
+                    "page": page,
+                    "size": SEARCH_PAGE_SIZE,
+                    "withExif": True,
+                },
+            )
+            result = response.json()["assets"]
+            assets.extend(result["items"])
+            if not result["items"] or not result.get("nextPage"):
+                return assets
+            page = int(result["nextPage"])
 
     # -------------------------------------------------------------------------
     # Asset Search (fallback)

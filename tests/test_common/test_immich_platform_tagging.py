@@ -178,6 +178,25 @@ class TestImmichAPIClient:
         assert result[0]["id"] == "asset1"
 
     @patch("common.upload.immich_api.requests.request")
+    def test_get_album_assets_without_album_listing(
+        self, mock_request, client, mock_response
+    ):
+        """Immich v4 omits assets from the album, so all search pages are read."""
+        mock_request.side_effect = [
+            mock_response(200, [{"id": "album1", "albumName": "Google/user/photos"}]),
+            mock_response(200, {"id": "album1", "assetCount": 2}),
+            mock_response(200, {"assets": {"items": [{"id": "a1"}], "nextPage": "2"}}),
+            mock_response(200, {"assets": {"items": [{"id": "a2"}], "nextPage": None}}),
+        ]
+
+        result = client.get_album_assets("Google/user/photos")
+
+        assert [asset["id"] for asset in result] == ["a1", "a2"]
+        searches = [call.kwargs["json"] for call in mock_request.call_args_list[2:]]
+        assert [search["page"] for search in searches] == [1, 2]
+        assert all(search["albumIds"] == ["album1"] for search in searches)
+
+    @patch("common.upload.immich_api.requests.request")
     def test_get_album_assets_not_found(self, mock_request, client, mock_response):
         """get_album_assets returns empty list when album not found."""
         mock_request.return_value = mock_response(200, [])
@@ -460,6 +479,23 @@ class TestAssetMatching:
 
         assert test_file in result
         assert result[test_file] == "asset123"
+
+    def test_match_by_checksum(self, tmp_path):
+        """Matches assets that have another name and no size yet."""
+        from common.upload.platform_tagging import match_local_files_to_assets
+
+        file1 = tmp_path / "photo1.jpg"
+        file1.write_bytes(b"abc")
+        immich_assets = [
+            {
+                "id": "asset1",
+                "originalFileName": "other.jpg",
+                "checksum": "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=",
+                "exifInfo": None,
+            },
+        ]
+
+        assert match_local_files_to_assets([file1], immich_assets) == {file1: "asset1"}
 
     def test_match_empty_files(self, tmp_path):
         """match_local_files_to_assets handles empty file list."""
