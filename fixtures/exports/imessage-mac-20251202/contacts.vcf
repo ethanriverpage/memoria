@@ -1,0 +1,49 @@
+BEGIN:VCARD
+VERSION:3.0
+N:Blake;Jordan;;;
+FN:Jordan Blake
+EMAIL;type=INTERNET;type=HOME;type=pref:jordan_blake@example.com
+TEL;type=CELL;type=VOICE;type=pref:+14045550101
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Whitfield;Sam;;;
+FN:Sam Whitfield
+EMAIL;type=INTERNET;type=HOME;type=pref:sam_whitfield@example.com
+TEL;type=CELL;type=VOICE;type=pref:+12125550102
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Nguyen;Casey;;;
+FN:Casey Nguyen
+EMAIL;type=INTERNET;type=HOME;type=pref:casey_nguyen@example.com
+TEL;type=CELL;type=VOICE;type=pref:+13105550103
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Ellis;Morgan;;;
+FN:Morgan Ellis
+EMAIL;type=INTERNET;type=HOME;type=pref:morgan_ellis@example.com
+TEL;type=CELL;type=VOICE;type=pref:+16175550104
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Brooks;Taylor;;;
+FN:Taylor Brooks
+EMAIL;type=INTERNET;type=HOME;type=pref:taylor_brooks@example.com
+TEL;type=CELL;type=VOICE;type=pref:+14045550105
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Okafor;Riley;;;
+FN:Riley Okafor
+EMAIL;type=INTERNET;type=HOME;type=pref:riley_okafor@example.com
+TEL;type=CELL;type=VOICE;type=pref:+12125550106
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Santos;Jamie;;;
+FN:Jamie Santos
+EMAIL;type=INTERNET;type=HOME;type=pref:jamie_santos@example.com
+TEL;type=CELL;type=VOICE;type=pref:+13105550107
+END:VCARD

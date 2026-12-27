@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0020.MOV",
+  "description": "",
+  "imageViews": "25",
+  "creationTime": {
+    "timestamp": "1642780978",
+    "formatted": "Jan 21, 2022, 4:02:58 PM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1642773778",
+    "formatted": "Jan 21, 2022, 2:02:58 PM UTC"
+  },
+  "geoData": {
+    "latitude": 41.8826,
+    "longitude": -87.6226,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 41.8826,
+    "longitude": -87.6226,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1Qipps66Q7t8xAx6yRYY99d7jbrRr1zCJtaWkkP9trDKGbrBgEL133w29nTDhUjs",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

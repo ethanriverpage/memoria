@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0046.JPG",
+  "description": "",
+  "imageViews": "35",
+  "creationTime": {
+    "timestamp": "1724830362",
+    "formatted": "Aug 28, 2024, 7:32:42 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1724823162",
+    "formatted": "Aug 28, 2024, 5:32:42 AM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1Qip1874XJhU3gT3AzTtWpXLS8uQYXNFNVyqJ-Fbpr_cgXdYqFTYUs8E_yzPdLJE",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

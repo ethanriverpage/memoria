@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0036.MOV",
+  "description": "",
+  "imageViews": "27",
+  "creationTime": {
+    "timestamp": "1696582384",
+    "formatted": "Oct 6, 2023, 8:53:04 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1696575184",
+    "formatted": "Oct 6, 2023, 6:53:04 AM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipF0Bz9Z10cYKWqte5yxn640eU3X_f2V2aQ2wWKmS5FNesh7D_hRr3dnYjqrXy",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

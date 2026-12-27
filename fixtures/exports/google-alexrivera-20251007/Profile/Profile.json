@@ -1,0 +1,12 @@
+{
+  "name": {
+    "givenName": "Alex",
+    "formattedName": "Alex Rivera"
+  },
+  "displayName": "Alex Rivera",
+  "emails": [
+    {
+      "value": "alexrivera@example.com"
+    }
+  ]
+}

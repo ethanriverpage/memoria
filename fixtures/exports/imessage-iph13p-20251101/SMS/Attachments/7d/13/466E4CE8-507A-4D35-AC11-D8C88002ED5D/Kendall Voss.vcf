@@ -1,0 +1,7 @@
+BEGIN:VCARD
+VERSION:3.0
+N:Voss;Kendall;;;
+FN:Kendall Voss
+EMAIL;type=INTERNET;type=HOME;type=pref:kendall_voss@example.com
+TEL;type=CELL;type=VOICE;type=pref:+16175550120
+END:VCARD

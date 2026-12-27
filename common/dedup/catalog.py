@@ -15,6 +15,7 @@ from common.dedup.hashing import (
     compute_content_hash,
     compute_perceptual_hash_with_dims,
     get_media_dimensions,
+    is_fuzzy_matchable,
     is_supported_for_perceptual_hashing,
 )
 from common.output.progress import PHASE_CATALOG, futures_progress
@@ -148,7 +149,11 @@ def catalog_from_preprocessed(
                 pass
 
         # If we need perceptual hash but don't have it, queue for computation
-        if use_perceptual and perceptual_hash is None:
+        if (
+            use_perceptual
+            and perceptual_hash is None
+            and is_fuzzy_matchable(source_path)
+        ):
             entries_needing_hashes.append((entry, source_path))
             continue
 
@@ -182,7 +187,7 @@ def catalog_from_preprocessed(
                     source_path,
                     input_path,
                     processor_name,
-                    use_perceptual,
+                    use_perceptual and is_fuzzy_matchable(source_path),
                     db_path,
                     metadata_extractor,
                     export_username,
@@ -239,6 +244,10 @@ def _build_catalog_entry_from_metadata(
         for key in ["albums", "sender", "conversation", "timestamp", "content", "gps"]:
             if key in entry:
                 metadata[key] = entry[key]
+
+    # Carry Live Photo pairing through to the dedup service
+    if entry.get("live_photo_pair_keys"):
+        metadata.setdefault("live_photo_pair_keys", entry["live_photo_pair_keys"])
 
     # Inject export-level username if not already provided by the extractor
     # This ensures secondary sources have usernames for relative-path formatting
@@ -563,7 +572,7 @@ def catalog_media_files(
                 fp,
                 input_path,
                 processor_name,
-                use_perceptual,
+                use_perceptual and is_fuzzy_matchable(fp),
                 metadata_extractor,
                 db_path,
             ): fp

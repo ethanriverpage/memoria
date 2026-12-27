@@ -707,8 +707,8 @@ class IMessagePreprocessor(PreprocessorBase):
             # Determine conversation info
             chat_style = row["chat_style"] or 45  # Default to DM if not specified
             conversation_type = self._get_conversation_type(chat_style)
-            chat_name = row["chat_display_name"] or row["chat_identifier"]
-            chat_identifier = row["chat_identifier"]
+            chat_identifier = row["chat_identifier"] or row["chat_guid"]
+            chat_name = row["chat_display_name"] or chat_identifier
 
             # Resolve sender
             # For outgoing messages, use "me" since we don't have the owner's name
@@ -1163,6 +1163,15 @@ class IMessagePreprocessor(PreprocessorBase):
             all_attachments.extend(attachments)
             with self.stats_lock:
                 self.stats["exports_processed"] += 1
+
+        if len(results) < len(self.export_paths):
+            # Carrying on would silently leave out every photo in that export
+            logger.error(
+                "Could not read %d of %d iMessage databases",
+                len(self.export_paths) - len(results),
+                len(self.export_paths),
+            )
+            return False
 
         self.stats["total_attachments"] = len(all_attachments)
         logger.info("Found %d total attachments", len(all_attachments))

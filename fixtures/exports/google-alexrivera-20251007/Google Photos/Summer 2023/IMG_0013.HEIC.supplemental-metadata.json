@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0013.HEIC",
+  "description": "",
+  "imageViews": "36",
+  "creationTime": {
+    "timestamp": "1620277368",
+    "formatted": "May 6, 2021, 5:02:48 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1620270168",
+    "formatted": "May 6, 2021, 3:02:48 AM UTC"
+  },
+  "geoData": {
+    "latitude": 40.7829,
+    "longitude": -73.9654,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 40.7829,
+    "longitude": -73.9654,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1Qip06n0Z4BZ_38BLfBdun1GXKeztbe5cdT4-p8dFfVYRS2LgLFDwAfKcjj8zjpR",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

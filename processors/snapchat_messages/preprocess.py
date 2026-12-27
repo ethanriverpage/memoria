@@ -18,7 +18,7 @@ import re
 
 from common.detection import DetectionResult
 from common.files.scanner import iter_files
-from common.files.types import get_media_type, MediaType
+from common.files.types import ALL_MEDIA_EXTENSIONS, MediaType, get_media_type
 from common.output.logging import get_processor_logger
 from common.output.summary import print_preprocessing_stats
 from common.preprocess.context_mergers import merge_snapchat_context
@@ -298,6 +298,12 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
                     "UNKNOWN_FILE", filename, "File type could not be determined"
                 )
                 logger.warning("Unknown file type: %s", filename)
+                if file_path.suffix.lower() in ALL_MEDIA_EXTENSIONS:
+                    self.failure_tracker.add_orphaned_media(
+                        media_path=file_path,
+                        reason="Unrecognized filename",
+                        context={"original_location": str(file_path)},
+                    )
                 continue
 
             # Get file modification time (key for matching media with overlays)
@@ -574,11 +580,17 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
                     if not source_path.exists():
                         continue
 
+                    # The overlay was matched to the message's one video, so photos
+                    # sent along with it must not get it
+                    has_overlay = get_media_type(media_file) == MediaType.VIDEO
+
                     # Build context with messages list for merging
                     context = {
                         "messages": [msg_context.copy()],
-                        "overlay_file": overlay_file,
-                        "overlay_source_path": overlay_source_path,
+                        "overlay_file": overlay_file if has_overlay else None,
+                        "overlay_source_path": (
+                            overlay_source_path if has_overlay else None
+                        ),
                         "primary_created": msg_context.get("created"),
                     }
 
@@ -624,9 +636,9 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
                 created_date = None
                 mtime = file_info.get("mtime")
                 if mtime:
-                    created_date = datetime.fromtimestamp(mtime).strftime(
-                        "%Y-%m-%d %H:%M:%S UTC"
-                    )
+                    created_date = datetime.fromtimestamp(
+                        mtime, tz=timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M:%S UTC")
                 else:
                     created_date = file_info.get("date")
 

@@ -234,7 +234,7 @@ google-username-YYYYMMDD/
 ### Required Elements
 
 - `Voice/Calls/` directory
-- HTML conversation files (format: `+XXXXXXXXXX - Text - YYYY-MM-DDTHH_MM_SSZ.html`)
+- HTML conversation files (format: `<number or contact name> - Text - YYYY-MM-DDTHH_MM_SSZ.html` or `Group Conversation - YYYY-MM-DDTHH_MM_SSZ.html`)
 - Media files within the Calls directory
 
 ### Issues
@@ -388,7 +388,7 @@ google-username-YYYYMMDD/
             └── user_info.json
 ```
 
-**Note:** Unlike some Google exports, Google Chat data is typically NOT nested inside a `Takeout/` directory.
+**Note:** The `Google Chat/` folder may also be inside a `Takeout/` directory. Both layouts are detected.
 
 ### Schema: messages.json
 

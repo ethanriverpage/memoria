@@ -2,7 +2,7 @@
 """Filename generation and sanitization utilities."""
 
 import re
-from typing import Optional, Set
+from typing import Iterable, Optional, Set
 
 from common.text.parse import parse_timestamp_flexible
 from common.validation.invariants import InvariantViolation
@@ -107,6 +107,26 @@ class FilenameGenerator:
 
         base = f"{base}{extension}"
         return self._ensure_unique(base, extension)
+
+    def generate_base(
+        self,
+        timestamp_str: Optional[str],
+        extensions: Iterable[str],
+        content_hash: Optional[str] = None,
+    ) -> str:
+        """Generate one name (without extension) that is free for every extension.
+
+        Used for files that must share a name, such as the still and video of a
+        Live Photo. All resulting filenames are reserved.
+        """
+        wanted = list(extensions)
+        while True:
+            name = self.generate(timestamp_str, wanted[0], content_hash=content_hash)
+            base = name[: -len(wanted[0])] if wanted[0] else name
+            others = {f"{base}{ext}" for ext in wanted[1:]} - {name}
+            if not others & self.used_filenames:
+                self.used_filenames |= others
+                return base
 
     def _parse_date(self, timestamp_str: Optional[str]) -> str:
         """Parse canonical ISO 8601 timestamp to YYYYMMDD format.

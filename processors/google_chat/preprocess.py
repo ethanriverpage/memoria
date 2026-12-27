@@ -16,7 +16,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
 from collections import defaultdict
 
-from common.detection import resolve_username, detect_from_dirname, DetectionResult
+from common.detection import (
+    DetectionResult,
+    detect_from_dirname,
+    find_google_path,
+    resolve_username,
+)
 from common.files.scanner import iter_subdirs, iter_files
 from common.files.types import ALL_MEDIA_EXTENSIONS
 from common.output.logging import get_processor_logger
@@ -49,9 +54,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
             final_output_dir=final_output_dir,
         )
 
-        self.chat_dir = self.export_path / "Google Chat"
-        self.groups_dir = self.chat_dir / "Groups"
-        self.users_dir = self.chat_dir / "Users"
+        self._resolve_chat_dirs()
 
         # Export username (detected from user_info.json)
         self.export_username = None
@@ -78,10 +81,19 @@ class GoogleChatPreprocessor(PreprocessorBase):
         # Track which media files were copied (for orphaned media detection)
         self.copied_media_paths = set()
 
+    def _resolve_chat_dirs(self) -> None:
+        """Locate the Google Chat folders in both raw and Takeout exports."""
+        self.chat_dir = find_google_path(self.export_path, "Google Chat")
+        self.groups_dir = self.chat_dir / "Groups"
+        self.users_dir = self.chat_dir / "Users"
+
     def validate_export(self) -> bool:
         """Validate that export directory has required structure."""
         if not self.require_exists(self.export_path, label="Export path"):
             return False
+
+        # Re-resolve in case export_path was populated after init
+        self._resolve_chat_dirs()
 
         if not self.require_exists(self.chat_dir, label="Google Chat directory"):
             return False
@@ -109,7 +121,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
 
         def detect_from_profile_json(path: Path) -> Optional[str]:
             """Extract username from Profile/Profile.json."""
-            profile_path = path / "Profile" / "Profile.json"
+            profile_path = find_google_path(path, "Profile", "Profile.json")
             if not profile_path.exists():
                 return None
             try:
@@ -130,7 +142,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
 
         def detect_from_user_info_json(path: Path) -> Optional[str]:
             """Extract username from Google Chat user_info.json."""
-            users_dir = path / "Google Chat" / "Users"
+            users_dir = find_google_path(path, "Google Chat", "Users")
             if not users_dir.exists():
                 return None
             try:
@@ -176,7 +188,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
         export_display_name: Optional[str] = None
 
         # Try Profile/Profile.json first
-        profile_path = self.export_path / "Profile" / "Profile.json"
+        profile_path = find_google_path(self.export_path, "Profile", "Profile.json")
         if profile_path.exists():
             try:
                 with open(profile_path, "r", encoding="utf-8") as f:
@@ -192,7 +204,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
 
         # Try Google Chat/Users/*/user_info.json as fallback
         if not export_email:
-            users_dir = self.export_path / "Google Chat" / "Users"
+            users_dir = find_google_path(self.export_path, "Google Chat", "Users")
             if users_dir.exists():
                 try:
                     user_dirs = [d for d in users_dir.iterdir() if d.is_dir()]
@@ -881,8 +893,9 @@ class GoogleChatPreprocessor(PreprocessorBase):
         # Phase 1: Collect all files to copy, resolving fuzzy matches
         # Map from (source_path, export_name) -> CopyTask
         copy_tasks: List[CopyTask] = []
-        # Track which message/export_name pairs map to which source paths
-        message_file_map: Dict[Tuple[int, int], Dict[str, Optional[Path]]] = {}
+        # Source paths found for each message, one per attachment. This is a list
+        # because attachments in one message can share the same export_name.
+        message_file_map: Dict[Tuple[int, int], List[Path]] = {}
 
         for conv_idx, conversation in enumerate(conversations):
             conv_id = conversation["conversation_id"]
@@ -898,7 +911,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
             for msg_idx, message in enumerate(conversation["messages"]):
                 export_names = message.get("export_names", [])
                 msg_key = (conv_idx, msg_idx)
-                message_file_map[msg_key] = {}
+                message_file_map[msg_key] = []
 
                 for export_name in export_names:
                     # Find the file using fuzzy matching in this conversation's catalog
@@ -906,7 +919,7 @@ class GoogleChatPreprocessor(PreprocessorBase):
 
                     if result:
                         matched_filename, source_path = result
-                        message_file_map[msg_key][export_name] = source_path
+                        message_file_map[msg_key].append(source_path)
 
                         # Build context for this file (include _source_path for tracking)
                         context = {
@@ -929,7 +942,6 @@ class GoogleChatPreprocessor(PreprocessorBase):
                         # Track that this file was referenced
                         self.copied_media_paths.add(str(source_path))
                     else:
-                        message_file_map[msg_key][export_name] = None
                         self.log_message(
                             "MISSING_FILE",
                             f"File not found in conversation {conv_id}: {export_name}",
@@ -980,22 +992,19 @@ class GoogleChatPreprocessor(PreprocessorBase):
         # Phase 3: Update messages with resulting filenames and source paths
         for conv_idx, conversation in enumerate(conversations):
             for msg_idx, message in enumerate(conversation["messages"]):
-                export_names = message.get("export_names", [])
                 media_entries = []
                 msg_key = (conv_idx, msg_idx)
 
-                for export_name in export_names:
-                    source_path = message_file_map.get(msg_key, {}).get(export_name)
-                    if source_path:
-                        result_info = source_to_result.get(str(source_path))
-                        if result_info:
-                            dest_filename, src_path = result_info
-                            media_entries.append(
-                                {
-                                    "filename": dest_filename,
-                                    "source_path": src_path,
-                                }
-                            )
+                for source_path in message_file_map.get(msg_key, []):
+                    result_info = source_to_result.get(str(source_path))
+                    if result_info:
+                        dest_filename, src_path = result_info
+                        media_entries.append(
+                            {
+                                "filename": dest_filename,
+                                "source_path": src_path,
+                            }
+                        )
 
                 # Update message with matched files (new format with source_path)
                 message["media_files"] = [e["filename"] for e in media_entries]

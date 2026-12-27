@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 
-from common.detection import resolve_username, detect_from_dirname, DetectionResult
+from common.detection import (
+    DetectionResult,
+    detect_from_dirname,
+    find_google_path,
+    resolve_username,
+)
 from common.files.scanner import iter_subdirs, iter_files
 from common.files.types import ALL_MEDIA_EXTENSIONS
 from common.output.logging import get_processor_logger
@@ -143,7 +148,7 @@ class GooglePhotosPreprocessor(PreprocessorBase):
 
         def detect_from_profile_json(path: Path) -> Optional[str]:
             """Extract username from Profile/Profile.json."""
-            profile_path = path / "Profile" / "Profile.json"
+            profile_path = find_google_path(path, "Profile", "Profile.json")
             if not profile_path.exists():
                 return None
             try:
@@ -164,7 +169,7 @@ class GooglePhotosPreprocessor(PreprocessorBase):
 
         def detect_from_google_chat_user_info(path: Path) -> Optional[str]:
             """Extract username from Google Chat user_info.json if present."""
-            users_dir = path / "Google Chat" / "Users"
+            users_dir = find_google_path(path, "Google Chat", "Users")
             if not users_dir.exists():
                 return None
             try:
@@ -1014,6 +1019,15 @@ class GooglePhotosPreprocessor(PreprocessorBase):
                     with self.stats_lock:
                         self.stats["unmatched_files"] += 1
                     album_unmatched.append(media_name)
+                    self.failure_tracker.add_orphaned_media(
+                        media_path=media_path,
+                        reason="Metadata file could not be read",
+                        context={
+                            "album": album_name,
+                            "original_location": str(media_path),
+                            "metadata_file": str(metadata_path),
+                        },
+                    )
             else:
                 with self.stats_lock:
                     self.stats["unmatched_files"] += 1

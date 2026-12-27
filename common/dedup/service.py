@@ -15,7 +15,7 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
 from common.config.runtime import parse_bool_env
@@ -27,7 +27,16 @@ from common.dedup.description import (
     get_platform_service,
 )
 from common.dedup.database import HashDatabase, HashDatabaseProtocol
-from common.dedup.hashing import compute_content_hash, hash_similarity
+from common.dedup.hashing import (
+    compute_content_hash,
+    hash_similarity,
+    is_fuzzy_matchable,
+)
+from common.dedup.live_photos import (
+    LivePhotoIndex,
+    find_split_pairs,
+    preferred_candidates,
+)
 from common.output.progress import PHASE_DEDUP, progress_bar
 from common.metadata.schema import get_entry_timestamp
 
@@ -135,7 +144,8 @@ class DeduplicationService:
                         "merged_metadata": {...}
                     }
                 },
-                "live_photo_videos": {...}
+                "live_photo_videos": {...},
+                "live_photo_keep": {source_path: partner_source_path}
             }
         """
         # Get run statistics
@@ -160,12 +170,14 @@ class DeduplicationService:
 
         # Register files in the persistent database for future lookups
         # (iterate in batches to avoid loading all files at once)
+        live_photo_index = LivePhotoIndex()
         for entry in progress_bar(
             self.db.iter_all_entries(run_id, batch_size=1000),
             PHASE_DEDUP,
             "Registering files",
             total=total_files,
         ):
+            live_photo_index.add(entry)
             self.db.register(
                 content_hash=entry.get("content_hash", ""),
                 processor=entry.get("_processor", "Unknown"),
@@ -194,6 +206,15 @@ class DeduplicationService:
             representatives = self._get_exact_group_representatives(exact_groups)
             # Filter representatives to only those with perceptual hashes
             representatives = [r for r in representatives if r.get("perceptual_hash")]
+            # Hashes cached by earlier versions may include videos; never match those
+            ungrouped = [
+                f for f in ungrouped if is_fuzzy_matchable(f.get("source_path", ""))
+            ]
+            representatives = [
+                r
+                for r in representatives
+                if is_fuzzy_matchable(r.get("source_path", ""))
+            ]
             perceptual_candidates = ungrouped + representatives
             logger.info(
                 f"Perceptual candidates: {len(ungrouped)} ungrouped + "
@@ -217,6 +238,7 @@ class DeduplicationService:
             total_files=total_files,
             exact_groups=exact_groups,
             perceptual_groups=perceptual_groups,
+            live_photo_partners=live_photo_index.partners(),
         )
 
         # Add Live Photo video mapping for atomic pair deduplication
@@ -236,6 +258,7 @@ class DeduplicationService:
         total_files: int,
         exact_groups: Dict[str, List[Dict[str, Any]]],
         perceptual_groups: Dict[str, List[Dict[str, Any]]],
+        live_photo_partners: Optional[Dict[str, Set[str]]] = None,
     ) -> Dict[str, Any]:
         """Build manifest from pre-computed groups.
 
@@ -246,6 +269,7 @@ class DeduplicationService:
             total_files: Total number of files in the run.
             exact_groups: Groups from exact hash matching.
             perceptual_groups: Groups from perceptual hash matching.
+            live_photo_partners: Source path -> partner paths for Live Photos.
 
         Returns:
             Complete manifest dictionary.
@@ -253,6 +277,9 @@ class DeduplicationService:
         duplicates = {}
         total_duplicates = 0
         space_saved = 0
+        partners = live_photo_partners or {}
+        preferred = preferred_candidates(exact_groups, partners)
+        dropped: Dict[str, int] = {}  # source_path -> file_size
 
         # Process exact hash groups
         for content_hash, files in progress_bar(
@@ -262,9 +289,12 @@ class DeduplicationService:
             total=len(exact_groups),
         ):
             entry, count, saved = self._build_duplicate_entry(
-                files, "exact", content_hash
+                files, "exact", content_hash, preferred.get(content_hash)
             )
             duplicates[content_hash] = entry
+            for f in files:
+                if f.get("source_path") != entry["best_quality"]["source_path"]:
+                    dropped[f.get("source_path", "")] = f.get("file_size") or 0
             total_duplicates += count
             space_saved += saved
 
@@ -281,8 +311,25 @@ class DeduplicationService:
             content_hash = best.get("content_hash")
             key = f"perceptual_{content_hash or f'{group_id}_{uuid4().hex[:8]}'}"
             duplicates[key] = entry
+            for f in files:
+                # Exact groups take precedence in is_file_primary_by_hash()
+                if (
+                    f.get("content_hash") not in exact_groups
+                    and f.get("source_path") != entry["best_quality"]["source_path"]
+                ):
+                    dropped[f.get("source_path", "")] = f.get("file_size") or 0
             total_duplicates += count
             space_saved += saved
+
+        # Keep both halves of a Live Photo if either one is kept
+        live_photo_keep = find_split_pairs(dropped, partners)
+        if live_photo_keep:
+            total_duplicates -= len(live_photo_keep)
+            space_saved -= sum(dropped[path] for path in live_photo_keep)
+            logger.info(
+                "Keeping %d duplicate file(s) so Live Photos stay complete",
+                len(live_photo_keep),
+            )
 
         # Build statistics
         unique_files = total_files - total_duplicates
@@ -298,6 +345,7 @@ class DeduplicationService:
                 "space_saved_bytes": space_saved,
             },
             "duplicates": duplicates,
+            "live_photo_keep": live_photo_keep,
         }
 
         logger.info(
@@ -313,6 +361,7 @@ class DeduplicationService:
         files: List[Dict[str, Any]],
         match_type: str,
         content_hash: Optional[str] = None,
+        preferred: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[Dict[str, Any], int, int]:
         """Build a single duplicate entry with statistics.
 
@@ -324,11 +373,12 @@ class DeduplicationService:
             match_type: Either "exact" or "perceptual".
             content_hash: For exact matches, the shared content hash.
                           For perceptual matches, None (uses individual hashes).
+            preferred: Members to pick the kept file from (default: all files).
 
         Returns:
             Tuple of (entry_dict, duplicate_count, space_saved_bytes).
         """
-        best = self._select_best_file(files)
+        best = self._select_best_file(preferred or files)
         primary = self._determine_primary_source(files)
         merged = self._merge_metadata(files)
 
@@ -1114,6 +1164,10 @@ def is_file_primary_by_hash(
         True if this processor should copy the file (best quality or not in manifest).
         False if another processor/file has the best quality for this file.
     """
+    # Kept despite being a duplicate, because its Live Photo partner is kept
+    if source_path is not None and source_path in manifest.get("live_photo_keep", {}):
+        return True
+
     duplicates = manifest.get("duplicates", {})
 
     # For exact hash matches, the content_hash is the dictionary key

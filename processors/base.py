@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Base class for all media processors."""
 
+import filecmp
 import json
 import logging
 import os
@@ -260,16 +261,123 @@ class ProcessorBase(ABC):
                     kwargs.pop("output", None) or cls.get_default_output()
                 )
 
-            return cls._process_impl(
+            result = cls._process_impl(
                 input_dir=input_dir,
                 output_dir=processor_output,
                 dedup_manifest=dedup_manifest,
                 **kwargs,
             )
+            cls.carry_over_preprocessing_issues(Path(input_dir), Path(processor_output))
+            return result
 
         except Exception as e:
             logger.error("Error in %s: %s", cls.get_name(), e)
             return False
+
+    @staticmethod
+    def carry_over_preprocessing_issues(working_dir: Path, output_dir: Path) -> None:
+        """Copy issues/ found while preprocessing into the final output.
+
+        Preprocessing records unmatched media and its failure report next to its
+        metadata.json, in a cache that is deleted after the run.
+        """
+        from common.files.utils import copy_file
+
+        issues_dir = working_dir / "issues"
+        if not issues_dir.is_dir() or not (working_dir / "metadata.json").exists():
+            return
+
+        for source in sorted(p for p in issues_dir.rglob("*") if p.is_file()):
+            relative = source.relative_to(issues_dir)
+            if relative.name == "failure-report.json":
+                relative = relative.with_name(
+                    f"failure-report__preprocessing_{working_dir.name}.json"
+                )
+                dest = output_dir / "issues" / relative
+            else:
+                # Exports of the same account share an output folder
+                dest = output_dir / "issues" / relative
+                counter = 1
+                while dest.exists() and not filecmp.cmp(source, dest, shallow=False):
+                    dest = (output_dir / "issues" / relative).with_name(
+                        f"{relative.stem}_{counter}{relative.suffix}"
+                    )
+                    counter += 1
+            try:
+                copy_file(source, dest)
+            except OSError as e:
+                logger.error("Failed to save %s: %s", short_path(source), e)
+
+    @staticmethod
+    def track_missing_timestamp(
+        failure_tracker: "FailureTracker",
+        source_path: Any,
+        timestamp: Optional[str],
+    ) -> bool:
+        """Record a file that has no usable date, so the rest can still be processed.
+
+        Output names contain the date, so such a file cannot be named. It is copied
+        to issues/failed-matching/media/ instead.
+
+        Returns:
+            True if the timestamp is missing or unreadable and the file was recorded.
+        """
+        from common.text.parse import parse_timestamp_flexible
+
+        if timestamp and parse_timestamp_flexible(timestamp) is not None:
+            return False
+        failure_tracker.add_orphaned_media(
+            media_path=Path(source_path),
+            reason="Missing or unreadable timestamp",
+            context={"timestamp": timestamp},
+        )
+        return True
+
+    @staticmethod
+    def finish_without_media(
+        processor_name: str,
+        output_dir: Path,
+        failure_tracker: "FailureTracker",
+        dedup_manifest: Optional[Dict[str, Any]] = None,
+        skipped_secondary_files: Optional[List[str]] = None,
+        report_namespace: Optional[str] = None,
+        dedup_filename: str = "dedup_references.json",
+    ) -> bool:
+        """Finish an export that has nothing to write.
+
+        That is not an error: either every file is a duplicate of one kept from
+        another export, or the export has no media (see docs/Failure-Handling.md).
+
+        Returns:
+            True, so callers can return the result directly.
+        """
+        from common.dedup.service import save_dedup_metadata
+
+        if skipped_secondary_files:
+            logger.info(
+                "%s: all %d files are duplicates of files kept elsewhere",
+                processor_name,
+                len(skipped_secondary_files),
+            )
+            if dedup_manifest:
+                Path(output_dir).mkdir(parents=True, exist_ok=True)
+                save_dedup_metadata(
+                    manifest=dedup_manifest,
+                    skipped_files=skipped_secondary_files,
+                    processor_name=processor_name,
+                    output_dir=Path(output_dir),
+                    metadata_filename=dedup_filename,
+                )
+        elif not failure_tracker.has_failures():
+            logger.warning("No media files found to process.")
+            failure_tracker.add_export_failure(
+                reason="no_media_files",
+                error_details="No media files found in export to process",
+            )
+        failure_tracker.handle_failures(
+            Path(output_dir), report_namespace=report_namespace
+        )
+        return True
 
     @classmethod
     @abstractmethod
@@ -745,6 +853,7 @@ class ProcessorBase(ABC):
         )
 
         materialized = 0
+        used_case_names: set[str] = set()
         missing_media = 0
         missing_media_examples: list[str] = []
         missing_overlays = 0
@@ -753,7 +862,14 @@ class ProcessorBase(ABC):
             # Create timestamped subfolder (sanitized)
             timestamp = case.get("timestamp", "unknown")
             timestamp_safe = timestamp.replace(" ", "_").replace(":", "-")
-            case_dir = needs_matching_dir / timestamp_safe
+            # Different conversations can have a case at the same second
+            case_name = timestamp_safe
+            counter = 2
+            while case_name in used_case_names:
+                case_name = f"{timestamp_safe}_{counter}"
+                counter += 1
+            used_case_names.add(case_name)
+            case_dir = needs_matching_dir / case_name
             case_dir.mkdir(exist_ok=True)
 
             # Create media and overlays subdirectories

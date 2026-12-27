@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0040.HEIC",
+  "description": "",
+  "imageViews": "6",
+  "creationTime": {
+    "timestamp": "1711445162",
+    "formatted": "Mar 26, 2024, 9:26:02 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1711437962",
+    "formatted": "Mar 26, 2024, 7:26:02 AM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipbjXMC-bJc1wQVDGp4UMcAgp-jXcwkzpVp713SdZFUprD5Cb7XbE3s-WhB4Ad",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

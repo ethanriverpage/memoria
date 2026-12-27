@@ -186,13 +186,13 @@ ImageDescription field stores source information without album:
 
 ### Live Photos
 
-Live Photo pairs (image + video) are deduplicated atomically. When the deduplication service analyzes catalogs, it builds a mapping of Live Photo video paths to their associated image content hashes. During deduplication filtering:
+Live Photo pairs (image + video) are never split by cross-processor deduplication. Processors tag both halves with `live_photo_pair_keys`, and the deduplication service uses those keys as follows:
 
-1. **Video component lookup**: When processing a video file, the service checks if it's a known Live Photo video
-2. **Follow image decision**: If found, the video follows the same primary/secondary decision as its image
-3. **Atomic pairing**: If the image is primary for a processor, the video is also kept; if secondary, the video is skipped
+1. **Identical pairs**: One complete pair is kept, with both halves from the same source
+2. **Identical still, only one source has the video**: The copy that has the video is kept
+3. **Only one half matches**: Both halves of each pair are kept, even though one of them is a duplicate
 
-This ensures Live Photo pairs remain intact across cross-processor deduplication. The `live_photo_video` metadata field in catalog entries enables this linking.
+Files kept under rule 3 are listed in the manifest under `live_photo_keep`.
 
 ---
 
@@ -386,7 +386,7 @@ Phase 1: CATALOG
 
 Phase 2: DEDUP ANALYSIS (global barrier)
   - Group files by exact content hash
-  - For unmatched files, check perceptual similarity
+  - If enabled, check unmatched still images for perceptual similarity
   - Validate matches using metadata (GPS, timestamp, dimensions)
   - Select highest quality version as primary
   - Generate and save dedup_manifest.json
@@ -422,7 +422,7 @@ CROSS_PROCESSOR_DEDUP=true ./memoria.py --originals /exports -o /output --parall
 The system uses a hybrid matching strategy:
 
 1. **Exact Hash (xxHash64)**: Files with identical content have identical hashes
-2. **Perceptual Hash (dhash)**: Catches re-encoded or slightly modified versions
+2. **Perceptual Hash** (optional, still images only): Catches re-encoded or slightly modified versions
 3. **Metadata Validation**: Confirms matches using GPS, timestamp, and dimensions
 
 ### What Counts as a Duplicate
@@ -430,10 +430,13 @@ The system uses a hybrid matching strategy:
 | Scenario | Duplicate? |
 |----------|-----------|
 | Exact same file shared on multiple platforms | Yes |
-| Same photo re-encoded (HEIC to JPG) | Maybe (perceptual match) |
+| Same photo re-encoded (HEIC to JPG) | Only with `DEDUP_USE_PERCEPTUAL=true` |
+| Re-encoded or trimmed video, or animated GIF | No (exact matches only) |
 | Photo with filter applied | No |
 | Significantly cropped version | No |
 | Screenshot containing the photo | No |
+
+> **Fuzzy matching can drop images that aren't duplicates.** Images that look alike, such as two receipts with the same layout or two blank images, can match, and only one is written to the output. It is off by default. If you turn it on, keep your original exports and review `dedup_manifest.json`.
 
 ### Configuration
 
@@ -442,7 +445,7 @@ The system uses a hybrid matching strategy:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CROSS_PROCESSOR_DEDUP` | `false` | Enable cross-processor deduplication |
-| `DEDUP_USE_PERCEPTUAL` | `true` | Enable perceptual hashing for fuzzy matching |
+| `DEDUP_USE_PERCEPTUAL` | `false` | Fuzzy-match still images by perceptual hash (opt-in; see [What Counts as a Duplicate](#what-counts-as-a-duplicate)) |
 | `DEDUP_PERCEPTUAL_THRESHOLD` | `0.92` | Similarity threshold (0.0-1.0) |
 | `DEDUP_DATABASE_PATH` | `./dedup.db` | SQLite database for hash persistence |
 | `DEDUP_DESC_MAX_PER_SOURCE` | `250` | Max chars per source in ImageDescription |
@@ -609,12 +612,12 @@ For 10,000 files (~100GB):
 
 **High false positive rate**
 
-- Lower `DEDUP_PERCEPTUAL_THRESHOLD` (e.g., 0.95)
+- Turn fuzzy matching off (`DEDUP_USE_PERCEPTUAL=false`) or raise `DEDUP_PERCEPTUAL_THRESHOLD` (e.g., 0.97)
 - Increase validation thresholds for GPS/timestamp
 
 **Missing duplicates**
 
-- Enable perceptual hashing: `DEDUP_USE_PERCEPTUAL=true`
+- Enable fuzzy matching for still images: `DEDUP_USE_PERCEPTUAL=true`
 - Lower threshold if files are similar but not identical
 
 ---

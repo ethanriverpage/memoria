@@ -59,7 +59,8 @@ class GoogleVoiceProcessor(ProcessorBase):
         - Directory contains 'Voice/Calls/' subdirectory (raw)
           OR 'Takeout/Voice/Calls/' (Takeout)
         - Calls directory contains HTML files with pattern:
-          +XXXXXXXXXX - Text - YYYY-MM-DDTHH_MM_SSZ.html
+          <number or contact name> - Text - YYYY-MM-DDTHH_MM_SSZ.html
+          Group Conversation - YYYY-MM-DDTHH_MM_SSZ.html
         """
         try:
             voice_dir = input_path / "Voice"
@@ -77,9 +78,9 @@ class GoogleVoiceProcessor(ProcessorBase):
                 return False
 
             # Check for at least one HTML file matching the Voice pattern
-            # Pattern: +XXXXXXXXXX - Text - YYYY-MM-DDTHH_MM_SSZ.html
+            # Saved contacts appear by name instead of by number
             voice_pattern = re.compile(
-                r"^\+\d+ - Text - \d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z\.html$"
+                r"^(?:.+ - Text|Group Conversation) - \d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z\.html$"
             )
 
             for file_path in calls_dir.iterdir():
@@ -201,13 +202,12 @@ class GoogleVoiceProcessor(ProcessorBase):
         **kwargs,
     ) -> bool:
         """Process Google Voice export."""
-        process_logic(
+        return process_logic(
             input_dir=input_dir,
             output_dir=output_dir,
             threads=kwargs.get("threads"),
             dedup_manifest=dedup_manifest,
         )
-        return True
 
 
 # ============================================================================
@@ -361,13 +361,12 @@ def _process_working_directory(
 
     # Check for no media files (export-level soft-fail)
     if total_media_files == 0:
-        log.logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return GoogleVoiceProcessor.finish_without_media(
+            "Google Voice",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
         )
-        failure_tracker.handle_failures(Path(output_dir))
-        return False
 
     # Create output directory (including parents)
     Path(output_dir).mkdir(parents=True, exist_ok=True)
@@ -432,7 +431,12 @@ def _process_working_directory(
                 canonical_ts = get_canonical_timestamp(
                     dedup_manifest, content_hash, message.get("timestamp")
                 )
-                message["canonical_timestamp"] = canonical_ts
+                if GoogleVoiceProcessor.track_missing_timestamp(
+                    failure_tracker, full_source_path, canonical_ts
+                ):
+                    continue
+                # Attachments of one message can have different dates: don't share the dict
+                dated_message = {**message, "canonical_timestamp": canonical_ts}
 
                 # Generate output filename using shared FilenameGenerator
                 output_filename = filename_gen.generate(
@@ -450,7 +454,7 @@ def _process_working_directory(
                         source_path=full_source_path,
                         dest_path=os.path.join(output_dir, output_filename),
                         info_rest=(
-                            message,
+                            dated_message,
                             conversation_name,
                             export_username,
                             content_hash,
@@ -467,6 +471,15 @@ def _process_working_directory(
             "Missing source_path for %d files (e.g. %s)",
             missing_source_path,
             ", ".join(missing_examples),
+        )
+
+    if not processing_tasks:
+        return GoogleVoiceProcessor.finish_without_media(
+            "Google Voice",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
 
     # Process media files in parallel

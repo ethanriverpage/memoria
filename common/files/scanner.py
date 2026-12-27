@@ -22,6 +22,10 @@ from common.files.types import ALL_MEDIA_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
+# Names starting with a single underscore are real content: cameras write files such
+# as _MG_1234.JPG, and Instagram conversation folders start with the username.
+HIDDEN_DIR_PREFIXES = (".", "__MACOSX")
+
 
 def iter_subdirs(
     directory: Path,
@@ -35,13 +39,13 @@ def iter_subdirs(
 
     Applies consistent filtering rules:
     - Skips directories matching banned patterns
-    - Skips hidden directories (starting with . or _) by default
+    - Skips hidden directories (starting with .) and __MACOSX by default
     - Optionally filters with a custom predicate
 
     Args:
         directory: Root directory to scan
         banned_filter: Optional BannedFilesFilter instance for pattern matching
-        skip_hidden: Skip directories starting with . or _ (default: True)
+        skip_hidden: Skip directories starting with . (default: True)
         sorted_: Return results sorted by name (default: True)
         filter_fn: Optional predicate to filter directories (receives Path, returns bool)
 
@@ -79,7 +83,7 @@ def iter_subdirs(
             continue
 
         # Skip hidden directories
-        if skip_hidden and entry.name.startswith((".", "_")):
+        if skip_hidden and entry.name.startswith(HIDDEN_DIR_PREFIXES):
             continue
 
         entry_path = Path(entry.path)
@@ -113,7 +117,7 @@ def iter_files(
         banned_filter: Optional BannedFilesFilter instance for pattern matching
         extensions: Optional set of extensions to include (e.g., {".json", ".html"}).
                    If None, includes all non-banned files.
-        skip_hidden: Skip files starting with . or _ (default: True)
+        skip_hidden: Skip files starting with . (default: True)
         sorted_: Return results sorted by name (default: False)
 
     Yields:
@@ -148,7 +152,7 @@ def iter_files(
         filename = entry.name
 
         # Skip hidden files
-        if skip_hidden and filename.startswith((".", "_")):
+        if skip_hidden and filename.startswith("."):
             continue
 
         entry_path = Path(entry.path)
@@ -180,7 +184,7 @@ def iter_media_files(
 
     Applies consistent filtering rules used across all processors:
     - Skips files matching banned patterns (if filter provided)
-    - Skips hidden files (starting with . or _) by default
+    - Skips hidden files (starting with .) by default
     - Skips overlay files (files with 'overlay' in name)
     - Skips thumbnail files (files with 'thumbnail' in name)
     - Only yields files with supported media extensions
@@ -189,7 +193,7 @@ def iter_media_files(
         directory: Root directory to scan
         banned_filter: Optional BannedFilesFilter instance for pattern matching
         extensions: File extensions to include (default: ALL_MEDIA_EXTENSIONS)
-        skip_hidden: Skip files/dirs starting with . or _ (default: True)
+        skip_hidden: Skip files/dirs starting with . (default: True)
         skip_overlays: Skip files with 'overlay' in name (default: True)
         skip_thumbnails: Skip files with 'thumbnail' in name (default: True)
         recursive: Walk subdirectories (default: True)
@@ -219,7 +223,7 @@ def iter_media_files(
                     d
                     for d in dirs
                     if not banned_filter.is_banned(root_path / d)
-                    and not (skip_hidden and d.startswith((".", "_")))
+                    and not (skip_hidden and d.startswith(HIDDEN_DIR_PREFIXES))
                 ]
 
                 for filename in files:
@@ -276,7 +280,7 @@ def _should_include_file(
         filename: Filename (for pattern matching)
         extensions: Set of allowed extensions
         banned_filter: Filter for banned patterns
-        skip_hidden: Whether to skip hidden files (starting with . or _)
+        skip_hidden: Whether to skip hidden files (starting with .)
         skip_overlays: Whether to skip overlay files
         skip_thumbnails: Whether to skip thumbnail files
 
@@ -284,7 +288,7 @@ def _should_include_file(
         True if file should be included, False otherwise
     """
     # Skip hidden files
-    if skip_hidden and filename.startswith((".", "_")):
+    if skip_hidden and filename.startswith("."):
         return False
 
     # Skip banned files
@@ -328,7 +332,7 @@ def collect_media_files(
         base_paths: List of Path objects (files or directories) to scan
         banned_filter: Optional BannedFilesFilter instance
         extensions: File extensions to include (default: ALL_MEDIA_EXTENSIONS)
-        skip_hidden: Skip files/dirs starting with . or _ (default: True)
+        skip_hidden: Skip files/dirs starting with . (default: True)
         skip_overlays: Skip files with 'overlay' in name
         skip_thumbnails: Skip files with 'thumbnail' in name
         recursive: Walk subdirectories

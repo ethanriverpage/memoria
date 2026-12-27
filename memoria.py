@@ -22,6 +22,7 @@ import multiprocessing
 import uuid
 from time import perf_counter
 import re
+import shutil
 from pathlib import Path
 from importlib import import_module
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -52,6 +53,7 @@ from common.config.runtime import (  # noqa: E402
     default_thread_count,
     parse_bool_env,
     parse_int_env,
+    should_cleanup_preprocessing,
 )
 from common.dedup.config import is_dedup_enabled, get_dedup_config  # noqa: E402
 from common.dedup.database import HashDatabase  # noqa: E402
@@ -59,8 +61,8 @@ from common.dedup.service import DeduplicationService, save_manifest  # noqa: E4
 from common.output.console import console, section_header, phase_header  # noqa: E402
 from common.output.paths import build_processor_output_path  # noqa: E402
 from common.processing import (  # noqa: E402
-    get_preprocessing_cache_path,
-    is_preprocessing_cache_valid,
+    cleanup_preprocessing_cache,
+    prepare_working_dir,
 )
 from common.upload.immich import verify_auth, upload as immich_upload  # noqa: E402
 from common.upload.platform_tagging import (  # noqa: E402
@@ -487,10 +489,6 @@ def _preprocess_worker(
     """
     from processors.registry import ProcessorRegistry
     from common.output.logging import init_worker_logging
-    from common.processing.cache import (
-        get_preprocessing_cache_path,
-        is_preprocessing_cache_valid,
-    )
 
     # Mark as subprocess to disable progress bars and prevent interleaved output
     os.environ["_MEMORIA_SUBPROCESS"] = "1"
@@ -526,34 +524,11 @@ def _preprocess_worker(
     for processor in dedup_processors:
         processor_name = processor.get_name()
         try:
-            if processor.needs_preprocessing(str(export_dir)):
-                cache_path = get_preprocessing_cache_path(export_dir, processor_name)
-
-                if is_preprocessing_cache_valid(cache_path):
-                    logging.debug(
-                        "Using cached preprocessing: %s (%s)",
-                        export_dir.name,
-                        processor_name,
-                    )
-                    preprocessed.append((processor_name, str(cache_path)))
-                else:
-                    logging.info(
-                        "Preprocessing: %s (%s)", export_dir.name, processor_name
-                    )
-                    cache_path.mkdir(parents=True, exist_ok=True)
-
-                    working_dir = processor.preprocess(
-                        str(export_dir),
-                        str(cache_path),
-                        threads=threads,
-                    )
-                    if working_dir:
-                        preprocessed.append((processor_name, working_dir))
-                        preprocess_count += 1
-                    else:
-                        errors.append(
-                            f"Preprocessing failed: {export_dir.name} ({processor_name})"
-                        )
+            working_dir, created = prepare_working_dir(processor, export_dir, threads)
+            if working_dir != export_dir:
+                preprocessed.append((processor_name, str(working_dir)))
+            if created:
+                preprocess_count += 1
         except Exception as e:
             errors.append(
                 f"Preprocessing error for {export_dir.name} ({processor_name}): {e}"
@@ -756,6 +731,14 @@ def run_phased_dedup_processing(
     if processor_filter:
         logger.info("Processor filter: %s", processor_filter)
 
+    # An export that nothing recognizes is an error, as in normal mode
+    unmatched_exports: list[str] = []
+    if not processor_filter:
+        for export_dir in dirs_to_process:
+            if not registry.detect_all(export_dir):
+                logger.error("No processors matched input directory: %s", export_dir)
+                unmatched_exports.append(export_dir.name)
+
     # Initialize database
     db = HashDatabase(config.database_path)
 
@@ -766,6 +749,8 @@ def run_phased_dedup_processing(
     # Map of (export_dir, processor_name) -> working_dir for preprocessed exports
     preprocessed_dirs: dict[tuple[Path, str], Path] = {}
     preprocess_count = 0
+    # Reported only if the run stops early; otherwise Phase 3 reports them
+    preprocess_failures: list[str] = []
 
     if parallel_enabled and len(dirs_to_process) > 1:
         # Parallel preprocessing across exports
@@ -819,11 +804,13 @@ def run_phased_dedup_processing(
                             )
                         preprocess_count += count
                         for err in errors:
-                            logger.warning(err)
+                            logger.error(err)
+                            preprocess_failures.append(export_dir.name)
                     except Exception as e:
                         logger.error(
                             "Preprocessing failed for %s: %s", export_dir.name, e
                         )
+                        preprocess_failures.append(export_dir.name)
     else:
         # Sequential preprocessing
         for export_dir in dirs_to_process:
@@ -842,42 +829,13 @@ def run_phased_dedup_processing(
             for processor in dedup_processors:
                 processor_name = processor.get_name()
                 try:
-                    if processor.needs_preprocessing(str(export_dir)):
-                        cache_path = get_preprocessing_cache_path(
-                            export_dir, processor_name
-                        )
-
-                        if is_preprocessing_cache_valid(cache_path):
-                            logger.debug(
-                                "Using cached preprocessing: %s (%s)",
-                                export_dir.name,
-                                processor_name,
-                            )
-                            preprocessed_dirs[(export_dir, processor_name)] = cache_path
-                        else:
-                            logger.info(
-                                "Preprocessing: %s (%s)",
-                                export_dir.name,
-                                processor_name,
-                            )
-                            cache_path.mkdir(parents=True, exist_ok=True)
-
-                            working_dir = processor.preprocess(
-                                str(export_dir),
-                                str(cache_path),
-                                threads=threads,
-                            )
-                            if working_dir:
-                                preprocessed_dirs[(export_dir, processor_name)] = Path(
-                                    working_dir
-                                )
-                                preprocess_count += 1
-                            else:
-                                logger.warning(
-                                    "Preprocessing failed: %s (%s)",
-                                    export_dir.name,
-                                    processor_name,
-                                )
+                    working_dir, created = prepare_working_dir(
+                        processor, export_dir, threads
+                    )
+                    if working_dir != export_dir:
+                        preprocessed_dirs[(export_dir, processor_name)] = working_dir
+                    if created:
+                        preprocess_count += 1
                 except Exception as e:
                     logger.error(
                         "Preprocessing error for %s (%s): %s",
@@ -885,6 +843,7 @@ def run_phased_dedup_processing(
                         processor_name,
                         e,
                     )
+                    preprocess_failures.append(f"{export_dir.name}/{processor_name}")
 
     if preprocess_count > 0:
         logger.info("Preprocessed %d exports", preprocess_count)
@@ -1017,11 +976,14 @@ def run_phased_dedup_processing(
     # Display catalog results summary table
     _print_catalog_summary_table(catalog_results, total_files)
 
-    if total_files == 0:
+    # Exports without usable files still go through Phase 3, which reports why
+    if total_files == 0 and not preprocessed_dirs:
         logger.info("No files to process. Exiting.")
         # Clean up empty run
         db.clear_run(run_id)
-        return 0, 0, [], []
+        cleanup_preprocessing_cache()
+        failures = unmatched_exports + preprocess_failures
+        return 0, len(failures), [(name, "FAILED") for name in failures], []
 
     # Phase 2: Deduplication Analysis (from database)
     phase_header("PHASE 2: DEDUP ANALYSIS")
@@ -1048,8 +1010,8 @@ def run_phased_dedup_processing(
     phase_header("PHASE 3: PROCESS")
 
     success_count = 0
-    failed_count = 0
-    results: list[tuple[str, str]] = []
+    failed_count = len(unmatched_exports)
+    results: list[tuple[str, str]] = [(name, "FAILED") for name in unmatched_exports]
     upload_targets: list[tuple[str, str, str, str | None]] = []
 
     if parallel_enabled and len(dirs_to_process) > 1:
@@ -1220,8 +1182,6 @@ def run_phased_dedup_processing(
     logger.info("Results: %d succeeded, %d failed", success_count, failed_count)
 
     # Clean up preprocessing cache
-    from common.processing import cleanup_preprocessing_cache
-
     cleanup_preprocessing_cache()
 
     # Clean up catalog entries from this run to free database space
@@ -1252,31 +1212,6 @@ def show_supported_formats() -> None:
     logger.info("  instagram-username-20251007/  -> Instagram Messages + Public Media")
     logger.info("  snapchat-username-20251007/   -> Snapchat Memories")
     logger.info("  snapmsgs-username-20251017/   -> Snapchat Messages")
-
-
-def _get_structure_signature(path: Path) -> tuple[str, ...] | None:
-    """Create a signature of directory structure for caching detection.
-
-    Uses top-level subdirectory names to identify export type.
-
-    Args:
-        path: Path to directory to analyze
-
-    Returns:
-        Tuple of subdirectory names, or None if unable to scan
-    """
-    try:
-        # Get sorted list of first-level subdirectories
-        subdirs = sorted(
-            [
-                d.name
-                for d in path.iterdir()
-                if d.is_dir() and not d.name.startswith(".")
-            ][:20]
-        )  # Limit to first 20 for performance
-        return tuple(subdirs)
-    except Exception:
-        return None
 
 
 def _process_export_worker(
@@ -1359,7 +1294,7 @@ def _process_export_worker(
             export_output_dir = str(Path(output_base) / export_dir.name)
             args.output = export_output_dir
 
-        # Process the export (no detection cache in parallel mode to avoid sharing issues)
+        # Process the export
         success_count, failed_count, _results, _upload_tasks = process_single_export(
             export_dir,
             registry,
@@ -1370,7 +1305,6 @@ def _process_export_worker(
             immich_concurrency,
             immich_skip_hash,
             temp_dir,
-            detection_cache=None,
             upload_queue=upload_queue,
             tag_platforms=tag_platforms,
         )
@@ -1393,10 +1327,10 @@ def process_single_export(
     immich_concurrency: int,
     immich_skip_hash: bool,
     temp_dir: str,
-    detection_cache: Optional[dict] = None,
     upload_queue=None,
     tag_platforms: bool = True,
     dedup_manifest_path: Optional[str] = None,
+    unique_names: bool = False,
 ) -> tuple[int, int, list, list]:
     """Process a single export directory
 
@@ -1410,32 +1344,21 @@ def process_single_export(
         immich_concurrency: Number of concurrent uploads
         immich_skip_hash: Whether to skip hash checking
         temp_dir: Directory for temporary preprocessing files
-        detection_cache: Optional cache for processor detection
         upload_queue: Optional multiprocessing queue to collect upload tasks
         tag_platforms: Whether to apply platform tags after upload
         dedup_manifest_path: Optional path to dedup manifest for tagging
+        unique_names: Add a content hash to filenames, for when several exports may
+            write to the same output folder
 
     Returns:
         Tuple of (success_count, failed_count, results, upload_tasks)
         results is a list of processing result dicts
         upload_tasks is a list of (up_path, album_name, processor_name, manifest_path) tuples
     """
-    # Detect ALL matching processors with caching
+    # Detect ALL matching processors
     logger.info("Analyzing: %s", input_path)
 
-    matching_processors = None
-    cache_key = None
-
-    if detection_cache is not None:
-        cache_key = _get_structure_signature(input_path)
-        if cache_key and cache_key in detection_cache:
-            matching_processors = detection_cache[cache_key]
-            logger.debug("(using cached processor detection)")
-
-    if matching_processors is None:
-        matching_processors = registry.detect_all(input_path)
-        if detection_cache is not None and cache_key:
-            detection_cache[cache_key] = matching_processors
+    matching_processors = registry.detect_all(input_path)
 
     # Filter to specified processor if --processor is used
     processor_filter = getattr(args, "processor", None)
@@ -1513,8 +1436,20 @@ def process_single_export(
             # Pass temp_dir to processors
             kwargs["temp_dir"] = temp_dir
 
-            # Run processor
-            success = processor.process(str(input_path), output_dir, **kwargs)
+            if unique_names:
+                # An empty manifest turns on content hashes in filenames but
+                # skips nothing
+                kwargs["dedup_manifest"] = {}
+
+            # Raw exports have to be preprocessed first
+            working_dir, created = prepare_working_dir(
+                processor, input_path, args.threads
+            )
+            try:
+                success = processor.process(str(working_dir), output_dir, **kwargs)
+            finally:
+                if created and should_cleanup_preprocessing():
+                    shutil.rmtree(working_dir, ignore_errors=True)
 
             if success:
                 success_count += 1
@@ -2292,6 +2227,8 @@ Examples:
         else:
             threads = default_thread_count(parallel_enabled=parallel_enabled)
 
+    args.threads = threads
+
     # Resolve parallel_exports (process count): env override > auto
     if parallel_enabled:
         exports_count = len(dirs_to_process)
@@ -2640,8 +2577,8 @@ Examples:
                 manager.shutdown()
         else:
             # ============== SEQUENTIAL PROCESSING MODE ==============
-            # Initialize detection cache for multi-export processing
-            detection_cache = {} if len(dirs_to_process) > 1 else None
+            # Exports of the same account share an output folder
+            unique_names = len(dirs_to_process) > 1
 
             for export_idx, export_dir in enumerate(dirs_to_process, 1):
                 # Set up per-export logging
@@ -2663,8 +2600,8 @@ Examples:
                                 immich_concurrency,
                                 immich_skip_hash,
                                 temp_dir,
-                                detection_cache,
                                 tag_platforms=immich_tag_platforms,
+                                unique_names=unique_names,
                             )
                         )
 

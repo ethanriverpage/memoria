@@ -56,7 +56,9 @@ class DedupConfig:
 
     Attributes:
         enabled: Whether cross-processor deduplication is enabled.
-        use_perceptual: Whether to use perceptual hashing for fuzzy matching.
+        use_perceptual: Whether to fuzzy-match still images by perceptual hash.
+            Off by default: images that merely look alike can match, and all but
+            one of them would be left out of the output.
         perceptual_threshold: Similarity threshold for perceptual matching (0.0-1.0).
         database_path: Path to SQLite database for hash persistence.
         desc_max_per_source: Max characters per source in ImageDescription.
@@ -69,7 +71,7 @@ class DedupConfig:
 
     # Feature flags
     enabled: bool = False
-    use_perceptual: bool = True
+    use_perceptual: bool = False
 
     # Perceptual matching
     perceptual_threshold: float = 0.92
@@ -98,7 +100,8 @@ class DedupConfig:
 
         Environment Variables:
             CROSS_PROCESSOR_DEDUP: Enable cross-processor deduplication (true/false)
-            DEDUP_USE_PERCEPTUAL: Enable perceptual hashing (true/false)
+            DEDUP_USE_PERCEPTUAL: Enable fuzzy matching of still images
+                (true/false, default: false)
             DEDUP_PERCEPTUAL_THRESHOLD: Similarity threshold (0.0-1.0)
             DEDUP_DATABASE_PATH: Path to SQLite database
             DEDUP_DESC_MAX_PER_SOURCE: Max chars per source in description
@@ -132,7 +135,7 @@ class DedupConfig:
 
         return cls(
             enabled=parse_bool_env(os.environ.get("CROSS_PROCESSOR_DEDUP"), False),
-            use_perceptual=parse_bool_env(os.environ.get("DEDUP_USE_PERCEPTUAL"), True),
+            use_perceptual=parse_bool_env(os.environ.get("DEDUP_USE_PERCEPTUAL"), False),
             perceptual_threshold=_parse_float(
                 os.environ.get("DEDUP_PERCEPTUAL_THRESHOLD"), 0.92
             ),

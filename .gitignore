@@ -130,6 +130,9 @@ processed/**/*.csv
 
 # Large data files
 *.txt
+!requirements*.txt
+!tests/fixtures/**/*.txt
+!fixtures/exports/**/*.txt
 
 # Temporary files
 tmp/

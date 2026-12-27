@@ -13,15 +13,20 @@ import logging
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from datetime import datetime
 from collections import defaultdict
 from html.parser import HTMLParser
 
-from common.detection import resolve_username, detect_from_dirname, DetectionResult
+from common.detection import (
+    DetectionResult,
+    detect_from_dirname,
+    find_google_path,
+    resolve_username,
+)
 from common.files.scanner import iter_files
 from common.files.types import ALL_MEDIA_EXTENSIONS
 from common.output.logging import get_processor_logger
 from common.output.summary import print_preprocessing_stats
+from common.text.parse import normalize_timestamp
 from processors.preprocess_base import CopyTask, PreprocessorBase
 
 # Standard logger for worker processes and exception logging
@@ -305,7 +310,7 @@ class GoogleVoicePreprocessor(PreprocessorBase):
 
         def detect_from_profile_json(path: Path) -> Optional[str]:
             """Extract username from Profile/Profile.json."""
-            profile_path = path / "Profile" / "Profile.json"
+            profile_path = find_google_path(path, "Profile", "Profile.json")
             if not profile_path.exists():
                 return None
             try:
@@ -326,7 +331,7 @@ class GoogleVoicePreprocessor(PreprocessorBase):
 
         def detect_from_google_chat_user_info(path: Path) -> Optional[str]:
             """Extract username from Google Chat user_info.json if present."""
-            users_dir = path / "Google Chat" / "Users"
+            users_dir = find_google_path(path, "Google Chat", "Users")
             if not users_dir.exists():
                 return None
             try:
@@ -360,40 +365,17 @@ class GoogleVoicePreprocessor(PreprocessorBase):
 
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
-        Convert timestamp string to canonical ISO 8601 format.
+        Convert timestamp string to canonical ISO 8601 format (UTC).
         Input format: "2016-05-18T11:00:23.648-04:00"
-        Output format: "2016-05-18T11:00:23Z"
+        Output format: "2016-05-18T15:00:23Z"
         """
-        from common.text.parse import CANONICAL_TIMESTAMP_FORMAT
-
-        try:
-            # Parse ISO 8601 format
-            # Handle timezone offset
-            if "T" in timestamp_str:
-                dt_part = (
-                    timestamp_str.split(".")[0]
-                    if "." in timestamp_str
-                    else timestamp_str.split("+")[0].split("-")[0:-1]
-                )
-                if "." in timestamp_str:
-                    dt_part = timestamp_str.split(".")[0]
-                else:
-                    # Handle +/- timezone
-                    match = re.match(r"([^+-]+)[+-]\d{2}:\d{2}", timestamp_str)
-                    if match:
-                        dt_part = match.group(1)
-                    else:
-                        dt_part = timestamp_str
-
-                dt = datetime.fromisoformat(dt_part.replace("Z", "+00:00"))
-                return dt.strftime(CANONICAL_TIMESTAMP_FORMAT)
-        except (ValueError, AttributeError) as e:
+        timestamp = normalize_timestamp(timestamp_str)
+        if timestamp is None:
             self.log_message(
                 "TIMESTAMP_PARSE_ERROR",
                 f"Failed to parse timestamp: {timestamp_str}",
-                str(e),
             )
-            return None
+        return timestamp
 
     def is_text_conversation(self, html_file: Path) -> bool:
         """Check if HTML file is a text conversation (not voicemail or call)"""
@@ -689,14 +671,15 @@ class GoogleVoicePreprocessor(PreprocessorBase):
 
         # Phase 1: Collect all files to copy, resolving fuzzy matches
         copy_tasks: List[CopyTask] = []
-        # Track which message/media_src pairs map to which source paths
-        message_file_map: Dict[Tuple[int, int], Dict[str, Optional[Path]]] = {}
+        # Source paths found for each message, one per attachment. This is a list
+        # because attachments in one message can share the same media_src.
+        message_file_map: Dict[Tuple[int, int], List[Path]] = {}
 
         for conv_idx, conversation in enumerate(conversations):
             for msg_idx, message in enumerate(conversation["messages"]):
                 media_src_list = message.get("media_src", [])
                 msg_key = (conv_idx, msg_idx)
-                message_file_map[msg_key] = {}
+                message_file_map[msg_key] = []
 
                 for media_src in media_src_list:
                     # Find the file using fuzzy matching
@@ -704,7 +687,7 @@ class GoogleVoicePreprocessor(PreprocessorBase):
 
                     if result:
                         matched_filename, source_path = result
-                        message_file_map[msg_key][media_src] = source_path
+                        message_file_map[msg_key].append(source_path)
 
                         # Build context for this file
                         context = {
@@ -726,7 +709,6 @@ class GoogleVoicePreprocessor(PreprocessorBase):
                         # Track that this file was referenced
                         self.copied_media_paths.add(str(source_path))
                     else:
-                        message_file_map[msg_key][media_src] = None
                         self.log_message(
                             "MISSING_FILE",
                             f"File not found: {media_src}",
@@ -774,22 +756,19 @@ class GoogleVoicePreprocessor(PreprocessorBase):
         # Phase 3: Update messages with resulting filenames and source paths
         for conv_idx, conversation in enumerate(conversations):
             for msg_idx, message in enumerate(conversation["messages"]):
-                media_src_list = message.get("media_src", [])
                 media_entries = []
                 msg_key = (conv_idx, msg_idx)
 
-                for media_src in media_src_list:
-                    source_path = message_file_map.get(msg_key, {}).get(media_src)
-                    if source_path:
-                        result_info = source_to_result.get(str(source_path))
-                        if result_info:
-                            dest_filename, src_path = result_info
-                            media_entries.append(
-                                {
-                                    "filename": dest_filename,
-                                    "source_path": src_path,
-                                }
-                            )
+                for source_path in message_file_map.get(msg_key, []):
+                    result_info = source_to_result.get(str(source_path))
+                    if result_info:
+                        dest_filename, src_path = result_info
+                        media_entries.append(
+                            {
+                                "filename": dest_filename,
+                                "source_path": src_path,
+                            }
+                        )
 
                 # Update message with matched files (new format with source_path)
                 message["media_files"] = [e["filename"] for e in media_entries]

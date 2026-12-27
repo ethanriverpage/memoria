@@ -21,6 +21,7 @@ from common.dedup.service import (
     get_canonical_timestamp,
     save_dedup_metadata,
 )
+from common.detection import find_google_path
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
 from common.files.utils import short_path
@@ -56,12 +57,13 @@ class GoogleChatProcessor(ProcessorBase):
         """Check if this processor can handle the input directory.
 
         Detection criteria for Google Chat:
+        - Paths may also be inside a 'Takeout/' folder
         - Directory contains 'Google Chat/Groups/' subdirectory
         - Directory contains 'Google Chat/Users/' subdirectory
         - At least one Group folder with group_info.json and messages.json
         """
         try:
-            chat_dir = input_path / "Google Chat"
+            chat_dir = find_google_path(input_path, "Google Chat")
             groups_dir = chat_dir / "Groups"
             users_dir = chat_dir / "Users"
 
@@ -125,7 +127,7 @@ class GoogleChatProcessor(ProcessorBase):
             return False
 
         # Check for raw export structure (Google Chat/Groups/ or Users/)
-        chat_dir = input_path / "Google Chat"
+        chat_dir = find_google_path(input_path, "Google Chat")
         if chat_dir.exists():
             return True
 
@@ -201,13 +203,12 @@ class GoogleChatProcessor(ProcessorBase):
         **kwargs,
     ) -> bool:
         """Process Google Chat export."""
-        process_logic(
+        return process_logic(
             input_dir=input_dir,
             output_dir=output_dir,
             threads=kwargs.get("threads"),
             dedup_manifest=dedup_manifest,
         )
-        return True
 
 
 # ============================================================================
@@ -368,13 +369,12 @@ def _process_working_directory(
 
     # Check for no media files (export-level soft-fail)
     if total_media_files == 0:
-        log.logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return GoogleChatProcessor.finish_without_media(
+            "Google Chat",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
         )
-        failure_tracker.handle_failures(Path(output_dir))
-        return False
 
     # Create output directory (including parents)
     Path(output_dir).mkdir(parents=True, exist_ok=True)
@@ -438,7 +438,12 @@ def _process_working_directory(
                 canonical_ts = get_canonical_timestamp(
                     dedup_manifest, content_hash, message.get("timestamp")
                 )
-                message["canonical_timestamp"] = canonical_ts
+                if GoogleChatProcessor.track_missing_timestamp(
+                    failure_tracker, full_source_path, canonical_ts
+                ):
+                    continue
+                # Attachments of one message can have different dates: don't share the dict
+                dated_message = {**message, "canonical_timestamp": canonical_ts}
 
                 # Generate output filename using shared FilenameGenerator
                 output_filename = filename_gen.generate(
@@ -454,7 +459,7 @@ def _process_working_directory(
                         source_path=full_source_path,
                         dest_path=os.path.join(output_dir, output_filename),
                         info_rest=(
-                            message,
+                            dated_message,
                             conversation_name,
                             export_username,
                             content_hash,
@@ -471,6 +476,15 @@ def _process_working_directory(
             "Missing source_path for %d files (e.g. %s)",
             missing_source_path,
             ", ".join(missing_examples),
+        )
+
+    if not processing_tasks:
+        return GoogleChatProcessor.finish_without_media(
+            "Google Chat",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
 
     # Process media files in parallel

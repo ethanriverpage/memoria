@@ -198,13 +198,12 @@ class DiscordProcessor(ProcessorBase):
         **kwargs,
     ) -> bool:
         """Process Discord export."""
-        process_logic(
+        return process_logic(
             input_dir=input_dir,
             output_dir=output_dir,
             threads=kwargs.get("threads"),
             dedup_manifest=dedup_manifest,
         )
-        return True
 
 
 def _build_description(message_info: dict, export_username: str) -> str:
@@ -495,13 +494,22 @@ def _process_working_directory(
         log.skipped_secondary(skipped_count)
 
     if not media_files:
-        log.logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        finished = DiscordProcessor.finish_without_media(
+            "Discord",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
-        failure_tracker.handle_failures(output_dir)
-        return False
+        downloads_failed = export_info.get("downloads_failed", 0)
+        if downloads_failed and not skipped_secondary_files:
+            logger.error(
+                "None of the attachments could be downloaded (%d failed). Discord "
+                "links expire, so a new export may be needed.",
+                downloads_failed,
+            )
+            return False
+        return finished
 
     # Create output directory (subdirectory already set by caller)
     output_dir.mkdir(exist_ok=True, parents=True)
@@ -528,9 +536,20 @@ def _process_working_directory(
             canonical_ts = get_canonical_timestamp(
                 dedup_manifest, content_hash, timestamp_clean
             )
-            message_info["message"]["canonical_timestamp"] = canonical_ts
+            if DiscordProcessor.track_missing_timestamp(
+                failure_tracker, media_file, canonical_ts
+            ):
+                continue
+            # Attachments of one message can have different dates: don't share the dict
+            message_info = {
+                **message_info,
+                "message": {
+                    **message_info["message"],
+                    "canonical_timestamp": canonical_ts,
+                },
+            }
             output_filename = filename_gen.generate(
-                canonical_ts or timestamp_clean, ext, content_hash=content_hash
+                canonical_ts, ext, content_hash=content_hash
             )
             matched_files.append(
                 (media_file, message_info, output_filename, content_hash)

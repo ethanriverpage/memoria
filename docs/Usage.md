@@ -352,6 +352,8 @@ This enables parallel processing with an auto-calculated process count based on 
 - `--parallel`: Good balance for most systems (auto-sizes)
 - `MEMORIA_PROCESSES=4`: Override for powerful systems with lots of RAM
 
+When several exports are processed sequentially, filenames end with a short content hash, because exports of the same account share an output folder.
+
 See [Parallel Processing](Parallel-Processing) for detailed guidance.
 
 ## Immich Integration
@@ -434,8 +436,7 @@ DISABLE_PREPROCESSING_CLEANUP=0
 
 # Cross-Processor Deduplication (optional)
 CROSS_PROCESSOR_DEDUP=true
-DEDUP_USE_PERCEPTUAL=true
-DEDUP_PERCEPTUAL_THRESHOLD=0.92
+DEDUP_USE_PERCEPTUAL=false
 ```
 
 ### Available Variables
@@ -464,7 +465,7 @@ Enable deduplication across different platform exports. See [Deduplication](Dedu
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CROSS_PROCESSOR_DEDUP` | `false` | Enable cross-processor deduplication |
-| `DEDUP_USE_PERCEPTUAL` | `true` | Enable perceptual hashing for fuzzy matching |
+| `DEDUP_USE_PERCEPTUAL` | `false` | Fuzzy-match still images by perceptual hash (opt-in; see [What Counts as a Duplicate](Deduplication#what-counts-as-a-duplicate)) |
 | `DEDUP_PERCEPTUAL_THRESHOLD` | `0.92` | Similarity threshold (0.0-1.0) |
 | `DEDUP_DATABASE_PATH` | `./dedup.db` | SQLite database path |
 | `DEDUP_DESC_MAX_PER_SOURCE` | `250` | Max chars per source in ImageDescription |

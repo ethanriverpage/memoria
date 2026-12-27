@@ -30,6 +30,8 @@ PHASE_DEDUP = "Dedup"
 
 T = TypeVar("T")
 
+_last_progress: Optional[Progress] = None
+
 
 def _create_progress() -> Progress:
     """Create a Progress instance with standard columns.
@@ -38,7 +40,14 @@ def _create_progress() -> Progress:
         Configured Progress instance with spinner, description, bar, and timing.
         In subprocess workers, returns a disabled Progress to prevent interleaving.
     """
-    return Progress(
+    global _last_progress
+
+    # Rich allows one live display at a time. A bar whose loop was abandoned by an
+    # error stays live, and would make every later step fail as well.
+    if _last_progress is not None:
+        _last_progress.stop()
+
+    _last_progress = Progress(
         SpinnerColumn(),
         TextColumn("[bold blue]{task.description}"),
         BarColumn(),
@@ -51,6 +60,7 @@ def _create_progress() -> Progress:
         transient=False,
         disable=is_subprocess(),
     )
+    return _last_progress
 
 
 def progress_bar(

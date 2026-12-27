@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0007.PNG",
+  "description": "",
+  "imageViews": "11",
+  "creationTime": {
+    "timestamp": "1602205638",
+    "formatted": "Oct 9, 2020, 1:07:18 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1602198438",
+    "formatted": "Oct 8, 2020, 11:07:18 PM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipMCYS6HuH2_sJNae8YEftFMhAPb0gZ2G7y9RbPq2BFkEudGVqSvQNeazfRsGT",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

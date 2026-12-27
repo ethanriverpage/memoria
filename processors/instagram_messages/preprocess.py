@@ -93,6 +93,8 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
 
         # Track which files were referenced in messages
         self._referenced_files: set = set()
+        # Every media file on disk, including names that repeat across conversations
+        self._media_paths: set = set()
 
     def validate_export(self) -> bool:
         """Validate that export directory has required structure."""
@@ -435,14 +437,17 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
             sorted_=True,
         ):
             conversation_id = conv_dir.name
-            html_path = conv_dir / "message_1.html"
+            # Long conversations are split into message_1.html, message_2.html, ...
+            html_paths = sorted(
+                conv_dir.glob("message_*.html"), key=lambda p: (len(p.name), p.name)
+            )
 
-            if html_path.exists():
-                conversations.append((conversation_id, html_path))
+            if html_paths:
+                conversations.extend((conversation_id, p) for p in html_paths)
             else:
                 self.log_message(
                     "MISSING_HTML",
-                    f"No message_1.html found in {conversation_id}",
+                    f"No message_*.html found in {conversation_id}",
                 )
 
         return conversations
@@ -493,6 +498,7 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                             f"Previous: {catalog[filename]}, New: {file_path}",
                         )
                     catalog[filename] = file_path
+                    self._media_paths.add(file_path)
                     self.stats["total_media_files"] += 1
 
         log.found_files(len(catalog), "media")
@@ -571,8 +577,13 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
             on_error=on_conversation_error,
         )
 
-        # Filter out conversations that did not contain any media messages
-        all_conversations = [c for c in all_conversations if c is not None]
+        # Join the pages of conversations that are split over several HTML files
+        by_id: Dict[str, Dict] = {}
+        for page in all_conversations:
+            conversation = by_id.setdefault(page["conversation_id"], page)
+            if conversation is not page:
+                conversation["messages"].extend(page["messages"])
+        all_conversations = list(by_id.values())
 
         with self.stats_lock:
             self.stats["total_conversations"] = len(all_conversations)
@@ -586,6 +597,22 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
         )
 
         return all_conversations
+
+    def _find_media(
+        self, conversation_id: str, media_path: str, file_catalog: Dict[str, Path]
+    ) -> Optional[Path]:
+        """Find the file a message refers to.
+
+        Names can repeat in different conversations, so the exact path and the
+        message's own conversation are tried before the name alone.
+        """
+        for candidate in (
+            self.export_path / media_path,
+            self.messages_dir / conversation_id / media_path,
+        ):
+            if candidate in self._media_paths:
+                return candidate
+        return file_catalog.get(Path(media_path).name)
 
     def copy_media_files(
         self, conversations: List[Dict], file_catalog: Dict[str, Path]
@@ -610,9 +637,12 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                     # Extract filename from path
                     filename = Path(media_path).name
 
-                    if filename in file_catalog:
-                        source_path = file_catalog[filename]
-                        self._referenced_files.add(filename)
+                    source_path = self._find_media(
+                        conversation["conversation_id"], media_path, file_catalog
+                    )
+
+                    if source_path is not None:
+                        self._referenced_files.add(source_path)
 
                         # Create copy task with context
                         context = {
@@ -697,16 +727,18 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                     del message["media_paths"]
 
         # Report orphaned media files (media on disk but not referenced in HTML metadata)
-        orphaned = set(file_catalog.keys()) - self._referenced_files
+        orphaned = (
+            self._media_paths | set(file_catalog.values())
+        ) - self._referenced_files
         self.stats["orphaned_media_files"] = len(orphaned)
-        for filename in orphaned:
+        for source_path in sorted(orphaned):
             self.log_message(
                 "ORPHANED_MEDIA",
-                f"Media file on disk not referenced in any HTML metadata: {filename}",
+                "Media file on disk not referenced in any HTML metadata: "
+                f"{source_path.name}",
             )
 
             # Track orphaned media
-            source_path = file_catalog[filename]
             self.failure_tracker.add_orphaned_media(
                 media_path=source_path,
                 reason="No matching metadata found",

@@ -7,6 +7,7 @@ It supports cross-export consolidation for deduplication across multiple devices
 """
 
 import logging
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,7 +16,7 @@ from common.dedup.service import (
     get_live_photo_base_for_hash,
     save_dedup_metadata,
 )
-from common.config.runtime import default_thread_count
+from common.config.runtime import default_thread_count, should_cleanup_preprocessing
 from common.dedup.description import (
     SourceEntry,
     build_source_line,
@@ -379,6 +380,7 @@ class IMessageProcessor(ProcessorBase):
         if not cls.check_dependencies():
             return False
 
+        temp_caches: List[Path] = []
         try:
             # Calculate output directory using the subdirectory helper
             if output_dir:
@@ -415,6 +417,8 @@ class IMessageProcessor(ProcessorBase):
                 len(preprocessed),
             )
 
+            success = True
+
             # Build list of preprocessed directories to process
             dirs_to_process: List[Path] = list(preprocessed)
 
@@ -426,6 +430,7 @@ class IMessageProcessor(ProcessorBase):
                 # Use temp directory for consolidated preprocessing
                 if temp_dir:
                     consolidated_cache = Path(temp_dir) / "imessage_consolidated"
+                    temp_caches.append(consolidated_cache)
                 else:
                     consolidated_cache = sqlite_raw[0].parent / "imessage_consolidated"
 
@@ -448,6 +453,7 @@ class IMessageProcessor(ProcessorBase):
                 logger.info("Preprocessing iMazing export: %s", imazing_path.name)
                 if temp_dir:
                     imazing_cache = Path(temp_dir) / f"imazing_{imazing_path.name}"
+                    temp_caches.append(imazing_cache)
                 else:
                     imazing_cache = (
                         imazing_path.parent
@@ -468,7 +474,8 @@ class IMessageProcessor(ProcessorBase):
                     logger.warning(
                         "Failed to preprocess iMazing export: %s", imazing_path.name
                     )
-                    # Continue with other exports
+                    # Continue with other exports, but report the failure
+                    success = False
 
             if not dirs_to_process:
                 logger.error("No preprocessed directories to process")
@@ -477,7 +484,6 @@ class IMessageProcessor(ProcessorBase):
             # Process each preprocessed directory (all write to same output)
             # Use namespace when processing multiple dirs to avoid artifact overwrites
             use_namespace = len(dirs_to_process) > 1
-            success = True
             for preprocessed_dir in dirs_to_process:
                 # Use directory name as namespace for artifact filenames
                 export_namespace = preprocessed_dir.name if use_namespace else None
@@ -488,6 +494,9 @@ class IMessageProcessor(ProcessorBase):
                     dedup_manifest=dedup_manifest,
                     export_namespace=export_namespace,
                 )
+                cls.carry_over_preprocessing_issues(
+                    Path(preprocessed_dir), processor_output
+                )
                 if not result:
                     success = False
 
@@ -496,6 +505,10 @@ class IMessageProcessor(ProcessorBase):
         except Exception as e:
             logger.error("Error in %s: %s", cls.get_name(), e)
             return False
+        finally:
+            if should_cleanup_preprocessing():
+                for cache in temp_caches:
+                    shutil.rmtree(cache, ignore_errors=True)
 
     @classmethod
     def process(
@@ -1067,25 +1080,30 @@ def _process_working_directory(
         file_ext = source_path.suffix.lower()
         timestamp = _extract_message_timestamp(message)
         canonical_ts = get_canonical_timestamp(dedup_manifest, content_hash, timestamp)
+        if IMessageProcessor.track_missing_timestamp(
+            failure_tracker, source_path, canonical_ts
+        ):
+            continue
         message["canonical_timestamp"] = canonical_ts
-        output_filename = filename_gen.generate(
-            canonical_ts, file_ext, content_hash=content_hash
-        )
 
-        # If this image has a live-photo video pair, store base and reserve .mov
+        # If this image has a live-photo video pair, the .mov name must be free too
         pair_keys = message.get("live_photo_pair_keys", [])
         has_video_pair = any(pk in live_photo_videos_by_key for pk in pair_keys)
+        base = filename_gen.generate_base(
+            canonical_ts,
+            [file_ext, ".mov"] if has_video_pair else [file_ext],
+            content_hash=content_hash,
+        )
+        output_filename = f"{base}{file_ext}"
         if has_video_pair:
-            base = output_filename[: -len(file_ext)] if file_ext else output_filename
             # Store base for each pair key so the video can find it
             for pk in pair_keys:
                 if pk in live_photo_videos_by_key:
                     live_photo_bases_by_key[pk] = base
-            # Reserve .mov extension for the paired video to prevent collisions
-            reserved_mov = f"{base}.mov"
-            filename_gen.used_filenames.add(reserved_mov)
 
         matched_files.append((source_path, message, output_filename, content_hash))
+
+    assigned_video_names: set[str] = set()
 
     # Pass B: Process live-photo video items (reuse base from paired image)
     for media_filename, message in live_video_items:
@@ -1097,6 +1115,10 @@ def _process_working_directory(
         file_ext = source_path.suffix.lower()
         timestamp = _extract_message_timestamp(message)
         canonical_ts = get_canonical_timestamp(dedup_manifest, content_hash, timestamp)
+        if IMessageProcessor.track_missing_timestamp(
+            failure_tracker, source_path, canonical_ts
+        ):
+            continue
         message["canonical_timestamp"] = canonical_ts
 
         # Try to reuse base from paired image using live_photo_pair_keys
@@ -1107,7 +1129,17 @@ def _process_working_directory(
                 matched_base = live_photo_bases_by_key[pk]
                 break
 
-        if matched_base:
+        # One image can have several different videos (e.g. re-encoded by another
+        # device). Only the first can share its name; the others must not replace it.
+        name_taken = bool(matched_base) and (
+            f"{matched_base}{file_ext}" in assigned_video_names
+        )
+
+        if name_taken:
+            output_filename = filename_gen.generate(
+                canonical_ts, file_ext, content_hash=content_hash
+            )
+        elif matched_base:
             output_filename = f"{matched_base}{file_ext}"
             # Ensure filename is registered (belt-and-suspenders)
             filename_gen.used_filenames.add(output_filename)
@@ -1123,7 +1155,9 @@ def _process_working_directory(
                     export_username,
                 )
 
-            if matched_base:
+            if matched_base and (
+                f"{matched_base}{file_ext}" not in filename_gen.used_filenames
+            ):
                 output_filename = f"{matched_base}{file_ext}"
                 filename_gen.used_filenames.add(output_filename)
             else:
@@ -1138,6 +1172,7 @@ def _process_working_directory(
                     canonical_ts, file_ext, content_hash=content_hash
                 )
 
+        assigned_video_names.add(output_filename)
         matched_files.append((source_path, message, output_filename, content_hash))
 
     if skipped_dedup > 0:
@@ -1159,13 +1194,19 @@ def _process_working_directory(
 
     # Check for no media files (export-level soft-fail)
     if not matched_files:
-        log.logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return IMessageProcessor.finish_without_media(
+            "iMessage",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
+            report_namespace=export_namespace,
+            dedup_filename=(
+                f"dedup_references__{export_namespace}.json"
+                if export_namespace
+                else "dedup_references.json"
+            ),
         )
-        failure_tracker.handle_failures(output_dir, report_namespace=export_namespace)
-        return False
 
     # Process files
     log.processing_start(str(output_dir))

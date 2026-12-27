@@ -1,0 +1,16 @@
+{
+  "title": "Food Pics",
+  "description": "",
+  "access": "protected",
+  "date": {
+    "timestamp": "1586363911",
+    "formatted": "Apr 8, 2020, 4:38:31 PM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  }
+}

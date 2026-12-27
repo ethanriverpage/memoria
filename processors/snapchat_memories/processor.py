@@ -643,10 +643,6 @@ def _process_preprocessed(
     media_files = metadata.get("media_files", [])
     log.found_items(len(media_files), "media files")
 
-    if not media_files:
-        logger.warning("No media files found in metadata")
-        return False
-
     # Initialize banned files filter
     banned_filter = BannedFilesFilter()
 
@@ -719,13 +715,25 @@ def _process_preprocessed(
         canonical_ts = get_canonical_timestamp(
             dedup_manifest, content_hash, media_data.get("date")
         )
+        if SnapchatMemoriesProcessor.track_missing_timestamp(
+            failure_tracker, source_path, canonical_ts
+        ):
+            continue
         media_data["canonical_timestamp"] = canonical_ts
-        output_filename = filename_gen.generate(
-            canonical_ts, file_ext, content_hash=content_hash
-        )
 
         # Get overlay source path if present
         overlay_source_path = media_data.get("overlay_source_path")
+
+        # Videos with an overlay are written as .mkv, so that name must be free too
+        extensions = [file_ext]
+        if overlay_source_path:
+            extensions.append(".mkv")
+        output_filename = (
+            filename_gen.generate_base(
+                canonical_ts, extensions, content_hash=content_hash
+            )
+            + file_ext
+        )
 
         # Create task tuple for worker
         processing_tasks.append(
@@ -749,13 +757,13 @@ def _process_preprocessed(
 
     # Check for no media files
     if not processing_tasks:
-        logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return SnapchatMemoriesProcessor.finish_without_media(
+            "Snapchat Memories",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
-        failure_tracker.handle_failures(output_dir)
-        return False
 
     # Phase 1: Create all files with overlays in parallel
     log.processing_start(str(output_dir))

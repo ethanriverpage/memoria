@@ -283,13 +283,12 @@ class SnapchatMessagesProcessor(ProcessorBase):
             actual_input_dir = input_dir
 
         # Call processing logic directly
-        process_logic(
+        return process_logic(
             input_dir=actual_input_dir,
             output_dir=output_dir,
             threads=kwargs.get("threads"),
             dedup_manifest=dedup_manifest,
         )
-        return True
 
 
 def _build_description(message: dict, export_username: str) -> str:
@@ -898,13 +897,13 @@ def _process_snapchat_working_directory(
 
     # Check for no media files (export-level soft-fail)
     if not media_files:
-        logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return SnapchatMessagesProcessor.finish_without_media(
+            "Snapchat Messages",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
-        failure_tracker.handle_failures(output_dir)
-        return False
 
     # Create output directory (subdirectory already set by caller)
     output_dir.mkdir(exist_ok=True, parents=True)
@@ -915,17 +914,13 @@ def _process_snapchat_working_directory(
     orphaned_media_files = []
 
     for media_file in media_files:
-        # Try to extract media_id from filename
         media_id = extract_media_id_from_filename(media_file.name)
 
-        if media_id and media_id in media_index:
-            # Direct match by media_id
-            message = media_index[media_id]
-            matched_files.append((media_file, message))
-        elif media_file.name in filename_index:
-            # Match by filename (covers conversation entries and unmatched_media entries)
-            message = filename_index[media_file.name]
-            matched_files.append((media_file, message))
+        if media_file.name in filename_index:
+            # Exact entry for this file (conversation entries and unmatched_media)
+            matched_files.append((media_file, filename_index[media_file.name]))
+        elif media_id and media_id in media_index:
+            matched_files.append((media_file, media_index[media_id]))
         else:
             # Could not match to any metadata entry - orphaned media (matching failure)
             orphaned_media_files.append(media_file)
@@ -942,7 +937,8 @@ def _process_snapchat_working_directory(
         service="msgs",
         include_content_hash=(dedup_manifest is not None),
     )
-    output_filenames = []  # List of output filenames in same order as matched_files
+    output_filenames = []  # List of output filenames in same order as dated_files
+    dated_files = []  # matched_files that can be named, with their own message dict
 
     for media_file, message in matched_files:
         is_video = get_media_type(media_file) == MediaType.VIDEO
@@ -967,13 +963,24 @@ def _process_snapchat_working_directory(
         timestamp = _get_message_timestamp(message)
         content_hash = file_hashes.get(media_file.name)
         canonical_ts = get_canonical_timestamp(dedup_manifest, content_hash, timestamp)
-        message["canonical_timestamp"] = canonical_ts
-        ext = ".mkv" if will_have_overlay else file_ext
-        output_filename = filename_gen.generate(
-            canonical_ts, ext, content_hash=content_hash
+        if SnapchatMessagesProcessor.track_missing_timestamp(
+            failure_tracker, media_file, canonical_ts
+        ):
+            continue
+        # Files of one message can have different dates: don't share the dict
+        dated_files.append(
+            (media_file, {**message, "canonical_timestamp": canonical_ts})
         )
-
-        output_filenames.append(output_filename)
+        # If adding the overlay fails, the video is saved under its own extension,
+        # so that name must be free too
+        extensions = [".mkv", file_ext] if will_have_overlay else [file_ext]
+        output_filenames.append(
+            filename_gen.generate_base(
+                canonical_ts, extensions, content_hash=content_hash
+            )
+            + extensions[0]
+        )
+    matched_files = dated_files
 
     # Process matched files with parallel processing
     logger.info(

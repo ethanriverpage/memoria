@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0004.MOV",
+  "description": "",
+  "imageViews": "13",
+  "creationTime": {
+    "timestamp": "1586371111",
+    "formatted": "Apr 8, 2020, 6:38:31 PM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1586363911",
+    "formatted": "Apr 8, 2020, 4:38:31 PM UTC"
+  },
+  "geoData": {
+    "latitude": 36.1069,
+    "longitude": -112.1129,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 36.1069,
+    "longitude": -112.1129,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1Qip9Vrdxav8CpNfsHVuSVYCAL9t_mfB5efSGQ56bcUnVEjAu_U_TsX7UaySk6qM",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

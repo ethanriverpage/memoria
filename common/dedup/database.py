@@ -11,6 +11,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Protocol, runtime_checkable
@@ -226,6 +227,10 @@ def get_thread_db(db_path: Optional[Path]) -> Optional[HashDatabaseProtocol]:
     return _thread_local.db
 
 
+# Held while a database is being set up, see HashDatabase._init_database()
+_init_lock = threading.Lock()
+
+
 class HashDatabase:
     """SQLite-based hash storage for cross-processor deduplication.
 
@@ -280,7 +285,25 @@ class HashDatabase:
             conn.close()
 
     def _init_database(self) -> None:
-        """Initialize database schema if not exists."""
+        """Initialize database schema if not exists.
+
+        SQLite does not wait for the lock timeout while switching a new database to
+        WAL mode, so opening one from several threads or processes at once can fail
+        with "database is locked". Threads take turns; other processes are retried.
+        """
+        deadline = time.monotonic() + self.LOCK_TIMEOUT
+        with _init_lock:
+            while True:
+                try:
+                    self._create_schema()
+                    return
+                except sqlite3.OperationalError as e:
+                    if "locked" not in str(e) or time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.05)
+
+    def _create_schema(self) -> None:
+        """Create tables and indexes that do not exist yet."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
 

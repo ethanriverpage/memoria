@@ -344,32 +344,23 @@ def create_snapchat_messages_export(
         chat_media_dir.mkdir(parents=True, exist_ok=True)
 
         chat_history = {
-            "Received Saved Chat History": [
+            "other_user": [
                 {
-                    "From": "Other User",
-                    "Media Type": "IMAGE",
+                    "From": "other_user",
+                    "Media Type": "MEDIA",
                     "Created": "2021-01-01 12:00:00 UTC",
+                    "Content": "",
+                    "Conversation Title": None,
+                    "IsSender": False,
+                    "Created(microseconds)": 1609502400000,
+                    "IsSaved": True,
+                    "Media IDs": "b~abc123",
                 }
-            ],
-            "Sent Saved Chat History": [
-                {
-                    "To": "Other User",
-                    "Media Type": "VIDEO",
-                    "Created": "2021-01-02 12:00:00 UTC",
-                }
-            ],
+            ]
         }
+        write_media_file(chat_media_dir / "2021-01-01_b~abc123.jpg")
 
-        snap_history = {
-            "Received Snap History": [
-                {
-                    "From": "Other User",
-                    "Media Type": "Image",
-                    "Created": "2021-01-01 12:30:00 UTC",
-                }
-            ],
-            "Sent Snap History": [],
-        }
+        snap_history: Dict[str, list] = {}
 
         (json_dir / "chat_history.json").write_text(json.dumps(chat_history, indent=2))
         (json_dir / "snap_history.json").write_text(json.dumps(snap_history, indent=2))

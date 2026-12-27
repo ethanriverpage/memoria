@@ -77,7 +77,7 @@ def extract_all_media_entries(
             for msg in conv.get("messages", []):
                 source_paths = msg.get("source_paths", {})
                 for filename in msg.get("media_files", []):
-                    yield {
+                    media_entry = {
                         "filename": filename,
                         "source_path": source_paths.get(filename, ""),
                         "content_hash": file_hashes.get(filename),
@@ -85,6 +85,11 @@ def extract_all_media_entries(
                         "sender": msg.get("sender"),
                         "conversation": conv_title,
                     }
+                    if msg.get("live_photo_pair_keys"):
+                        media_entry["live_photo_pair_keys"] = msg[
+                            "live_photo_pair_keys"
+                        ]
+                    yield media_entry
 
     # Include unmatched_media
     for entry in metadata.get("unmatched_media", []):

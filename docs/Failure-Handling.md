@@ -106,6 +106,8 @@ This is **not** a FailureTracker category. It’s a field in preprocessed `metad
 
 This section captures the required behavior for specific conditions.
 
+Problems found while preprocessing are recorded in the preprocessing cache, which is deleted after the run. They are copied to `issues/` in the final output, with the report named `failure-report__preprocessing_<cache folder>.json`.
+
 ### 1) Missing timestamp because the media is orphaned (soft-fail)
 
 - **Condition**: A media file exists but has no matching metadata (so no authoritative timestamp).
@@ -174,6 +176,7 @@ This section captures the required behavior for specific conditions.
 - **Required behavior**:
   - Raise `InvariantViolation` immediately.
   - Include the platform, username, and offending timestamp value in the error message.
+  - Processors check first with `ProcessorBase.track_missing_timestamp()`, which records the file as orphaned media and skips it, so one bad date does not stop the whole export.
 - **Rationale**: Output filenames encode the date (`YYYYMMDD`). A missing or unparseable timestamp indicates a bug in the processor - either the media item should have been filtered out earlier (orphaned/unmatched), or the timestamp extraction logic has a defect. Silently falling back to a placeholder date would produce incorrect filenames and embed wrong metadata.
 
 ## Additional Failure Conditions Observed in Logs (Needs Policy)
@@ -186,7 +189,8 @@ These are real patterns seen in `logs/media_processor_20251227_184304.log` that 
 - **Policy**: **soft-fail (export-level)**.
   - Treat as an acceptable empty export unless we can prove otherwise.
   - Record a failure report under `issues/` (no files moved/copied because there are no media items).
-  - Processing continues for other processors/exports.
+  - Processing continues for other processors/exports, and the processor counts as successful. The same applies when every file is a duplicate of one kept from another export.
+  - Exception: if Discord attachments exist but none could be downloaded, the processor fails.
   - Rationale: while this *may* indicate a detection/validation bug, it is safer (and more batch-friendly) to not assume that.
 
 ### B) Processor skips because directory is not preprocessed

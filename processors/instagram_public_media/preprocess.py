@@ -9,8 +9,9 @@ Organizes Instagram export files and creates cleaned metadata:
 """
 
 import logging
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
@@ -79,6 +80,9 @@ class InstagramPreprocessor(PreprocessorBase):
             # Will fail validation with clear error
             self.html_dir = new_format_html_dir
             self.is_legacy_format = False
+
+        # Every media file on disk, including names that repeat across folders
+        self._media_paths: Set[Path] = set()
 
         # Statistics specific to this preprocessor (preserves shared keys from base)
         self.stats.update(
@@ -301,14 +305,15 @@ class InstagramPreprocessor(PreprocessorBase):
             links = post_element.find_all("a", href=True)
             for link in links:
                 href = link.get("href", "")
-                if href.startswith("media/"):
+                if href.startswith("media/") and href not in media_paths:
                     media_paths.append(href)
 
             # Find all <video> tags with src containing "media/"
             videos = post_element.find_all("video", src=True)
             for video in videos:
                 src = video.get("src", "")
-                if src.startswith("media/"):
+                # A video is usually listed twice: in the player and as a link
+                if src.startswith("media/") and src not in media_paths:
                     media_paths.append(src)
 
         except Exception as e:
@@ -423,6 +428,7 @@ class InstagramPreprocessor(PreprocessorBase):
         ):
             # Map filename to source path
             catalog[file_path.name] = file_path
+            self._media_paths.add(file_path)
             self.stats["total_media_files"] += 1
 
         logger.info("   Found %d media files", len(catalog))
@@ -449,10 +455,14 @@ class InstagramPreprocessor(PreprocessorBase):
                 # Extract filename from path
                 filename = Path(media_path).name
 
-                if filename in file_catalog:
-                    source_path = file_catalog[filename]
+                # Prefer the exact path: names can repeat in different folders
+                source_path = self.export_path / media_path
+                if source_path not in self._media_paths:
+                    source_path = file_catalog.get(filename)
+
+                if source_path is not None:
                     post_file_map[(post_idx, media_path)] = source_path
-                    matched_files.add(filename)
+                    matched_files.add(source_path)
 
                     # Build context for this file
                     context = {
@@ -546,10 +556,9 @@ class InstagramPreprocessor(PreprocessorBase):
                 del post["media_paths"]
 
         # Report orphaned media files (media on disk but not referenced in HTML metadata)
-        orphaned = set(file_catalog.keys()) - matched_files
+        orphaned = (self._media_paths | set(file_catalog.values())) - matched_files
         self.stats["orphaned_media_files"] = len(orphaned)
-        for filename in orphaned:
-            source_path = file_catalog[filename]
+        for source_path in sorted(orphaned):
             self.failure_tracker.add_orphaned_media(
                 media_path=source_path,
                 reason="No matching metadata found",
@@ -557,10 +566,10 @@ class InstagramPreprocessor(PreprocessorBase):
                     "original_location": str(source_path),
                 },
             )
-        for filename in orphaned:
             self.log_message(
                 "ORPHANED_MEDIA",
-                f"Media file on disk not referenced in any HTML metadata: {filename}",
+                "Media file on disk not referenced in any HTML metadata: "
+                f"{source_path.name}",
             )
 
         logger.info("   Copied %d unique files", self.stats["media_copied"])
@@ -593,7 +602,7 @@ class InstagramPreprocessor(PreprocessorBase):
             if media_type not in self.stats["by_type"]:
                 self.stats["by_type"][media_type] = {"posts": 0, "media_files": 0}
 
-            self.stats["by_type"][media_type]["posts"] = len(posts)
+            self.stats["by_type"][media_type]["posts"] += len(posts)
             for post in posts:
                 self.stats["by_type"][media_type]["media_files"] += len(
                     post.get("media_paths", [])
@@ -612,7 +621,15 @@ class InstagramPreprocessor(PreprocessorBase):
 
         logger.info("Processing HTML files (using %d threads)...", self.threads)
 
-        html_files = list(self.MEDIA_TYPES.items())
+        # Large accounts are split into numbered pages (posts_1.html, posts_2.html)
+        html_files: List[Tuple[str, str]] = []
+        for html_path in sorted(self.html_dir.glob("*.html")):
+            stem = html_path.stem
+            for basename, media_type in self.MEDIA_TYPES.items():
+                name = re.sub(r"_\d+$", "", basename)
+                if re.fullmatch(rf"{re.escape(name)}(_\d+)?", stem):
+                    html_files.append((stem, media_type))
+                    break
 
         def on_html_error(tid: Any, e: Exception) -> None:
             self.log_message(

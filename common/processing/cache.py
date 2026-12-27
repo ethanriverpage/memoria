@@ -2,10 +2,14 @@
 """Preprocessing cache management."""
 
 import hashlib
+import logging
 import shutil
 from pathlib import Path
+from typing import Any, Optional, Tuple
 
 from common.dedup.config import get_dedup_config
+
+logger = logging.getLogger(__name__)
 
 
 def get_preprocessing_cache_path(input_dir: Path, processor_name: str) -> Path:
@@ -41,13 +45,45 @@ def is_preprocessing_cache_valid(cache_path: Path) -> bool:
     return metadata_file.exists()
 
 
+def prepare_working_dir(
+    processor: Any, export_dir: Path, threads: Optional[int] = None
+) -> Tuple[Path, bool]:
+    """Return the directory a processor should read, preprocessing it if needed.
+
+    Args:
+        processor: Processor that will handle the export.
+        export_dir: Path to the export.
+        threads: Number of threads for preprocessing.
+
+    Returns:
+        Tuple of (working_dir, created). working_dir is export_dir itself when it is
+        already preprocessed; created is True if preprocessing ran just now.
+
+    Raises:
+        RuntimeError: If preprocessing fails.
+    """
+    if not processor.needs_preprocessing(str(export_dir)):
+        return export_dir, False
+
+    name = processor.get_name()
+    cache_path = get_preprocessing_cache_path(export_dir, name)
+    if is_preprocessing_cache_valid(cache_path):
+        logger.debug("Using cached preprocessing: %s (%s)", export_dir.name, name)
+        return cache_path, False
+
+    logger.info("Preprocessing: %s (%s)", export_dir.name, name)
+    cache_path.mkdir(parents=True, exist_ok=True)
+    working_dir = processor.preprocess(
+        str(export_dir), str(cache_path), threads=threads
+    )
+    if not working_dir:
+        raise RuntimeError(f"Preprocessing failed: {export_dir.name} ({name})")
+    return Path(working_dir), True
+
+
 def cleanup_preprocessing_cache() -> None:
     """Clean up preprocessing cache (respects DISABLE_PREPROCESSING_CLEANUP env var)."""
-    import logging
-
     from common.config.runtime import should_cleanup_preprocessing
-
-    logger = logging.getLogger(__name__)
 
     config = get_dedup_config()
     cache_dir = config.preprocessing_cache_dir.resolve()

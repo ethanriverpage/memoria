@@ -390,12 +390,12 @@ class DiscordPreprocessor(PreprocessorBase):
             filename = f"{message_id}_{base_name}{ext}"
 
             # Handle duplicates (same message with multiple attachments)
-            if filename in self.used_filenames:
-                self.used_filenames[filename] += 1
-                count = self.used_filenames[filename]
+            original = filename
+            while filename in self.used_filenames:
+                self.used_filenames[original] += 1
+                count = self.used_filenames[original]
                 filename = f"{message_id}_{base_name}_{count}{ext}"
-            else:
-                self.used_filenames[filename] = 0
+            self.used_filenames[filename] = 0
 
             return filename
 

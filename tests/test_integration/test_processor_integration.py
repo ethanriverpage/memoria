@@ -35,6 +35,8 @@ from tests.fixtures.generators import (
     create_imessage_mac_export,
 )
 
+from tests.fixtures.media_samples import write_media_file
+
 
 # Check for external tool availability
 EXIFTOOL_AVAILABLE = shutil.which("exiftool") is not None
@@ -159,17 +161,17 @@ class TestGoogleChatProcessing:
         """Should process a basic Google Chat export."""
         from processors.google_chat.processor import GoogleChatProcessor
 
-        export_dir = tmp_path / "export"
+        export_dir = tmp_path / "google-testuser-20250101"
         cache_dir = tmp_path / "cache"
         output_dir = tmp_path / "output"
 
         create_google_chat_export(
             export_dir,
             conversations={
-                "Groups/Test Group": [
+                "Groups/Space AAAAtest123": [
                     {
                         "creator": {"name": "User", "email": "user@example.com"},
-                        "created_date": "2021-01-01T12:00:00Z",
+                        "created_date": "Friday, January 1, 2021 at 12:00:00 PM UTC",
                         "text": "Hello!",
                         "attached_files": [{"export_name": "photo.jpg"}],
                     }
@@ -181,14 +183,8 @@ class TestGoogleChatProcessing:
         # Preprocess first
         working_dir = preprocess_export(GoogleChatProcessor, export_dir, cache_dir)
 
-        # Google Chat processor requires specific export format that
-        # minimal test generators don't fully replicate - may exit on validation
-        try:
-            result = GoogleChatProcessor.process(working_dir, str(output_dir))
-            assert result is True
-        except SystemExit:
-            # Processor may exit if export validation fails
-            pytest.skip("Google Chat processor requires complete export format")
+        assert GoogleChatProcessor.process(working_dir, str(output_dir)) is True
+        assert len(list(output_dir.rglob("*.jpg"))) == 1
 
 
 @pytest.mark.integration
@@ -200,7 +196,7 @@ class TestGoogleVoiceProcessing:
         """Should process a basic Google Voice export."""
         from processors.google_voice.processor import GoogleVoiceProcessor
 
-        export_dir = tmp_path / "export"
+        export_dir = tmp_path / "google-testuser-20250101"
         cache_dir = tmp_path / "cache"
         output_dir = tmp_path / "output"
 
@@ -220,14 +216,8 @@ class TestGoogleVoiceProcessing:
         # Preprocess first
         working_dir = preprocess_export(GoogleVoiceProcessor, export_dir, cache_dir)
 
-        # Google Voice processor requires specific export format that
-        # minimal test generators don't fully replicate - may exit on validation
-        try:
-            result = GoogleVoiceProcessor.process(working_dir, str(output_dir))
-            assert result is True
-        except SystemExit:
-            # Processor may exit if export validation fails
-            pytest.skip("Google Voice processor requires complete export format")
+        assert GoogleVoiceProcessor.process(working_dir, str(output_dir)) is True
+        assert len(list(output_dir.rglob("*.jpg"))) == 1
 
 
 @pytest.mark.integration
@@ -311,7 +301,7 @@ class TestSnapchatMessagesProcessing:
         """Should process raw Snapchat Messages export after preprocessing."""
         from processors.snapchat_messages.processor import SnapchatMessagesProcessor
 
-        export_dir = tmp_path / "export"
+        export_dir = tmp_path / "snapchat-testuser-20250101"
         cache_dir = tmp_path / "cache"
         output_dir = tmp_path / "output"
 
@@ -322,14 +312,8 @@ class TestSnapchatMessagesProcessing:
             SnapchatMessagesProcessor, export_dir, cache_dir
         )
 
-        # Snapchat Messages processor requires chat_media directory
-        # that minimal test generators don't create - may exit on validation
-        try:
-            result = SnapchatMessagesProcessor.process(working_dir, str(output_dir))
-            assert result is True
-        except SystemExit:
-            # Processor may exit if export validation fails
-            pytest.skip("Snapchat Messages processor requires complete export format")
+        assert SnapchatMessagesProcessor.process(working_dir, str(output_dir)) is True
+        assert len(list(output_dir.rglob("*.jpg"))) == 1
 
     @skip_no_exiftool
     @skip_no_ffmpeg
@@ -337,23 +321,16 @@ class TestSnapchatMessagesProcessing:
         """Should process preprocessed Snapchat Messages export."""
         from processors.snapchat_messages.processor import SnapchatMessagesProcessor
 
-        export_dir = tmp_path / "export"
-        cache_dir = tmp_path / "cache"
+        export_dir = tmp_path / "snapchat-testuser-20250101"
         output_dir = tmp_path / "output"
 
         # Create already-preprocessed format
         create_snapchat_messages_export(export_dir, raw_format=False)
 
-        # Preprocess (should be fast since it's already in preprocessed format)
-        working_dir = preprocess_export(
-            SnapchatMessagesProcessor, export_dir, cache_dir
-        )
-
-        try:
-            result = SnapchatMessagesProcessor.process(working_dir, str(output_dir))
-            assert result is True
-        except SystemExit:
-            pytest.skip("Snapchat Messages processor requires complete export format")
+        # Preprocessed exports are passed to process() as they are
+        assert not SnapchatMessagesProcessor.needs_preprocessing(str(export_dir))
+        assert SnapchatMessagesProcessor.process(str(export_dir), str(output_dir))
+        assert len(list(output_dir.rglob("*.jpg"))) == 1
 
 
 @pytest.mark.integration
@@ -477,6 +454,7 @@ class TestDiscordProcessing:
         cache_dir = tmp_path / "cache"
         output_dir = tmp_path / "output"
 
+        image = write_media_file(tmp_path / "cdn" / "image.jpg")
         create_discord_export(
             export_dir,
             channels={
@@ -489,7 +467,7 @@ class TestDiscordProcessing:
                             "ID": "msg001",
                             "Timestamp": "2021-01-01 12:00:00",
                             "Contents": "Hello!",
-                            "Attachments": "https://cdn.discord.com/123/image.jpg",
+                            "Attachments": image.as_uri(),
                         }
                     ],
                 }
@@ -499,9 +477,8 @@ class TestDiscordProcessing:
         # Preprocess first
         working_dir = preprocess_export(DiscordProcessor, export_dir, cache_dir)
 
-        result = DiscordProcessor.process(working_dir, str(output_dir))
-
-        assert result is True
+        assert DiscordProcessor.process(working_dir, str(output_dir)) is True
+        assert len(list(output_dir.rglob("*.jpg"))) == 1
 
 
 @pytest.mark.integration

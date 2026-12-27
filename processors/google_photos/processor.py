@@ -18,6 +18,7 @@ from common.dedup.service import (
 )
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.types import MediaType, get_media_type
 from common.media.exiftool import (
     DescriptionWriteSpec,
     GPSData,
@@ -158,6 +159,10 @@ class GooglePhotosProcessor(ProcessorBase):
             for key in ("albums", "gps", "people", "capture_timestamp"):
                 if key in entry:
                     result[key] = entry[key]
+            # Lets the dedup service keep both halves of a Live Photo together
+            pair_keys = get_live_photo_pair_keys(entry)
+            if pair_keys:
+                result["live_photo_pair_keys"] = pair_keys
             return result
 
         catalog_iter = GooglePhotosProcessor.catalog_from_preprocessed_if_available(
@@ -181,25 +186,79 @@ class GooglePhotosProcessor(ProcessorBase):
         **kwargs,
     ) -> bool:
         """Process Google Photos export."""
-        process_logic(
+        return process_logic(
             input_dir=input_dir,
             output_dir=output_dir,
             threads=kwargs.get("threads"),
             dedup_manifest=dedup_manifest,
         )
-        return True
 
 
 def get_live_photo_group_key(media_data):
-    """Generate a key to identify files that are part of the same live photo."""
+    """Generate a key to identify files that are part of the same live photo.
+
+    Both halves share a timestamp and a filename stem. The timestamp alone is not
+    enough: unrelated photos taken in the same second would be grouped together.
+    """
     timestamp = media_data.get("capture_timestamp", "")
-    original_filename = media_data.get("original_filename", "")
-    # Use the filename without extension as the group identifier
-    if original_filename:
-        base_name = os.path.splitext(original_filename)[0]
-    else:
-        base_name = ""
-    return (timestamp, base_name)
+    original_filename = media_data.get("original_filename") or os.path.basename(
+        media_data.get("source_path") or media_data.get("filename") or ""
+    )
+    return (timestamp, os.path.splitext(original_filename)[0])
+
+
+def get_live_photo_pair_keys(media_data):
+    """Return every key that may link this file to its Live Photo partner.
+
+    Takeout can truncate the two filenames differently, but both halves are matched
+    to the same JSON, so its title links them even when the stems differ.
+    """
+    timestamp, stem = get_live_photo_group_key(media_data)
+    stems = {stem, os.path.splitext(media_data.get("title") or "")[0]}
+    return sorted(f"{timestamp}|{name}" for name in stems if name)
+
+
+def pair_live_photos(media_files):
+    """Match each Live Photo video with its still.
+
+    Takeout shortens long names differently for the two files, so the names on disk
+    may differ; get_live_photo_pair_keys() also compares the original title. Edited
+    copies share that title, so a still whose name on disk matches is preferred.
+
+    Args:
+        media_files: Entries from metadata.json
+
+    Returns:
+        Dict mapping id(entry) -> partner entry, in both directions
+    """
+    stills_by_key: Dict[str, List[dict]] = {}
+    videos = []
+    for media_data in media_files:
+        media_type = get_media_type(media_data.get("filename") or "")
+        if media_type == MediaType.VIDEO:
+            videos.append(media_data)
+        elif media_type == MediaType.IMAGE:
+            for key in get_live_photo_pair_keys(media_data):
+                stills_by_key.setdefault(key, []).append(media_data)
+
+    partners: Dict[int, dict] = {}
+    # Exact names first, so that a looser match cannot take another video's still
+    for exact in (True, False):
+        for video in videos:
+            if id(video) in partners:
+                continue
+            group_key = get_live_photo_group_key(video)
+            candidates = [
+                still
+                for key in get_live_photo_pair_keys(video)
+                for still in stills_by_key.get(key, [])
+                if id(still) not in partners
+                and (not exact or get_live_photo_group_key(still) == group_key)
+            ]
+            if candidates:
+                partners[id(video)] = candidates[0]
+                partners[id(candidates[0])] = video
+    return partners
 
 
 def _build_metadata_requests(
@@ -368,13 +427,13 @@ def _process_working_directory(
 
     # Check for no media files (export-level soft-fail)
     if not media_files:
-        log.logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return GooglePhotosProcessor.finish_without_media(
+            "Google Photos",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
-        failure_tracker.handle_failures(Path(output_dir))
-        return False
 
     # Create output directory
     Path(output_dir).mkdir(parents=True, exist_ok=True)
@@ -386,28 +445,10 @@ def _process_working_directory(
     # Pre-generate all output filenames to avoid race conditions
     log.generating_filenames()
 
-    # First pass: Group live photos together
-    # Live photo pairs (image + video with same timestamp/filename) need the same sequence
-    # Map: live_photo_group_key -> list of (media_data, file_ext)
-    live_photo_groups = {}
-
-    for media_data in progress_bar(
-        media_files,
-        PHASE_PROCESS,
-        "Grouping live photos",
-        total=len(media_files),
-    ):
-        media_file = media_data.get("filename")
-        if not media_file:
-            continue
-        file_ext = os.path.splitext(media_file)[1].lower()
-        live_photo_key = get_live_photo_group_key(media_data)
-        if live_photo_key not in live_photo_groups:
-            live_photo_groups[live_photo_key] = []
-        live_photo_groups[live_photo_key].append((media_data, file_ext))
+    # First pass: find Live Photo pairs, whose still and video share one name
+    live_photo_partners = pair_live_photos(media_files)
 
     # Second pass: Generate filenames using FilenameGenerator
-    # For live photo pairs, reuse base filename (with same sequence) for both files
     # Enable content hash suffix for cross-process uniqueness when in dedup mode
     filename_gen = FilenameGenerator(
         "google",
@@ -415,7 +456,7 @@ def _process_working_directory(
         service="photos",
         include_content_hash=(dedup_manifest is not None),
     )
-    live_photo_bases = {}  # Map: live_photo_key -> base filename (without extension)
+    live_photo_bases: Dict[int, str] = {}  # id(media_data) -> name from its partner
 
     processing_tasks = []
     missing_source_path = 0
@@ -434,37 +475,28 @@ def _process_working_directory(
             continue
 
         file_ext = os.path.splitext(media_file)[1].lower()
-        live_photo_key = get_live_photo_group_key(media_data)
-        is_live_photo_pair = len(live_photo_groups.get(live_photo_key, [])) > 1
         content_hash = media_data.get("content_hash")
+        canonical_ts = get_canonical_timestamp(
+            dedup_manifest, content_hash, media_data.get("capture_timestamp")
+        )
+        if GooglePhotosProcessor.track_missing_timestamp(
+            failure_tracker, media_data.get("source_path") or media_file, canonical_ts
+        ):
+            continue
+        media_data["canonical_timestamp"] = canonical_ts
 
-        if is_live_photo_pair and live_photo_key in live_photo_bases:
-            # Second file in live photo pair - reuse base from first file
-            output_filename = f"{live_photo_bases[live_photo_key]}{file_ext}"
-        else:
-            # Generate filename using FilenameGenerator (mechanism handles uniqueness)
-            timestamp_str = media_data.get("capture_timestamp")
-            canonical_ts = get_canonical_timestamp(
-                dedup_manifest, content_hash, timestamp_str
+        base = live_photo_bases.get(id(media_data))
+        if base is None:
+            partner = live_photo_partners.get(id(media_data))
+            extensions = [file_ext]
+            if partner is not None:
+                extensions.append(os.path.splitext(partner["filename"])[1].lower())
+            base = filename_gen.generate_base(
+                canonical_ts, extensions, content_hash=content_hash
             )
-            media_data["canonical_timestamp"] = canonical_ts
-            output_filename = filename_gen.generate(
-                canonical_ts, file_ext, content_hash=content_hash
-            )
-
-            # If this is first file in a live photo pair, record base for second file
-            if is_live_photo_pair:
-                # Extract base without extension for reuse
-                base = (
-                    output_filename[: -len(file_ext)] if file_ext else output_filename
-                )
-                live_photo_bases[live_photo_key] = base
-
-                # Reserve all filenames for this live photo pair to prevent collisions
-                # with non-live-photo files that have the same timestamp
-                for _, ext in live_photo_groups.get(live_photo_key, []):
-                    reserved_name = f"{base}{ext}"
-                    filename_gen.used_filenames.add(reserved_name)
+            if partner is not None:
+                live_photo_bases[id(partner)] = base
+        output_filename = f"{base}{file_ext}"
 
         # Get primary album name for metadata (use first album in list)
         albums_list = media_data.get("albums", [])

@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0027.JPG",
+  "description": "",
+  "imageViews": "12",
+  "creationTime": {
+    "timestamp": "1673741493",
+    "formatted": "Jan 15, 2023, 12:11:33 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1673734293",
+    "formatted": "Jan 14, 2023, 10:11:33 PM UTC"
+  },
+  "geoData": {
+    "latitude": 44.428,
+    "longitude": -110.5885,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 44.428,
+    "longitude": -110.5885,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipK8eSDJSRCP6KnRk_w6sLyMeEtLf6fPeD266a67k1wNh3xn6Tw13d6A1VphLp",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

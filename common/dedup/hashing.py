@@ -65,6 +65,15 @@ DEFAULT_HASH_SIZE = 16
 # Only images/videos are eligible for perceptual hashing (audio is not).
 PERCEPTUAL_HASH_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
+# Types that may be matched as duplicates by perceptual hash. The hash covers a
+# single frame, so videos and animated GIFs that merely start alike would match.
+FUZZY_MATCH_EXTENSIONS = IMAGE_EXTENSIONS - {".gif"}
+
+
+def is_fuzzy_matchable(file_path: Union[str, Path]) -> bool:
+    """Return True if a file may be deduplicated by perceptual similarity."""
+    return Path(file_path).suffix.lower() in FUZZY_MATCH_EXTENSIONS
+
 
 def is_supported_for_perceptual_hashing(
     file_path: Path,

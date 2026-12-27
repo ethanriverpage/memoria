@@ -650,14 +650,18 @@ class PreprocessorBase(ABC):
                 self._used_filenames[filename] = 1
                 return filename
 
-            # Handle collision
+            # Handle collision. The numbered name can itself be taken by a file that
+            # was really called that, so keep counting until one is free.
             base = Path(filename)
             stem = base.stem
             suffix = base.suffix
             counter = self._used_filenames[filename]
+            while f"{stem}_{counter}{suffix}" in self._used_filenames:
+                counter += 1
             self._used_filenames[filename] = counter + 1
 
             unique_name = f"{stem}_{counter}{suffix}"
+            self._used_filenames[unique_name] = 1
             return unique_name
 
     def hash_with_dedup(
@@ -697,14 +701,16 @@ class PreprocessorBase(ABC):
             db_path = None
 
         # Phase 1: Parallel hashing
-        hashed_tasks: List[Tuple[CopyTask, str]] = []
+        # Results are stored by task position: files finish hashing in any order, but
+        # "first seen wins" below must follow the order the caller chose.
+        task_hashes: List[str] = [""] * len(tasks)
         cache_entries_to_write: List[Dict[str, Any]] = []
         cache_hits = 0
 
         with ThreadPoolExecutor(max_workers=threads) as executor:
             futures = {
-                executor.submit(_hash_single_file, task, db_path): task
-                for task in tasks
+                executor.submit(_hash_single_file, task, db_path): index
+                for index, task in enumerate(tasks)
             }
 
             if show_progress:
@@ -715,8 +721,8 @@ class PreprocessorBase(ABC):
                 iterator = as_completed(futures)
 
             for future in iterator:
-                task, content_hash, cache_hit, cache_entry = future.result()
-                hashed_tasks.append((task, content_hash))
+                _task, content_hash, cache_hit, cache_entry = future.result()
+                task_hashes[futures[future]] = content_hash
                 if cache_hit:
                     cache_hits += 1
                 elif cache_entry is not None:
@@ -741,7 +747,7 @@ class PreprocessorBase(ABC):
 
         # Phase 2: Group by content hash and merge contexts
         hash_groups: Dict[str, List[CopyTask]] = {}
-        for task, content_hash in hashed_tasks:
+        for task, content_hash in zip(tasks, task_hashes):
             if content_hash not in hash_groups:
                 hash_groups[content_hash] = []
             hash_groups[content_hash].append(task)
@@ -778,6 +784,10 @@ class PreprocessorBase(ABC):
 
             # Build results for all tasks in this group
             for i, task in enumerate(group):
+                # One file can be attached to several messages. It is not a duplicate
+                # of itself, so keep the result from its first appearance.
+                if task.source_path in results:
+                    continue
                 results[task.source_path] = HashResult(
                     source_path=task.source_path,
                     dest_filename=unique_filename,

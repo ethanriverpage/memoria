@@ -334,13 +334,12 @@ class InstagramPublicMediaProcessor(ProcessorBase):
         **kwargs,
     ) -> bool:
         """Process Instagram public media export."""
-        process_logic(
+        return process_logic(
             input_dir=input_dir,
             output_dir=output_dir,
             threads=kwargs.get("threads"),
             dedup_manifest=dedup_manifest,
         )
-        return True
 
 
 # ============================================================================
@@ -564,7 +563,12 @@ def _process_working_directory(
             canonical_ts = get_canonical_timestamp(
                 dedup_manifest, content_hash, post.get("timestamp")
             )
-            post["canonical_timestamp"] = canonical_ts
+            if InstagramPublicMediaProcessor.track_missing_timestamp(
+                failure_tracker, full_source_path, canonical_ts
+            ):
+                continue
+            # Attachments of one post can have different dates: don't share the dict
+            dated_post = {**post, "canonical_timestamp": canonical_ts}
 
             # Generate output filename using shared FilenameGenerator (per media type)
             output_filename = get_filename_generator(media_type).generate(
@@ -582,7 +586,7 @@ def _process_working_directory(
                     source_path=full_source_path,
                     dest_path=os.path.join(output_dir, media_type, output_filename),
                     info_rest=(
-                        post,
+                        dated_post,
                         export_username,
                         media_type,
                         content_hash,
@@ -611,13 +615,13 @@ def _process_working_directory(
 
     # Check for no media files (export-level soft-fail)
     if not processing_tasks:
-        log.logger.warning("No media files found to process.")
-        failure_tracker.add_export_failure(
-            reason="no_media_files",
-            error_details="No media files found in export to process",
+        return InstagramPublicMediaProcessor.finish_without_media(
+            "Instagram Public Media",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
         )
-        failure_tracker.handle_failures(Path(output_dir))
-        return False
 
     # Use shared batch processing utility (copy files only)
     results = process_batches_threaded(

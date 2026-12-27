@@ -57,6 +57,23 @@ def resolve_username(
     return DetectionResult(username=None, source="none")
 
 
+def find_google_path(export_path: Path, *parts: str) -> Path:
+    """Locate a path inside a Google export.
+
+    Takeout archives hold everything in a Takeout/ folder, which may or may not
+    still be there after unpacking.
+
+    Returns:
+        The path that exists, or the one without Takeout/ if neither does
+    """
+    direct = export_path.joinpath(*parts)
+    if not direct.exists():
+        wrapped = export_path.joinpath("Takeout", *parts)
+        if wrapped.exists():
+            return wrapped
+    return direct
+
+
 def detect_from_dirname(
     export_path: Path,
     prefix: str,

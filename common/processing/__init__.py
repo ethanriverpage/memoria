@@ -13,6 +13,7 @@ from common.processing.cache import (
     get_preprocessing_cache_path,
     is_preprocessing_cache_valid,
     cleanup_preprocessing_cache,
+    prepare_working_dir,
 )
 from common.processing.temp import temp_processing_directory
 
@@ -25,6 +26,7 @@ __all__ = [
     "get_preprocessing_cache_path",
     "is_preprocessing_cache_valid",
     "cleanup_preprocessing_cache",
+    "prepare_working_dir",
     # Temp directories
     "temp_processing_directory",
 ]
