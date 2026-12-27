@@ -10,12 +10,13 @@ Organizes Instagram message export files and creates cleaned metadata:
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
 from common.detection import resolve_username, detect_from_dirname, DetectionResult
 from common.files.scanner import iter_subdirs, iter_media_files
+from common.files.types import ALL_EXTENSIONS
 from common.output.logging import get_processor_logger
 from common.output.progress import PHASE_PREPROCESS
 from common.output.summary import print_preprocessing_stats
@@ -68,6 +69,12 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
             self.messages_dir = new_format_inbox
             self.is_legacy_format = False
 
+        # Conversations outside the main inbox, such as those from non-followers
+        requests_dir = self.messages_dir.parent / "message_requests"
+        self.conversation_roots = [self.messages_dir]
+        if requests_dir.is_dir():
+            self.conversation_roots.append(requests_dir)
+
         # No context merger needed - first occurrence wins
         # (no accumulating fields like albums)
 
@@ -80,6 +87,8 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                 "media_copied": 0,
                 # Media present on disk but not referenced by any message metadata.
                 "orphaned_media_files": 0,
+                # Audio-only files, which a photo library cannot hold.
+                "voice_messages_skipped": 0,
                 "missing_files": 0,
                 "banned_files_skipped": 0,
                 "unique_files": 0,
@@ -419,9 +428,19 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
 
         return messages
 
+    def _iter_conversation_dirs(self, sorted_: bool = False) -> Iterator[Path]:
+        """Yield conversation folders from the inbox and message requests."""
+        for root in self.conversation_roots:
+            yield from iter_subdirs(
+                root,
+                banned_filter=self.banned_filter,
+                skip_hidden=True,
+                sorted_=sorted_,
+            )
+
     def scan_conversations(self) -> List[Tuple[str, Path]]:
         """
-        Scan messages/inbox directory for all conversation folders.
+        Scan the inbox and message requests for all conversation folders.
 
         Returns list of (conversation_id, html_path) tuples.
 
@@ -430,12 +449,7 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
         """
         conversations = []
 
-        for conv_dir in iter_subdirs(
-            self.messages_dir,
-            banned_filter=self.banned_filter,
-            skip_hidden=True,
-            sorted_=True,
-        ):
+        for conv_dir in self._iter_conversation_dirs(sorted_=True):
             conversation_id = conv_dir.name
             # Long conversations are split into message_1.html, message_2.html, ...
             html_paths = sorted(
@@ -468,11 +482,9 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
         log.logger.info("Scanning media directories...")
 
         # Scan conversation directories
-        for conv_dir in iter_subdirs(
-            self.messages_dir,
-            banned_filter=self.banned_filter,
-            skip_hidden=True,
-        ):
+        for conv_dir in self._iter_conversation_dirs():
+            self._report_voice_messages(conv_dir / "audio")
+
             # Instagram Messages exports store media under both photos/ and videos/
             for media_subdir_name in ("photos", "videos"):
                 media_dir = conv_dir / media_subdir_name
@@ -502,8 +514,35 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                     self.stats["total_media_files"] += 1
 
         log.found_files(len(catalog), "media")
+        if self.stats["voice_messages_skipped"]:
+            log.logger.warning(
+                "Skipped %d voice messages (audio only); copies are in issues/",
+                self.stats["voice_messages_skipped"],
+            )
 
         return catalog
+
+    def _report_voice_messages(self, audio_dir: Path) -> None:
+        """Record voice messages, which are left out of the processed media.
+
+        Instagram saves some of them as .mp4 files without a picture.
+        """
+        if not audio_dir.is_dir():
+            return
+
+        for file_path in iter_media_files(
+            audio_dir,
+            banned_filter=self.banned_filter,
+            extensions=ALL_EXTENSIONS,
+            skip_overlays=False,
+            skip_thumbnails=False,
+        ):
+            self.stats["voice_messages_skipped"] += 1
+            self.failure_tracker.add_orphaned_media(
+                media_path=file_path,
+                reason="Voice message: audio files are not processed",
+                context={"original_location": str(file_path)},
+            )
 
     def _process_single_conversation(
         self, conversation_tuple: Tuple[str, Path]
@@ -608,7 +647,7 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
         """
         for candidate in (
             self.export_path / media_path,
-            self.messages_dir / conversation_id / media_path,
+            *(root / conversation_id / media_path for root in self.conversation_roots),
         ):
             if candidate in self._media_paths:
                 return candidate
@@ -778,6 +817,7 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
             "Files copied": self.stats["media_copied"],
             "Missing files": self.stats["missing_files"],
             "Orphaned media files": self.stats["orphaned_media_files"],
+            "Voice messages skipped": self.stats["voice_messages_skipped"],
             "Unique files": self.stats["unique_files"],
             "Duplicates avoided": self.stats["duplicate_files"],
             "Banned skipped": self.stats["banned_files_skipped"],

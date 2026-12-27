@@ -20,6 +20,7 @@ from processors.google_chat.processor import GoogleChatProcessor
 from processors.google_photos.processor import pair_live_photos
 from processors.google_voice.processor import GoogleVoiceProcessor
 from processors.instagram_messages.preprocess import InstagramMessagesPreprocessor
+from processors.instagram_messages.processor import InstagramMessagesProcessor
 from processors.instagram_public_media.processor import InstagramPublicMediaProcessor
 from processors.preprocess_base import CopyTask
 from tests.fixtures.generators import (
@@ -248,6 +249,55 @@ class TestInstagram:
             "message_2.html",
             "message_10.html",
         ]
+
+    @pytest.mark.parametrize(
+        "name, messages_dir",
+        [
+            ("instagram-alexrivera-20251007", "your_instagram_activity/messages"),
+            ("instagram-alexrivera-20221116", "messages"),
+        ],
+    )
+    def test_message_requests_are_included(self, tmp_path, name, messages_dir):
+        messages = tmp_path / name / messages_dir
+        shutil.copytree(REPO_ROOT / "fixtures/exports" / name / messages_dir, messages)
+
+        def sources(cache):
+            metadata = preprocess(InstagramMessagesProcessor, tmp_path / name, cache)
+            return {
+                Path(p).relative_to(messages).as_posix().split("/", 1)[1]
+                for conversation in metadata["conversations"]
+                for message in conversation["messages"]
+                for p in message.get("source_paths", {}).values()
+            }
+
+        before = sources(tmp_path / "before")
+        # Move a conversation with media from the inbox to the requests
+        conversation = messages / "inbox" / sorted(before)[0].split("/")[0]
+        moved = messages / "message_requests" / conversation.name
+        moved.parent.mkdir(exist_ok=True)
+        conversation.rename(moved)
+        for page in moved.glob("message_*.html"):
+            html = page.read_text(encoding="utf-8")
+            page.write_text(
+                html.replace("messages/inbox/", "messages/message_requests/"),
+                encoding="utf-8",
+            )
+
+        assert sources(tmp_path / "after") == before
+
+    def test_voice_messages_are_reported(self, tmp_path):
+        export = create_instagram_messages_export(tmp_path / "instagram-me-20250101")
+        conversation = export / "your_instagram_activity/messages/inbox/otheruser_123456"
+        write_media_file(conversation / "audio/1.mp4", "mp4")
+        (conversation / "audio/2.aac").write_bytes(b"voice")
+
+        pre = InstagramMessagesPreprocessor(export, tmp_path / "out")
+        catalog = pre.build_file_catalog()
+
+        assert not {"1.mp4", "2.aac"} & set(catalog)
+        assert pre.stats["voice_messages_skipped"] == 2
+        reported = {Path(e["file_path"]).name for e in pre.failure_tracker.orphaned_media}
+        assert reported == {"1.mp4", "2.aac"}
 
 
 class TestFinishing:
