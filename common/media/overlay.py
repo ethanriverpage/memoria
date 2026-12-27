@@ -330,42 +330,14 @@ def _pass2_apply_overlay(
     Raises:
         RuntimeError: If video processing fails (even with software fallback)
     """
-    # Try hardware encoding first if available
-    try:
-        return _pass2_apply_overlay_impl(
-            rotated_video_path,
-            overlay_path,
-            target_width,
-            target_height,
-            original_bitrate,
-            use_hardware=True,
-        )
-    except RuntimeError as e:
-        error_msg = str(e)
-        # Check if this is a hardware acceleration error
-        if is_hardware_accelerated() and is_hardware_acceleration_error(error_msg):
-            logger.warning(
-                "[%s] Hardware encoding failed in Pass 2, falling back to software encoding: %s",
-                rotated_video_path.name,
-                error_msg[:100],
-            )
-            try:
-                return _pass2_apply_overlay_impl(
-                    rotated_video_path,
-                    overlay_path,
-                    target_width,
-                    target_height,
-                    original_bitrate,
-                    use_hardware=False,
-                )
-            except RuntimeError as fallback_error:
-                logger.error(
-                    f"[{rotated_video_path.name}] Software encoding fallback also failed in Pass 2: {fallback_error}"
-                )
-                raise
-        else:
-            # Not a hardware error, or already using software, re-raise
-            raise
+    return _pass2_apply_overlay_impl(
+        rotated_video_path,
+        overlay_path,
+        target_width,
+        target_height,
+        original_bitrate,
+        use_hardware=True,
+    )
 
 
 def _pass2_apply_overlay_impl(
@@ -512,6 +484,24 @@ def _pass2_apply_overlay_impl(
 
         if result.returncode != 0:
             temp_with_overlay_path.unlink(missing_ok=True)
+            # Check for hardware error and retry with software
+            if (
+                use_hardware
+                and is_hardware_accelerated()
+                and is_hardware_acceleration_error(result.stderr)
+            ):
+                logger.warning(
+                    "[%s] Hardware encoding failed in Pass 2, retrying with software",
+                    rotated_video_path.name,
+                )
+                return _pass2_apply_overlay_impl(
+                    rotated_video_path,
+                    overlay_path,
+                    target_width,
+                    target_height,
+                    original_bitrate,
+                    use_hardware=False,
+                )
             logger.error(
                 "[%s] Pass 2 overlay failed (rc=%s): %s",
                 rotated_video_path.name,

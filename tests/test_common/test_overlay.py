@@ -17,6 +17,7 @@ from typing import Tuple
 import pytest
 from PIL import Image
 
+from common.media import overlay as overlay_module
 from common.media.overlay import (
     create_image_with_overlay,
     create_video_with_overlay,
@@ -730,3 +731,69 @@ class TestVideoMetadataEdgeCases:
 
         assert metadata is not None
         assert metadata.width == 100
+
+
+# ============================================================================
+# Tests for hardware encoder fallback
+# ============================================================================
+
+
+# What ffmpeg prints when VAAPI cannot decode a source such as 10-bit H.264
+VAAPI_DECODE_ERROR = (
+    "[h264 @ 0x55] Failed setup for format vaapi: hwaccel initialisation "
+    "returned error.\n"
+    "Impossible to convert between the formats supported by the filter "
+    "'graph -1 input from stream 0:0' and the filter 'auto_scale_0'\n"
+)
+
+
+class TestHardwareEncoderFallback:
+    """A video the GPU cannot handle must still be processed in software."""
+
+    @pytest.fixture
+    def failing_gpu(self, monkeypatch):
+        """Pretend a GPU encoder exists and fails; returns a setter for its error.
+
+        Commands using the software encoder run for real.
+        """
+        state = {"stderr": VAAPI_DECODE_ERROR, "hardware": 0, "software": 0}
+        real_run = subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if "hevc_vaapi" in cmd:
+                state["hardware"] += 1
+                return subprocess.CompletedProcess(cmd, 1, "", state["stderr"])
+            if "libx265" in cmd:
+                state["software"] += 1
+            return real_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(overlay_module, "is_hardware_accelerated", lambda: True)
+        monkeypatch.setattr(overlay_module, "get_encoder_name", lambda: "hevc_vaapi")
+        monkeypatch.setattr(overlay_module, "get_encoder_input_args", lambda: [])
+        monkeypatch.setattr(
+            overlay_module, "get_encoder_args", lambda bitrate=None: ["-c:v", "hevc_vaapi"]
+        )
+        monkeypatch.setattr(overlay_module.subprocess, "run", fake_run)
+        return state
+
+    def test_overlay_falls_back_to_software(
+        self, failing_gpu, test_video: Path, test_overlay: Path, tmp_path: Path
+    ) -> None:
+        """Should apply the overlay in software when the GPU rejects the video."""
+        output_path = tmp_path / "output.mkv"
+
+        assert create_video_with_overlay(test_video, test_overlay, output_path) is True
+
+        assert output_path.exists()
+        assert (failing_gpu["hardware"], failing_gpu["software"]) == (1, 1)
+
+    def test_other_errors_do_not_retry(
+        self, failing_gpu, test_video: Path, test_overlay: Path, tmp_path: Path
+    ) -> None:
+        """Should report errors unrelated to the GPU without a software retry."""
+        failing_gpu["stderr"] = "No space left on device"
+
+        with pytest.raises(OverlayProcessingError):
+            create_video_with_overlay(test_video, test_overlay, tmp_path / "output.mkv")
+
+        assert (failing_gpu["hardware"], failing_gpu["software"]) == (1, 0)
