@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -371,6 +372,40 @@ class TestDefaultMode:
     def test_raw_export_is_processed(self, tmp_path):
         export = chat_export(tmp_path / "in/google-testuser-20250101", ["image.jpg"])
         assert len(self.run(tmp_path, str(export))) == 1
+
+    def test_live_photo_videos_keep_their_photo(self, tmp_path):
+        """Live Photo halves are paired by name, whatever that name is."""
+        export = tmp_path / "in/imessage-iph13p-20251101"
+        shutil.copytree(REPO_ROOT / "fixtures/exports" / export.name, export)
+        videos = list(export.rglob("lp_image.MOV"))
+        # The sample sends some Live Photos more than once
+        different_videos = {video.read_bytes() for video in videos}
+        assert different_videos
+        for video in videos:
+            for half in list(video.parent.glob("lp_image.*")):
+                half.rename(half.with_name("IMG_9000" + half.suffix))
+        db = sqlite3.connect(export / "SMS/sms.db")
+        with db:
+            for column in ("filename", "transfer_name"):
+                db.execute(
+                    f"UPDATE attachment SET {column} ="
+                    f" replace({column}, 'lp_image.', 'IMG_9000.')"
+                )
+        db.close()
+
+        self.run(tmp_path, str(export))
+
+        results = [
+            p
+            for p in (tmp_path / "out").rglob("*")
+            if p.is_file() and "issues" not in p.parts
+        ]
+        photos = {p.stem for p in results if p.suffix.lower() in (".heic", ".jpg")}
+        paired = [
+            p for p in results if p.suffix.lower() == ".mov" and p.stem in photos
+        ]
+        assert len(paired) == len(different_videos)
+        assert not list((tmp_path / "out").rglob("IMG_9000*.MOV"))
 
     @pytest.mark.parametrize("mode", [[], ["--parallel"]])
     def test_exports_of_one_account_do_not_replace_each_other(self, tmp_path, mode):

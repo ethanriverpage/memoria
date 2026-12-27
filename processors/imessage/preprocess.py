@@ -25,7 +25,12 @@ from common.media.probe import (
     get_video_metadata_with_failure,
 )
 from common.dedup import compute_content_hash
-from common.files.types import get_media_type, MediaType
+from common.files.types import (
+    LIVE_PHOTO_IMAGE_EXTENSIONS,
+    LIVE_PHOTO_VIDEO_EXTENSIONS,
+    MediaType,
+    get_media_type,
+)
 from common.output.logging import get_processor_logger
 from common.output.progress import PHASE_PREPROCESS, progress_bar, streaming_progress
 from common.output.summary import print_preprocessing_stats
@@ -754,35 +759,30 @@ class IMessagePreprocessor(PreprocessorBase):
             attachments.append(attachment)
 
             # Check for Live Photo video sidecar
-            # Live Photos can be stored as lp_image.HEIC or lp_image.jpeg
-            transfer_name = row["transfer_name"] or ""
-            if transfer_name.lower().startswith(
-                "lp_image."
-            ) and not transfer_name.lower().endswith(".mov"):
-                mov_path = file_path.parent / "lp_image.MOV"
-                if mov_path.exists():
-                    # Compute stable pairing key from attachment directory
-                    # This key is used at runtime to pair still + MOV even after dedup
-                    pair_key = str(file_path.parent.resolve())
+            mov_path = self._find_live_photo_video(
+                file_path, row["transfer_name"] or ""
+            )
+            if mov_path:
+                # Compute stable pairing key from attachment directory
+                # This key is used at runtime to pair still + MOV even after dedup
+                pair_key = str(file_path.parent.resolve())
 
-                    # Compute HEIC content hash for cross-export pairing
-                    # This allows MOV to pair with HEIC even when processed in different exports
-                    heic_hash = compute_content_hash(file_path)
+                # Compute HEIC content hash for cross-export pairing
+                # This allows MOV to pair with HEIC even when processed in different exports
+                heic_hash = compute_content_hash(file_path)
 
-                    # Add pair key and image hash to the still image
-                    attachment["live_photo_pair_key"] = pair_key
-                    attachment["live_photo_image_hash"] = heic_hash
+                # Add pair key and image hash to the still image
+                attachment["live_photo_pair_key"] = pair_key
+                attachment["live_photo_image_hash"] = heic_hash
 
-                    # Create linked attachment entry for the MOV
-                    mov_attachment = attachment.copy()
-                    mov_attachment["resolved_path"] = str(mov_path)
-                    mov_attachment["transfer_name"] = "lp_image.MOV"
-                    mov_attachment["mime_type"] = "video/quicktime"
-                    mov_attachment["is_live_photo_video"] = True
-                    mov_attachment["live_photo_pair_key"] = pair_key
-                    mov_attachment["live_photo_image_hash"] = heic_hash
-                    attachments.append(mov_attachment)
-                    self.stats["live_photos"] += 1
+                # Create linked attachment entry for the MOV
+                mov_attachment = attachment.copy()
+                mov_attachment["resolved_path"] = str(mov_path)
+                mov_attachment["transfer_name"] = mov_path.name
+                mov_attachment["mime_type"] = "video/quicktime"
+                mov_attachment["is_live_photo_video"] = True
+                attachments.append(mov_attachment)
+                self.stats["live_photos"] += 1
 
         conn.close()
 
@@ -795,6 +795,31 @@ class IMessagePreprocessor(PreprocessorBase):
             )
 
         return attachments
+
+    def _find_live_photo_video(
+        self, image_path: Path, transfer_name: str
+    ) -> Optional[Path]:
+        """Find the video half of a Live Photo, stored beside its still image.
+
+        The pair shares a name, such as IMG_1234.HEIC + IMG_1234.MOV or
+        lp_image.HEIC + lp_image.MOV. The database only lists the still image.
+        """
+        if image_path.suffix.lower() not in LIVE_PHOTO_IMAGE_EXTENSIONS:
+            return None
+
+        stems = {image_path.stem.lower()}
+        if transfer_name.lower().startswith("lp_image."):
+            stems.add("lp_image")
+
+        for path in sorted(image_path.parent.iterdir()):
+            if (
+                path.suffix.lower() in LIVE_PHOTO_VIDEO_EXTENSIONS
+                and path.stem.lower() in stems
+                and path.is_file()
+                and not self._is_placeholder_video(path)[0]
+            ):
+                return path
+        return None
 
     def _deduplicate_and_organize(self, attachments: List[Dict]) -> Dict[str, Dict]:
         """Deduplicate attachments and organize by conversation.
