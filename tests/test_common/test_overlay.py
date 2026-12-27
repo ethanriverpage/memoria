@@ -406,6 +406,17 @@ class TestCreateVideoWithOverlay:
         stream_count = get_video_stream_count(output_path)
         assert stream_count == 2
 
+    @pytest.mark.parametrize("mode", ["P", "LA", "RGB"])
+    @pytest.mark.parametrize("size", [(200, 200), (100, 100)])
+    def test_overlay_color_formats(
+        self, test_video: Path, tmp_path: Path, mode: str, size: Tuple[int, int]
+    ) -> None:
+        """Should accept overlays that are not stored as RGBA."""
+        overlay = tmp_path / "overlay.png"
+        Image.new("RGBA", size, (255, 0, 0, 128)).convert(mode).save(overlay)
+
+        assert create_video_with_overlay(test_video, overlay, tmp_path / "out.mkv")
+
     def test_overlay_different_dimensions(
         self, test_video: Path, test_overlay_different_size: Path, tmp_path: Path
     ) -> None:

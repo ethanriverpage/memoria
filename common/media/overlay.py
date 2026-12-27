@@ -407,11 +407,8 @@ def _pass2_apply_overlay_impl(
             scaled_overlay.close()  # Close after saving
         finally:
             # Ensure overlay_img is closed if an error occurs mid-processing
-            if overlay_img.fp is not None:
-                try:
-                    overlay_img.close()
-                except Exception:
-                    pass
+            # (closing an already closed image is harmless)
+            overlay_img.close()
 
     except Exception as e:
         # Provide clear error message for corrupted overlays
