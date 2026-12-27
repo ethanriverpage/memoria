@@ -15,6 +15,7 @@ Tests cover edge cases including:
 
 import csv
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,55 @@ def create_imazing_csv(export_dir: Path, contact: str, messages: list):
 
 class TestImazingFilenamePattern:
     """Tests for iMazing filename pattern parsing."""
+
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
+    def test_local_time_is_converted_to_utc(
+        self, imazing_export_dir, imazing_output_dir, monkeypatch
+    ):
+        """Names and CSV files use local time; the results use UTC."""
+        from processors.imessage.preprocess_imazing import ImazingPreprocessor
+
+        (imazing_export_dir / "Device-Info.txt").write_text(
+            "Exported by iMazing\nName: Test iPhone\n"
+        )
+        for stamp, original in (
+            ("2021-01-15 21 30 00", "winter.jpg"),
+            ("2021-07-15 14 30 00", "summer.jpg"),
+        ):
+            path = create_imazing_media_file(
+                imazing_export_dir, stamp, "John Doe", original
+            )
+            path.write_bytes(path.read_bytes() + original.encode())
+        create_imazing_csv(
+            imazing_export_dir,
+            "John Doe",
+            [
+                {
+                    "message_date": "2021-01-15 21:30:00",
+                    "attachment": "winter.jpg",
+                    "text": "Hello!",
+                }
+            ],
+        )
+
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            assert ImazingPreprocessor(imazing_export_dir, imazing_output_dir).run()
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
+        metadata = json.loads((imazing_output_dir / "metadata.json").read_text())
+        messages = [
+            message
+            for conversation in metadata["conversations"].values()
+            for message in conversation["messages"]
+        ]
+        assert sorted((m["created"], m["content"]) for m in messages) == [
+            ("2021-01-16T02:30:00Z", "Hello!"),
+            ("2021-07-15T18:30:00Z", ""),
+        ]
 
     def test_valid_pattern_parsed(self, imazing_export_dir, imazing_output_dir):
         """Should parse valid iMazing filename pattern."""

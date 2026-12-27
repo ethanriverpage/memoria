@@ -55,7 +55,8 @@ def parse_imazing_filename(filename: str) -> Optional[Dict]:
         filename: The filename to parse (without path)
 
     Returns:
-        Dict with 'timestamp', 'conversation', 'original_filename' or None if no match
+        Dict with 'timestamp' (UTC), 'local_timestamp' (as in the CSV files),
+        'conversation', 'original_filename' or None if no match
     """
     match = FILENAME_PATTERN.match(filename)
     if not match:
@@ -66,9 +67,10 @@ def parse_imazing_filename(filename: str) -> Optional[Dict]:
     # Convert "YYYY-MM-DD HH MM SS" to datetime
     try:
         # Replace spaces in time portion with colons
-        dt = datetime.strptime(timestamp_str, "%Y-%m-%d %H %M %S")
-        # Assume local time, convert to UTC for consistency
-        dt = dt.replace(tzinfo=timezone.utc)
+        local_dt = datetime.strptime(timestamp_str, "%Y-%m-%d %H %M %S")
+        # iMazing uses the exporting computer's local time. Assume this computer is
+        # in the same time zone; set the TZ environment variable if it is not.
+        dt = local_dt.astimezone(timezone.utc)
     except ValueError:
         return None
 
@@ -76,6 +78,7 @@ def parse_imazing_filename(filename: str) -> Optional[Dict]:
 
     return {
         "timestamp": dt,
+        "local_timestamp": local_dt,
         "timestamp_str": dt.strftime(CANONICAL_TIMESTAMP_FORMAT),
         "conversation": conversation.strip(),
         "original_filename": original_filename,
@@ -479,7 +482,7 @@ class ImazingPreprocessor(PreprocessorBase):
                 continue
 
             # Get additional info from CSV for context
-            csv_timestamp = parsed["timestamp"].strftime("%Y-%m-%d %H:%M:%S")
+            csv_timestamp = parsed["local_timestamp"].strftime("%Y-%m-%d %H:%M:%S")
             csv_info = self._lookup_csv_message(
                 csv_timestamp, parsed["original_filename"]
             )
