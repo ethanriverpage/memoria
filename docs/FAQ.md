@@ -199,9 +199,7 @@ Nothing. These are compressed metadata files saved by Instaloader, and Memoria r
 
 ### Can Memoria automatically download my Snapchat memories?
 
-Not yet. Snapchat's `index.html` page can download all of your Memories at once, but you still need to organize them into the structure Memoria expects (`media/`, `overlays/` and `metadata.json`).
-
-Automation is planned but not yet implemented.
+No, you need to request and download the export yourself. But you can put Snapchat's ZIP files into a folder as they are. Memoria unpacks and sorts them.
 
 See: [Snapchat Export](Snapchat-Export)
 

@@ -4,12 +4,16 @@ import json
 import logging
 import os
 import re
+import shutil
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
+from common.preprocess import snapchat_zips
+from viewer.db import get_db_path
 from viewer.db.enums import Platform, MessageType, SystemAction
+from viewer.private import make_private_folder
 from .base import BaseProcessor
 from .types import (
     NormalizedMessage,
@@ -45,6 +49,11 @@ GROUP_KEY = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECA
 MIN_PARTIAL_MEDIA_ID = 12
 
 
+def unpacked_exports_folder() -> Path:
+    """Return the folder with the files of imported zips, next to the database."""
+    return Path(get_db_path()).absolute().parent / "memoria-unpacked-exports"
+
+
 class SnapchatProcessor(BaseProcessor):
     """
     Processor for Snapchat data exports.
@@ -58,7 +67,8 @@ class SnapchatProcessor(BaseProcessor):
         └── chat_media/
             └── {media files}
     
-    The json/ and chat_media/ folders may also be at the top level.
+    The json/ and chat_media/ folders may also be at the top level. Or the folder has
+    the zips from Snapchat, which are unpacked into the data folder during the import.
     """
     
     @property
@@ -67,7 +77,31 @@ class SnapchatProcessor(BaseProcessor):
     
     def detect(self, path: Path) -> tuple[bool, float]:
         """Detect Snapchat export."""
-        return (True, 1.0) if self._find_messages_dir(path) else (False, 0.0)
+        if self._find_messages_dir(path) or snapchat_zips.has_messages(path):
+            return True, 1.0
+        return False, 0.0
+    
+    def _unpack(self, path: Path) -> Path:
+        """
+        Unpack the zips of an export, unless that was done before.
+        
+        The site keeps showing the files after the import, so they have to stay.
+        """
+        folder = unpacked_exports_folder()
+        target = folder / f"{path.name}-{snapchat_zips.signature(path)}"
+        if target.is_dir():
+            return target
+        
+        make_private_folder(folder)
+        # Only a complete one gets the final name
+        unfinished = folder / f".{target.name}"
+        shutil.rmtree(unfinished, ignore_errors=True)
+        try:
+            snapchat_zips.unpack_messages(path, unfinished)
+            unfinished.rename(target)
+        finally:
+            shutil.rmtree(unfinished, ignore_errors=True)
+        return target
     
     def _find_messages_dir(self, path: Path) -> Optional[Path]:
         """Find the folder holding json/ and chat_media/, if this is an export."""
@@ -80,15 +114,17 @@ class SnapchatProcessor(BaseProcessor):
     def _load_history(self, path: Path, filename: str) -> dict[str, list[dict]]:
         """Load one history file as conversation key -> messages, or {} if unusable."""
         messages_dir = self._find_messages_dir(path)
-        if messages_dir is None:
-            return {}
-        
-        history_path = messages_dir / "json" / filename
-        if not history_path.exists():
-            return {}
-        
         try:
-            data = json.loads(history_path.read_text(encoding='utf-8'))
+            if messages_dir is None:
+                content = snapchat_zips.read_history(path, filename)
+                if content is None:
+                    return {}
+            else:
+                history_path = messages_dir / "json" / filename
+                if not history_path.exists():
+                    return {}
+                content = history_path.read_bytes()
+            data = json.loads(content.decode('utf-8'))
         except Exception as e:
             logger.error(f"Failed to parse {filename}: {e}")
             return {}
@@ -123,6 +159,8 @@ class SnapchatProcessor(BaseProcessor):
         path: Path
     ) -> Iterator[Union[NormalizedConversation, NormalizedMessage]]:
         """Extract from Snapchat export."""
+        if not self._find_messages_dir(path) and snapchat_zips.has_messages(path):
+            path = self._unpack(path)
         messages_dir = self._find_messages_dir(path)
         if messages_dir is None:
             logger.error(f"No chat_history.json or snap_history.json found in {path}")

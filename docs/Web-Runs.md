@@ -23,7 +23,7 @@ Runs are off if one of these is missing, or with `--no-login`.
 
 ## How runs work
 
-- Every run keeps a full copy of its exports in the output folder. A run fails right away if its exports are larger than the free space there.
+- Every run keeps a full copy of its exports in the output folder. A run fails right away if its exports are larger than the free space there. Snapchat's ZIP files count twice, as they are unpacked first.
 - One run at a time. Others wait in the order they were asked for.
 - A run goes on if the site stops, and the site finds it again after a restart. If you use a service manager or a container, make sure that it doesn't stop all processes together with the site (`KillMode=process` in systemd).
 - Cancelling asks the run to stop, and forces it after 15 seconds. What it made so far is kept, but it is incomplete.
