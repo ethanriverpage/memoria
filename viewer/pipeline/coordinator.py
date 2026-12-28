@@ -178,6 +178,16 @@ class ImportCoordinator:
             import_log.completed_at = datetime.now(timezone.utc)
             return import_log
 
+        chosen = {path for path in export_paths or [] if not Path(path).is_file()}
+        if full_reimport and (not exports or len(exports) < len(chosen)):
+            import_log.status = ImportStatus.FAILED
+            import_log.completed_at = datetime.now(timezone.utc)
+            import_log.error_message = (
+                "Nothing was deleted, as there are no messages to add instead"
+            )
+            self._save_import_log(import_log)
+            return import_log
+
         if full_reimport:
             self.progress.set_phase("clearing")
             self._notify_progress(on_progress)

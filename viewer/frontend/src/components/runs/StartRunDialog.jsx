@@ -50,20 +50,27 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
     let message;
     // Only once, or each run would delete what the one before it added
     let isFirst = messages && replace;
-    for (const item of chosen) {
+    for (const [i, item] of chosen.entries()) {
       const addMessages = messages && Boolean(item.messages);
+      // Contacts are no replacement for messages
+      const replaceMessages = isFirst && addMessages && item.messages.platform !== 'contacts';
       const processFiles = process && item.can_process;
       try {
         started.push(await startRun(item.name, {
           messages: addMessages,
           process: processFiles,
           upload: upload && processFiles,
-          replace_messages: isFirst && addMessages,
+          replace_messages: replaceMessages,
         }));
-        if (addMessages) isFirst = false;
+        if (replaceMessages) isFirst = false;
       } catch (err) {
         failed.push(item);
         message ??= err.message;
+        if (replaceMessages) {
+          // It may have started all the same. Another one would delete what it adds
+          failed.push(...chosen.slice(i + 1));
+          break;
+        }
       }
     }
     if (started.length) onChange();

@@ -152,6 +152,27 @@ class TestSteps:
         items = {item["name"]: item["messages"] for item in manager.list_exports()}
         assert (items[phone]["added"], items[MAC]["added"]) == (None, count())
 
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_replaces_only_with_messages(self, make, mac, folders, missing):
+        (folders.exports / "contacts.vcf").write_text("BEGIN:VCARD\nEND:VCARD\n")
+        manager = make()
+        wait_until_over(manager, importing(manager))
+        before = count()
+        names = ["contacts.vcf"]
+        with database_job(connection.get_db_path(), "test"):
+            if missing:
+                names.append(MAC)
+            run = manager.create(
+                names, process=False, messages=True, replace_messages=True
+            )
+            wait_for(lambda: find_processes(run["id"]))
+            if missing:
+                shutil.rmtree(folders.exports / MAC)
+        run = wait_until_over(manager, run)
+        assert run["state"] == "failed"
+        assert "Nothing was deleted" in run["messages"]["error"]
+        assert count() == before > 0
+
     def test_contacts_next_to_the_exports(self, make, mac, folders):
         card = "BEGIN:VCARD\nFN:Alex\nTEL:+15550100\nEND:VCARD\n"
         (folders.exports / "contacts.vcf").write_text(card)
