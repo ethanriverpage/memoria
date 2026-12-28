@@ -15,6 +15,9 @@ MISSING_TIMESTAMP = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # Messages told apart by their files when they have no text
 FILE_MESSAGE_TYPES = (MessageType.MEDIA, MessageType.STICKER, MessageType.AUDIO)
 
+# Older versions left out the "v2", and had the sender's name in the ID
+INSTAGRAM_ID_PREFIX = "instagram:v2:"
+
 
 @dataclass
 class AttachmentRef:
@@ -98,7 +101,12 @@ class NormalizedMessage:
         - iMessage: imessage:{guid} or imessage:{guid}:v{n} for edits
         - Google Chat: google_chat:{message_id}
         - Snapchat: snapchat:{conv_id}:{timestamp_micros}:{sender}:{content_hash}
-        - Instagram: instagram:{conv_id}:{timestamp}:{sender}:{content_hash}
+        - Instagram: instagram:v2:{conv_id}:{timestamp}:{content_hash}
+
+        Instagram's exports have no message IDs, and the names in them change.
+        So this ID leaves out the sender, and only tells messages apart that were
+        read together. viewer/pipeline/instagram_matching.py finds the same
+        message in two exports.
 
         For media messages without text, uses attachment filenames in the content
         hash to avoid collisions when multiple photos/videos are sent in quick
@@ -170,9 +178,10 @@ class NormalizedMessage:
                     ts_str = self.timestamp.strftime("%Y%m%d%H%M")
                     content = self.text or ""
             content_hash = hashlib.sha256(content.encode()).hexdigest()[:12]
-            sender = self.sender_identifier or "system"
-            base_id = f"instagram:{self.conversation_id}:{ts_str}:{sender}:{content_hash}"
-            # Tells apart identical messages sent within the same minute
+            base_id = (
+                f"{INSTAGRAM_ID_PREFIX}{self.conversation_id}:{ts_str}:{content_hash}"
+            )
+            # Tells apart messages with the same content within the same minute
             occurrence = self.raw_metadata.get("occurrence", 1)
             return f"{base_id}:{occurrence}" if occurrence > 1 else base_id
 

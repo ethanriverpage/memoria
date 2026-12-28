@@ -11,11 +11,13 @@ from uuid import uuid4
 from viewer.db import (
     ImportLog,
     create_connection,
+    get_connection,
     get_transaction,
     set_import_connection,
     clear_import_connection,
 )
-from viewer.db.enums import ImportStatus
+from viewer.db.enums import ImportStatus, Platform
+from viewer.processors.base import BaseProcessor
 from viewer.processors.registry import get_registry
 from viewer.processors.types import (
     ExportInfo,
@@ -26,11 +28,18 @@ from viewer.processors.types import (
 from .deduplication import get_dedup_engine, DuplicateAction
 from .history import ImportHistoryManager
 from .identity_resolver import IdentityResolver
+from .instagram_import import (
+    REPAIR_NEEDED,
+    InstagramImporter,
+    by_conversation,
+    needs_repair,
+)
 from .media_processor import MediaProcessor
 from .message_writer import MessageWriter
 from .moving import is_same_export
 from .progress import ProgressTracker
 from .reimport import ReimportHandler
+from viewer.contacts.instagram_names import merge_deleted_users
 from viewer.contacts.merger import TRIGGERED_BY_IMPORT
 from viewer.contacts.vcard_importer import VCardImporter
 from viewer.contacts.matcher import ContactMatcher
@@ -198,6 +207,8 @@ class ImportCoordinator:
             return import_log
         if full_reimport:
             self.reimport_handler.full_clear()
+            # Contacts stay, also of deleted users from an older version
+            merge_deleted_users()
 
         # Import vCard contacts before message import to pre-populate names
         contact_errors = [
@@ -293,6 +304,11 @@ class ImportCoordinator:
     ) -> None:
         """Process a single export through the pipeline."""
 
+        if export.platform == Platform.INSTAGRAM:
+            with get_connection() as conn:
+                if needs_repair(conn):
+                    raise RuntimeError(REPAIR_NEEDED)
+
         logger.info(f"Processing export: {export.path}")
         self.progress.set_current_export(str(export.path), export.platform.value)
         self._notify_progress(on_progress)
@@ -309,6 +325,12 @@ class ImportCoordinator:
         # Set up "me" identity
         if export.me_identity:
             self.identity_resolver.register_me_identity(export.me_identity)
+
+        if export.platform == Platform.INSTAGRAM:
+            self._process_instagram(export, processor, import_log, export_id, on_progress)
+            self._update_export_message_count(export_id)
+            self._current_export_id = None
+            return
 
         # Process records in batches
         batch: list[NormalizedMessage] = []
@@ -339,6 +361,47 @@ class ImportCoordinator:
         # Update export message count
         self._update_export_message_count(export_id)
         self._current_export_id = None
+
+    def _process_instagram(
+        self,
+        export: ExportInfo,
+        processor: BaseProcessor,
+        import_log: ImportLog,
+        export_id: str,
+        on_progress: Optional[Callable[[ImportProgress], None]],
+    ) -> None:
+        """Process an Instagram export, one conversation at a time."""
+        importer = InstagramImporter(
+            self.identity_resolver,
+            self.media_processor,
+            self.message_writer,
+            self.dedup_engine,
+            processor,
+            export_id,
+            export.path,
+        )
+        for conversation, messages in by_conversation(processor.extract(export.path)):
+            if self._cancel_requested:
+                break
+            try:
+                added, skipped, failed = importer.write(conversation, messages)
+            except Exception:
+                # One broken conversation must not stop the others
+                logger.exception("Failed to import an Instagram conversation")
+                self.message_writer.discard_pending()
+                added, skipped, failed = 0, 0, len(messages)
+            import_log.messages_added += added
+            import_log.messages_skipped += skipped
+            import_log.messages_failed += failed
+            for count, increment in (
+                (added, self.progress.increment_added),
+                (skipped, self.progress.increment_skipped),
+                (failed, self.progress.increment_failed),
+            ):
+                for _ in range(count):
+                    increment()
+            self._notify_progress(on_progress)
+        importer.finish()
 
     def _process_batch(
         self,

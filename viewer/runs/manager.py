@@ -63,6 +63,9 @@ MESSAGES = {
 
 _ADD_AGAIN = "Add the messages again. Those that are there already aren't added twice."
 IMPORT_MESSAGES = {
+    "repair_needed": "The viewer has Instagram messages from an older version, which "
+    "would be added again. Stop memoria serve, run memoria.py repair-instagram, and "
+    "start it again.",
     "did_not_start": "Try again, or restart the site.",
     "export_unavailable": "The export is no longer in the exports folder.",
     "import_failed": "Check that the export is complete and not damaged.",
@@ -770,6 +773,8 @@ class RunManager:
             return None
         result = run.messages_result or {}
         error = result.get("error")
+        if run.messages_reason == "repair_needed":
+            error = None  # The message says it all
         if error and self.messages:  # Errors about files have their whole path
             error = error.replace(f"{self.messages.root}{os.sep}", "")
         current = None

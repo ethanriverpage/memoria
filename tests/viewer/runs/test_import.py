@@ -124,6 +124,23 @@ class TestSteps:
         assert run["messages"]["reason"] == "import_failed"
         assert run["messages"]["error"] == f"{MAC}: Bad file x"  # No whole path
 
+    def test_database_needs_a_repair(self, make, folders):
+        name = "instagram-alexrivera-20251007"
+        shutil.copytree(SAMPLES / name, folders.exports / name)
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO conversations (id, platform, platform_id)"
+                " VALUES ('old', 'instagram', 'alex_1234567890')"
+            )
+            conn.commit()
+        manager = make()
+        run = wait_until_over(manager, importing(manager, name))
+        assert run["state"] == "failed"
+        assert "memoria.py repair-instagram" in run["messages"]["message"]
+        assert run["message"] == run["messages"]["message"]
+        assert run["messages"]["error"] is None
+        assert count() == 0
+
     def test_processing_fails_after_the_import(self, make, mac, folders):
         (folders.exports / MAC / "mode").write_text("crash")
         manager = make()

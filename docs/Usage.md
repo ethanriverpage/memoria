@@ -17,6 +17,7 @@ Complete reference for using Memoria to process social media exports.
 | Process exports in parallel | `./memoria.py --originals /exports --parallel` |
 | Open the [web interface](Web-Runs) | `./memoria.py serve` |
 | Tell the web interface that exports were moved | `./memoria.py update-paths OLD NEW` |
+| Remove [Instagram messages that were added twice](Instagram-Export#repairing-an-older-database) | `./memoria.py repair-instagram` |
 
 ## Table of Contents
 

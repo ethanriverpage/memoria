@@ -231,19 +231,30 @@ class MessageWriter:
         # Queue attachments
         for att in attachments:
             att.message_id = canonical_id
-            self._pending_attachments.append((
-                att.id,
-                canonical_id,
-                att.source_path,
-                att.original_filename,
-                att.mime_type,
-                att.size_bytes,
-                att.width,
-                att.height,
-                att.duration_ms,
-                att.is_missing,
-                att.checksum,
-            ))
+            self._pending_attachments.append(self._attachment_row(canonical_id, att))
+    
+    @staticmethod
+    def _attachment_row(message_id: str, att: Attachment) -> tuple:
+        """Return the values for INSERT_ATTACHMENT."""
+        return (
+            att.id,
+            message_id,
+            att.source_path,
+            att.original_filename,
+            att.mime_type,
+            att.size_bytes,
+            att.width,
+            att.height,
+            att.duration_ms,
+            att.is_missing,
+            att.checksum,
+        )
+    
+    def add_attachment(
+        self, conn: sqlite3.Connection, message_id: str, attachment: Attachment
+    ) -> None:
+        """Add an attachment to a message that is already in the database."""
+        conn.execute(INSERT_ATTACHMENT, self._attachment_row(message_id, attachment))
     
     def commit(self) -> list[tuple[str, Optional[str]]]:
         """

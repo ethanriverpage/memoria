@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Optional
 
 from viewer.db import get_connection
-from viewer.db.enums import Platform
+from viewer.db.enums import MessageType, Platform
 from viewer.processors.types import FILE_MESSAGE_TYPES, NormalizedMessage
 
 logger = logging.getLogger(__name__)
@@ -105,8 +105,6 @@ class DeduplicationEngine:
         Returns:
             DuplicateCheckResult with action to take
         """
-        from viewer.db.enums import MessageType
-
         # Ensure cache is loaded
         self.load_cache()
 
@@ -165,6 +163,16 @@ class DeduplicationEngine:
             is_duplicate=False,
             action=DuplicateAction.INSERT,
         )
+
+    @staticmethod
+    def can_cross_accounts(message: NormalizedMessage, is_from_me: bool) -> bool:
+        """Whether other accounts of the owner can have the same group message."""
+        # See check_duplicate() for why not sent messages and reactions
+        return not is_from_me and message.message_type != MessageType.REACTION
+
+    def key(self, message: NormalizedMessage) -> str:
+        """Return the key that finds a group message in exports of other accounts."""
+        return self._generate_dedup_key(message)
 
     def register_inserted(
         self,
