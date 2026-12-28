@@ -60,22 +60,28 @@ jobs:
           cache: pip
 
       - name: Install system tools
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           # The package servers sometimes stop answering. Only downloads have a time
-          # limit, as stopping an installation could leave it broken
+          # limit, as stopping an installation could leave it broken. The next attempt
+          # continues with what was already downloaded
           packages="libimage-exiftool-perl ffmpeg libmagic1"
           options="-o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
           download() {
             sudo timeout -k 10 45 apt-get update -q $options &&
-              sudo timeout -k 10 75 apt-get install -y -q --download-only $options $packages
+              sudo timeout -k 10 "$1" apt-get install -y -q --download-only $options $packages
           }
+          limit=75
           for attempt in 1 2 3; do
-            if download; then
+            if download $limit; then
               sudo apt-get install -y -qq --no-download $packages
               exit
             fi
             echo "::warning::Downloading the system tools failed or took too long (attempt $attempt of 3)"
+            # The runner's first mirror (Azure's) can be very slow without stopping, so
+            # apt never moves on to the next one by itself. Put it last in the list
+            sudo sed -i 's/priority:1$/priority:9/' /etc/apt/apt-mirrors.txt || true
+            limit=120
             sleep 5
           done
           exit 1
