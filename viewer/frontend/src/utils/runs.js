@@ -35,8 +35,14 @@ const UPLOAD_LABELS = {
   not_attempted: ', not uploaded',
 };
 
+/** Whether a run adds nothing but files with contacts, which are listed on their own. */
+export const isContactsRun = ({ exports: names }) => (
+  names.length > 0 && names.every((name) => name.toLowerCase().endsWith('.vcf'))
+);
+
 /** What was added to the viewer, such as "1,204 messages added". */
-function describeAdded({ added, contacts_added: contacts }) {
+function describeAdded({ added, contacts_added: contacts, contacts_updated: updated }, isContacts) {
+  if (isContacts && !contacts) return updated ? `${plural(updated, 'contact')} updated` : 'No new contacts';
   if (added || !contacts) return added ? `${plural(added, 'message')} added` : 'No new messages';
   return `${plural(contacts, 'contact')} added`;
 }
@@ -54,25 +60,30 @@ export function describeStatus(run) {
   if (isActive(run)) {
     const status = describeFilesStatus(run);
     return messages.state === 'running' && !run.cancelling
-      ? { ...status, label: 'Adding messages' } : status;
+      ? { ...status, label: isContactsRun(run) ? 'Adding contacts' : 'Adding messages' } : status;
   }
-  if (!run.process) return describeMessages(messages);
+  if (!run.process) return describeMessages(messages, isContactsRun(run));
   // Neither part may hide how the other one went
   const status = describeFilesStatus(run);
   if (isUnfinished(messages) && run.state !== 'failed') {
     return { label: `${status.label}, messages failed`, icon: 'alert', tone: 'danger' };
+  }
+  if (run.state === 'succeeded' && messages.failed) {
+    return { label: `${status.label}, ${describeFailed(messages)}`, icon: 'alert', tone: status.tone === 'danger' ? 'danger' : undefined };
   }
   if (run.state === 'succeeded' || messages.state !== 'succeeded') return status;
   const label = run.state === 'failed' ? 'Processing failed' : status.label;
   return { ...status, label: `${label}, messages added` };
 }
 
-/** The same for the messages alone. */
-export function describeMessages(messages) {
+const describeFailed = ({ failed }) => `${plural(failed, 'message')} failed`;
+
+/** The same for the messages alone, or for the contacts of a file with contacts. */
+export function describeMessages(messages, isContacts = false) {
   const status = STATES[messages.state];
   if (messages.state === 'running') return { ...status, label: 'Adding' };
   if (messages.state !== 'succeeded') return status;
-  const label = describeAdded(messages);
+  const label = describeAdded(messages, isContacts);
   return messages.failed
     ? { label: `${label}, ${messages.failed.toLocaleString()} failed`, icon: 'alert' }
     : { ...status, label };
@@ -86,6 +97,7 @@ export function describeExportMessages({ platform, added, last_run: lastRun }) {
   const isAdded = added !== null && (platform !== 'contacts' || last?.state === 'succeeded');
   if (!isAdded) return last?.state === 'cancelled' ? describeMessages(last) : { label: 'Not added' };
   let label = added ? `${added.toLocaleString()} added` : 'Nothing new';
+  if (last?.failed) return { label: `${label}, ${last.failed.toLocaleString()} failed`, icon: 'alert' };
   if (platform === 'contacts') label = 'Added';
   return last?.state === 'cancelled'
     ? { ...STATES.cancelled, label: `${label}, cancelled` } : { ...STATES.succeeded, label };
@@ -190,17 +202,19 @@ export function describeOutcome(run) {
   const { messages } = run;
   if (!messages) return describeFilesOutcome(run);
   if (!run.process) {
-    if (run.state === 'succeeded') return describeMessages(messages).label;
+    if (run.state === 'succeeded') return describeMessages(messages, isContactsRun(run)).label;
     if (run.state !== 'failed') {
       return run.started_at ? STATES[run.state].label : 'Cancelled before it started';
     }
-    return FAILURES[run.reason] || "The messages couldn't be added";
+    return FAILURES[run.reason]
+      || `The ${isContactsRun(run) ? 'contacts' : 'messages'} couldn't be added`;
   }
   let outcome = describeFilesOutcome(run);
   // Such as an export that is gone
   if (isUnfinished(messages) && run.reason && messages.reason === run.reason) return outcome;
   if (outcome === "Couldn't start") outcome = "Couldn't process the files";
   if (isUnfinished(messages)) return `${outcome}, messages not added`;
+  if (run.state === 'succeeded' && messages.failed) return `${outcome}, ${describeFailed(messages)}`;
   return run.state !== 'succeeded' && messages.state === 'succeeded'
     ? `${outcome}, messages added` : outcome;
 }
@@ -354,7 +368,7 @@ export function describeTask(run) {
   if (run.upload_of) return 'Upload again';
   const files = run.upload ? 'Process and upload' : 'Process only';
   if (!run.messages) return files;
-  if (!run.process) return 'Add messages';
+  if (!run.process) return isContactsRun(run) ? 'Add contacts' : 'Add messages';
   return run.upload ? 'Add messages, process and upload' : 'Add messages and process';
 }
 
@@ -368,7 +382,7 @@ export function describeActivity(run) {
       title: PHASES[phase] || 'Preparing',
       // The total is an estimate, which some exports don't have
       ...(phase === 'importing' && { done, total: Math.max(total, done) }),
-      announcement: 'Adding messages',
+      announcement: isContactsRun(run) ? 'Adding contacts' : 'Adding messages',
     };
   }
   const { current, uploads } = run.progress;

@@ -179,6 +179,25 @@
     padding: 16px 16px 40px;
   }
 
+  .part,
+  .lastRun {
+    flex-wrap: nowrap;
+  }
+
+  /* Easier to tap. The run has the time */
+  .lastRun {
+    min-height: 24px;
+    align-items: center;
+  }
+
+  .part {
+    align-items: center;
+  }
+
+  .time {
+    display: none;
+  }
+
   .phoneOnly {
     display: inline-flex;
   }

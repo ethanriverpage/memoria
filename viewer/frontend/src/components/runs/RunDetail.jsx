@@ -6,9 +6,9 @@ import { useRun } from '../../hooks/useRuns';
 import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  announceCheck, canUploadAgain, describeActivity, describeCounts, describeMessages, describeOutcome, describeStatus,
-  describeTask, explainOutcome, getRunName,
-  groupProblems, isActive, isUploadProblem,
+  announceCheck, canUploadAgain, describeActivity, describeCounts, describeMessages, describeOutcome,
+  describeStatus, describeTask, explainOutcome, getRunName, groupProblems, isActive, isContactsRun,
+  isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
@@ -88,7 +88,8 @@ function MessagesGroup({ run }) {
   const { messages } = run;
   // While they are being added, the progress says so
   if (!messages || isActive(messages) || !messages.started_at) return null;
-  const status = describeMessages(messages);
+  const isContacts = isContactsRun(run);
+  const status = describeMessages(messages, isContacts);
   const isAdded = messages.added > 0 || messages.state === 'succeeded';
   const rows = [
     { label: 'Already in the viewer', count: messages.skipped },
@@ -99,13 +100,13 @@ function MessagesGroup({ run }) {
   // At the top already if there is nothing else that could have failed
   const explanations = [run.process && messages.message, messages.error].filter(Boolean);
   return (
-    <Group title="Messages">
+    <Group title={isContacts ? 'Contacts' : 'Messages'}>
       <Row
-        label={isAdded ? 'Added to the viewer' : 'Add to the viewer'}
+        label={isAdded && !isContacts ? 'Added to the viewer' : 'Add to the viewer'}
         detail={explanations.map((text) => <p key={text}>{text}</p>)}
         value={(
           <>
-            {isAdded ? messages.added.toLocaleString() : status.label}
+            {isAdded && !isContacts ? messages.added.toLocaleString() : status.label}
             <StatusIcon status={status} size={16} />
           </>
         )}
@@ -294,7 +295,7 @@ function RunDetail({
       && (!run.messages || run.messages.state === 'succeeded');
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';
-    else if (run.messages?.state === 'running') headline = 'Adding messages';
+    else if (run.messages?.state === 'running') headline = isContactsRun(run) ? 'Adding contacts' : 'Adding messages';
     else if (run.state === 'running' && run.upload_of) headline = 'Uploading';
     else if (run.state === 'running' && run.upload) headline = 'Processing and uploading';
     if (!active) headline = describeOutcome(run);

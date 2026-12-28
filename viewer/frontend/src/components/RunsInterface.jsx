@@ -11,7 +11,7 @@ import RunDetail from './runs/RunDetail';
 import { StatusIcon } from './runs/RunStatus';
 import StartRunDialog from './runs/StartRunDialog';
 import { Button } from './ui/Button';
-import { ListDetail, ListHeader, ListRow, PagedRows } from './ui/ListDetail';
+import { BackButton, ListDetail, ListHeader, ListRow, PagedRows } from './ui/ListDetail';
 import Notice from './ui/Notice';
 import { EmptyState, ErrorState, ListSkeleton } from './ui/StateView';
 import styles from '../styles/Runs.module.css';
@@ -85,6 +85,7 @@ function Runs({
     <>
       <ListHeader
         title="Runs"
+        back={<BackButton label="Back to exports" onClick={() => open({})} />}
         actions={<Button icon="play" onClick={() => open({})}>New run</Button>}
       >
         {notice && (

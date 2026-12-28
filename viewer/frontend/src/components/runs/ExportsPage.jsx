@@ -18,7 +18,7 @@ function Part({ label, status, run }) {
       {isFromRun ? (
         <a className={styles.lastRun} href={`#exports?run=${run.id}`}>
           <Status status={status} />
-          <span>{formatRelativeTime(run.created_at)}</span>
+          <span className={styles.time}>{formatRelativeTime(run.created_at)}</span>
         </a>
       ) : <Status status={status} />}
     </span>
@@ -115,12 +115,13 @@ function ExportsPage({ exports, status, selected, onSelect, onRun, onShowRuns })
       <div className={styles.column}>
         <div className={styles.titleRow}>
           <h2 className={styles.title}>Exports</h2>
-          {chosen.length > 0 && (
+          {chosen.length > 0 ? (
             <Button variant="primary" onClick={() => onRun(chosen)}>
               Run {chosen.length} selected
             </Button>
+          ) : (
+            <Button icon="clock" className={styles.phoneOnly} onClick={onShowRuns}>Runs</Button>
           )}
-          <Button icon="clock" className={styles.phoneOnly} onClick={onShowRuns}>Runs</Button>
           <IconButton
             icon="refresh"
             label="Look for exports again"

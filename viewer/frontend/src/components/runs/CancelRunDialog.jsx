@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { cancelRun } from '../../services/api';
-import { describeOutcome, isActive } from '../../utils/runs';
+import { describeOutcome, isActive, isContactsRun } from '../../utils/runs';
 import { Button } from '../ui/Button';
 import Dialog from '../ui/Dialog';
 import Notice from '../ui/Notice';
@@ -9,7 +9,10 @@ import styles from '../../styles/Runs.module.css';
 function describeConsequence(run) {
   if (run.state === 'queued') return "It hasn't started yet.";
   if (run.upload_of) return 'Files that are already in Immich stay there.';
-  if (run.messages?.state === 'running') return 'Messages that are already added are kept.';
+  if (run.messages?.state === 'running') {
+    const kept = `${isContactsRun(run) ? 'Contacts' : 'Messages'} that are already added are kept.`;
+    return run.messages.replaces ? `${kept} Deleted messages don't come back.` : kept;
+  }
   return `Files that are already processed${run.upload ? ' or uploaded' : ''} are kept.`;
 }
 

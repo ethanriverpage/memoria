@@ -416,6 +416,28 @@ test('the messages of an export', () => {
   assert.equal(label(7, {}, 'contacts'), 'Added');
 });
 
+test('messages that failed are never hidden', () => {
+  const messages = makeMessages({ added: 400, failed: 3 });
+  assert.deepEqual(
+    describeExportMessages({ platform: 'imessage', added: 400, last_run: makeRun({ messages }) }),
+    { label: '400 added, 3 failed', icon: 'alert' }
+  );
+  const run = makeRun({ process: true, messages });
+  assert.equal(describeStatus(run).label, 'Processed, 3 messages failed');
+  assert.equal(describeStatus(run).icon, 'alert');
+  assert.match(describeOutcome(run), /, 3 messages failed$/);
+});
+
+test('a run that only adds contacts', () => {
+  const make = (fields) => makeRun({
+    exports: ['contacts.vcf'], process: false, messages: makeMessages({ added: 0, ...fields }),
+  });
+  assert.equal(describeOutcome(make({ contacts_added: 2 })), '2 contacts added');
+  assert.equal(describeOutcome(make({ contacts_updated: 1 })), '1 contact updated');
+  assert.equal(describeOutcome(make({})), 'No new contacts');
+  assert.equal(describeTask(make({})), 'Add contacts');
+});
+
 test('the files of an export wait for its messages', () => {
   const make = (state) => makeRun({ state: 'running', messages: makeMessages({ state }) });
   assert.equal(describeExportFiles(make('running')).label, 'Waiting');
