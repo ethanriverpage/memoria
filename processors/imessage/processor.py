@@ -25,6 +25,7 @@ from common.dedup.description import (
 )
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.written import Source, listed_sources
 from common.files.timestamps import update_file_timestamps
 from common.files.utils import copy_file, short_path
 from common.media.exiftool import (
@@ -1015,6 +1016,8 @@ def _process_working_directory(
         "imessage",
         export_username,
         include_content_hash=(dedup_manifest is not None),
+        output_dir=output_dir,
+        compare=listed_sources(metadata),
     )
 
     # Build live photo pairing maps from metadata
@@ -1068,6 +1071,18 @@ def _process_working_directory(
         else:
             pending_items.append((media_filename, message))
 
+    # The video that will share the name of each still
+    live_photo_sources: dict[str, Source] = {}
+    for media_filename, message in live_video_items:
+        for pk in message.get("live_photo_pair_keys", []):
+            live_photo_sources.setdefault(
+                pk,
+                Source(
+                    message["source_paths"][media_filename],
+                    file_hashes.get(media_filename),
+                ),
+            )
+
     matched_files = []
 
     # Pass A: Process non-live-video items (images and regular files)
@@ -1089,10 +1104,18 @@ def _process_working_directory(
         # If this image has a live-photo video pair, the .mov name must be free too
         pair_keys = message.get("live_photo_pair_keys", [])
         has_video_pair = any(pk in live_photo_videos_by_key for pk in pair_keys)
+        sources = [Source(source_path, content_hash)]
+        video = next(
+            (live_photo_sources[pk] for pk in pair_keys if pk in live_photo_sources),
+            None,
+        )
+        if video:
+            sources.append(video)
         base = filename_gen.generate_base(
             canonical_ts,
             [file_ext, ".mov"] if has_video_pair else [file_ext],
             content_hash=content_hash,
+            sources=sources,
         )
         output_filename = f"{base}{file_ext}"
         if has_video_pair:
@@ -1131,18 +1154,18 @@ def _process_working_directory(
 
         # One image can have several different videos (e.g. re-encoded by another
         # device). Only the first can share its name; the others must not replace it.
+        source = Source(source_path, content_hash)
         name_taken = bool(matched_base) and (
             f"{matched_base}{file_ext}" in assigned_video_names
+            or not filename_gen.reserve(f"{matched_base}{file_ext}", source)
         )
 
         if name_taken:
             output_filename = filename_gen.generate(
-                canonical_ts, file_ext, content_hash=content_hash
+                canonical_ts, file_ext, content_hash=content_hash, source=source
             )
         elif matched_base:
             output_filename = f"{matched_base}{file_ext}"
-            # Ensure filename is registered (belt-and-suspenders)
-            filename_gen.used_filenames.add(output_filename)
         else:
             # Cross-export fallback: use HEIC's canonical info from manifest
             # This handles cases where HEIC was processed by a different export
@@ -1155,11 +1178,12 @@ def _process_working_directory(
                     export_username,
                 )
 
-            if matched_base and (
-                f"{matched_base}{file_ext}" not in filename_gen.used_filenames
+            if (
+                matched_base
+                and f"{matched_base}{file_ext}" not in filename_gen.used_filenames
+                and filename_gen.reserve(f"{matched_base}{file_ext}", source)
             ):
                 output_filename = f"{matched_base}{file_ext}"
-                filename_gen.used_filenames.add(output_filename)
             else:
                 # Final fallback: no paired image found
                 logger.warning(
@@ -1169,7 +1193,7 @@ def _process_working_directory(
                     pair_keys,
                 )
                 output_filename = filename_gen.generate(
-                    canonical_ts, file_ext, content_hash=content_hash
+                    canonical_ts, file_ext, content_hash=content_hash, source=source
                 )
 
         assigned_video_names.add(output_filename)
@@ -1207,6 +1231,8 @@ def _process_working_directory(
                 else "dedup_references.json"
             ),
         )
+
+    filename_gen.save_sources()
 
     # Process files
     log.processing_start(str(output_dir))

@@ -23,6 +23,7 @@ from common.dedup.service import (
 )
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.written import Source
 from common.files.timestamps import update_file_timestamps
 from common.files.types import get_media_type
 from common.files.utils import copy_file, short_path
@@ -522,7 +523,11 @@ def _process_working_directory(
     orphaned_media_files = []
     # Enable content hash suffix for cross-process uniqueness when in dedup mode
     filename_gen = FilenameGenerator(
-        "discord", export_username, include_content_hash=(dedup_manifest is not None)
+        "discord",
+        export_username,
+        include_content_hash=(dedup_manifest is not None),
+        output_dir=output_dir,
+        compare=media_files,
     )
 
     for media_file in media_files:
@@ -551,7 +556,10 @@ def _process_working_directory(
                 },
             }
             output_filename = filename_gen.generate(
-                canonical_ts, ext, content_hash=content_hash
+                canonical_ts,
+                ext,
+                content_hash=content_hash,
+                source=Source(media_file, content_hash),
             )
             matched_files.append(
                 (media_file, message_info, output_filename, content_hash)
@@ -560,6 +568,8 @@ def _process_working_directory(
             orphaned_media_files.append(media_file)
 
     log.matched_files(len(matched_files), len(orphaned_media_files))
+
+    filename_gen.save_sources()
 
     # Process matched files
     log.logger.info("Processing %d files to %s/", len(matched_files), output_dir)

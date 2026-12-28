@@ -18,6 +18,7 @@ from common.dedup.service import (
 )
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.written import Source, listed_sources
 from common.files.types import MediaType, get_media_type
 from common.media.exiftool import (
     DescriptionWriteSpec,
@@ -455,6 +456,8 @@ def _process_working_directory(
         export_username,
         service="photos",
         include_content_hash=(dedup_manifest is not None),
+        output_dir=output_dir,
+        compare=listed_sources(media_files),
     )
     live_photo_bases: Dict[int, str] = {}  # id(media_data) -> name from its partner
 
@@ -489,10 +492,16 @@ def _process_working_directory(
         if base is None:
             partner = live_photo_partners.get(id(media_data))
             extensions = [file_ext]
+            sources = [Source(media_data.get("source_path") or "", content_hash)]
             if partner is not None:
                 extensions.append(os.path.splitext(partner["filename"])[1].lower())
+                sources.append(
+                    Source(
+                        partner.get("source_path") or "", partner.get("content_hash")
+                    )
+                )
             base = filename_gen.generate_base(
-                canonical_ts, extensions, content_hash=content_hash
+                canonical_ts, extensions, content_hash=content_hash, sources=sources
             )
             if partner is not None:
                 live_photo_bases[id(partner)] = base
@@ -540,6 +549,8 @@ def _process_working_directory(
             missing_source_path,
             ", ".join(missing_examples),
         )
+
+    filename_gen.save_sources()
 
     # Process media files in parallel
     log.processing_start(output_dir)

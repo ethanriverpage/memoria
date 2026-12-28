@@ -8,7 +8,7 @@ No. Memoria copies files and processes the copies. Your original export director
 
 ### Can I process the same export multiple times?
 
-Yes, but re-processing will recreate all output files from scratch. If you only want to re-upload without reprocessing, use `--upload-only` mode.
+Yes. Files from the same originals are written again under the same names, and files from other exports stay. See [Several runs into one folder](Usage#several-runs-into-one-folder). If you only want to re-upload without reprocessing, use `--upload-only` mode.
 
 ### Why is processing so slow?
 

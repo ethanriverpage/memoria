@@ -277,8 +277,11 @@ def batch_correct_extensions(
     file_paths: list[Path],
 ) -> dict[str, str]:
     """Correct file extensions based on actual MIME type. Returns old->new path map."""
+    from common.files.written import note_renamed, same_source
+
     corrections: dict[str, str] = {}
     corrected_count = 0
+    of_this_run = {str(path) for path in file_paths}
 
     for file_path in file_paths:
         if not file_path.exists():
@@ -310,7 +313,15 @@ def batch_correct_extensions(
                 new_path = file_path.with_suffix(detected_ext)
 
                 # Handle collision if new path already exists
-                if new_path.exists() and new_path != file_path:
+                # A file that an earlier run made from the same source is replaced
+                if (
+                    new_path.exists()
+                    and new_path != file_path
+                    and (
+                        str(new_path) in of_this_run
+                        or not same_source(file_path, new_path)
+                    )
+                ):
                     counter = 1
                     while new_path.exists():
                         new_path = file_path.with_stem(
@@ -319,13 +330,15 @@ def batch_correct_extensions(
                         counter += 1
 
                 # Rename the file
-                os.rename(file_path, new_path)
+                os.replace(file_path, new_path)
                 corrections[str(file_path)] = str(new_path)
+                of_this_run.add(str(new_path))
                 corrected_count += 1
 
         except Exception as e:
             logger.debug(f"python-magic failed for {file_path.name}: {e}")
 
+    note_renamed(corrections)
     if corrected_count > 0:
         logger.info(f"Corrected {corrected_count} file extension(s)")
 
