@@ -421,7 +421,7 @@ Source: iMessage/iph13p
 
 It uses the contacts of `memoria serve`, so run it on the same computer, with the same `--data` folder if you set one. It needs `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`. The key must be allowed to read albums and to read and update assets.
 
-- Only the sender and the name of the chat are replaced, never the message. Names of groups stay.
+- Only the sender and the name of the chat are replaced, never the message. Names of groups stay, and are not listed as people without a contact.
 - Your own contact is never written into captions.
 - Only the descriptions in Immich change. The files there, and memoria's output, keep their captions.
 - Run it again after you merge, separate or rename contacts, and after uploads. It starts from the original captions every time.
@@ -435,7 +435,7 @@ The command only prints counts. The captions before and after are in `caption-ch
 
 Phone numbers, email addresses and usernames belong to one contact, so they are replaced. Discord and Google Voice are not in the web interface, but phone numbers from Google Voice are found.
 
-Some captions only have a name, such as those from Google Chat, or from iMessage if the export came with contacts. A name can belong to several people. With `--match-names`, it is replaced if exactly one contact on that platform has it. memoria then remembers which account that was, so the caption follows it even if the contact is renamed later.
+Some captions only have a name, such as those from Google Chat, or from iMessage if the export came with contacts. A name can belong to several people. With `--match-names`, it is replaced if exactly one contact on that platform has it. If nobody there has it, contacts from other platforms and address books count too, and punctuation in full names is ignored. memoria then remembers which account that was, so the caption follows it even if the contact is renamed later.
 
 ### Undoing it
 

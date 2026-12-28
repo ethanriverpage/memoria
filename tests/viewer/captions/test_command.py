@@ -1,5 +1,6 @@
 """Tests for memoria captions, with a real database and the fake Immich."""
 
+import json
 import stat
 from uuid import uuid4
 
@@ -229,6 +230,66 @@ def test_people_without_a_contact_are_listed(setup, capsys):
     assert "no contact matches: 2" in output and "Riley" not in output
     report = (setup.data / "caption-changes.txt").read_text()
     assert "  Riley\n  sam_w\n" in report and "Trip" not in report
+
+
+def unmatched(setup, *captions, option=()):
+    """Return who is listed without a contact, and who isn't clear."""
+    for text in captions:
+        setup.photo(text)
+    assert setup.run(*option) == 0
+    names = json.loads((setup.data / "caption-names.json").read_text())
+    return names["unknown"], names["unclear"]
+
+
+def test_groups_written_like_a_person_are_not_listed(setup):
+    setup.contact("Mom", ("imessage", "phone", PHONE))
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO conversations (id, platform, platform_id, name, is_group)
+               VALUES ('c', 'imessage', 'c', 'Lake Trip', TRUE)"""
+        )
+        conn.commit()
+    unknown, unclear = unmatched(
+        setup,
+        'Source: iMessage/a\n  - Lake Trip in "DM with Lake Trip"',
+        'Source: Google/a/voice\n  - in "DM with Ann Lee, Mom, +14045550188"',
+        'Source: Google/a/voice\n  - in "DM with a@example.com, b@example.com"',
+        "Source: iMessage/a\n  - Ann Lee & Bo Diaz",
+        # One person each
+        "Source: iMessage/a\n  - Cy Fox, Jr",
+        "Source: iMessage/a\n  - Diaz, Bo",
+    )
+    assert unknown == ["Cy Fox, Jr", "Diaz, Bo"] and not unclear
+
+
+@pytest.mark.parametrize("platform", ["vcard", "snapchat"])
+def test_contact_from_another_platform(setup, platform):
+    setup.contact("Riley Moss", (platform, "phone", "+14045550177", "Riley M"))
+    same = 'Source: Google/a/voice\n  - in "DM with Riley Moss"'
+    other = 'Source: Discord/a\n  - in "DM with Riley M"'
+    assert unmatched(setup, same, other) == ([], ["Riley M"])
+    photo = setup.photo(other)
+    setup.run("--apply", "--match-names")
+    assert caption(photo) == other.replace("Riley M", "Riley Moss")
+
+
+def test_two_contacts_on_other_platforms_with_a_name(setup):
+    for number in ("+14045550177", "+14045550178"):
+        setup.contact("Riley Moss", ("vcard", "phone", number))
+    text = 'Source: Google/a/voice\n  - in "DM with Riley Moss"'
+    assert unmatched(setup, text, option=["--match-names"]) == ([], ["Riley Moss"])
+
+
+def test_punctuation_in_full_names_only(setup):
+    setup.contact("Cy Fox, Jr.", ("vcard", "phone", PHONE))
+    setup.contact("samw", ("vcard", "phone", "+14045550177"))
+    text = "Source: iMessage/a\n  - Cy Fox\\, Jr"
+    photo = setup.photo(text)
+    unknown, _ = unmatched(
+        setup, "Source: Discord/a\n  - sam_w", option=["--apply", "--match-names"]
+    )
+    assert unknown == ["sam_w"]
+    assert caption(photo) == "Source: iMessage/a\n  - Cy Fox, Jr."
 
 
 def test_store_belongs_to_one_account(setup, capsys):

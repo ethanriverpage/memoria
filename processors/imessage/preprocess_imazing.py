@@ -17,7 +17,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from common.dedup import compute_content_hash
 from common.detection import DetectionResult
@@ -170,6 +170,9 @@ class ImazingPreprocessor(PreprocessorBase):
         # (timestamp, attachment_filename) -> message_info
         self.csv_message_cache: Dict[Tuple[str, str], Dict] = {}
 
+        # Who wrote in each chat session of the CSV files
+        self.csv_senders: Dict[str, Set[str]] = {}
+
         # Track which CSV entries were matched to media files
         self.matched_csv_keys: set = set()
 
@@ -277,6 +280,7 @@ class ImazingPreprocessor(PreprocessorBase):
             reader = csv.DictReader(f)
 
             for row in reader:
+                self._note_sender(row)
                 attachment = row.get("Attachment", "").strip()
                 if not attachment:
                     continue
@@ -300,6 +304,28 @@ class ImazingPreprocessor(PreprocessorBase):
                     "text": row.get("Text", ""),
                     "attachment_type": row.get("Attachment type", ""),
                 }
+
+    def _note_sender(self, row: Dict[str, str]) -> None:
+        """Remember who sent an incoming message, to recognize groups with a name."""
+        sender = (row.get("Sender Name") or row.get("Sender ID") or "").strip()
+        if sender and (row.get("Type") or "").strip() == "Incoming":
+            session = (row.get("Chat Session") or "").strip()
+            self.csv_senders.setdefault(session, set()).add(sender)
+
+    def _is_group(self, conversation_name: str, chat_session: str) -> bool:
+        """Say whether a conversation is a group.
+
+        Args:
+            conversation_name: Name from the filename.
+            chat_session: Name from the CSV, which can have characters that filenames
+                can't. Empty if there is no message.
+        """
+        if is_group_chat(conversation_name):
+            return True
+        name = chat_session.strip() or conversation_name
+        senders = self.csv_senders.get(name, set())
+        # One person can write from a number and an email address
+        return len(senders) > 1 and name not in senders
 
     def _lookup_csv_message(
         self, timestamp_str: str, original_filename: str
@@ -498,7 +524,10 @@ class ImazingPreprocessor(PreprocessorBase):
 
             # Determine sender and is_sender
             conversation_name = parsed["conversation"]
-            conv_type = "group" if is_group_chat(conversation_name) else "dm"
+            is_group = self._is_group(
+                conversation_name, (csv_info or {}).get("chat_session", "")
+            )
+            conv_type = "group" if is_group else "dm"
 
             if csv_info:
                 msg_type = csv_info.get("type", "")

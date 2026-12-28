@@ -152,8 +152,8 @@ def _add(blocks: List[_Block], other: str) -> List[_Block]:
             blocks.append((source, lines))
             added.append((source, list(lines)))
             continue
-        known = {_squeeze(line) for _, some in same for line in some}
-        missing = [line for line in lines if _squeeze(line) not in known]
+        known = {_message_key(line) for _, some in same for line in some}
+        missing = [line for line in lines if _message_key(line) not in known]
         if missing:
             same[0][1].extend(missing)
             added.append((source, missing))
@@ -173,6 +173,11 @@ def _split(description: str) -> List[_Block]:
         elif line.strip():
             blocks[-1][1].append(line)
     return blocks
+
+
+def _message_key(line: str) -> str:
+    """Return what to compare. Some groups used to be written as "DM with" too."""
+    return _squeeze(line).replace('in "DM with ', 'in "', 1)
 
 
 def _squeeze(text: str) -> str:
