@@ -57,14 +57,12 @@ function ExportsPage({ exports, selected, onSelect, onRun, onBack }) {
         title="No exports found"
         action={{ label: 'Look again', onClick: exports.reload }}
       >
-        Put each export into its own folder in the exports folder.
+        Put each export in its own folder.
       </EmptyState>
     );
   } else {
     content = (
-      <Group
-        footer={!items.every(isKnown) && "Folders that aren't recognized are damaged, or not in a format that memoria can process."}
-      >
+      <Group>
         {items.map((item) => (
           <Row
             key={item.name}

@@ -57,9 +57,10 @@ function GeneralSection({ dataVersion, onDataChange }) {
           }
         />
       </Group>
-      <Group footer="Which conversations count when contacts are sorted by messages, and which ones a contact shows.">
+      <Group>
         <Row
           label="Count messages"
+          detail="In contacts"
           value={
             <SegmentedControl
               label="Count messages"

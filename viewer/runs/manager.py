@@ -34,51 +34,35 @@ STOP_SECONDS = 15.0
 
 # What to tell the user about each reason
 MESSAGES = {
-    "did_not_start": "memoria stopped before it could start. Run the same export from "
-    "the command line to see why.",
-    "stopped_unexpectedly": "memoria stopped unexpectedly. Try again. If it happens "
-    "again, check for free memory and disk space.",
-    "site_was_stopped": "The run ended while the site was not running, so it isn't "
-    "known how far it got. Start it again.",
+    "did_not_start": "Run the export from the command line to see why.",
+    "stopped_unexpectedly": "Try again, or check the free memory and disk space.",
+    "site_was_stopped": "The site stopped during the run. Start it again.",
     "stopped_from_outside": "The run was stopped from outside the site.",
-    "export_unavailable": "An export is no longer available. Check the exports folder.",
-    "output_not_writable": "The output folder can't be written. Check that it exists, "
-    "has free space and can be changed by memoria.",
-    "not_enough_space": "There isn't enough free space in the output folder for a "
-    "copy of this run's exports. Free up space, then start it again.",
-    "output_missing": "The output is no longer in the output folder. Run the export "
-    "again.",
-    "exports_failed": "Check that the export is complete and not damaged, then start "
-    "it again.",
-    "input_not_found": "An export is no longer available. Check the exports folder.",
-    "input_not_a_folder": "An export is not a folder.",
-    "no_exports_found": "There was nothing to process.",
-    "unexpected_error": "memoria stopped because of an unexpected error. Run the same "
-    "export from the command line to see the details.",
+    "export_unavailable": "The export is no longer in the exports folder.",
+    "output_not_writable": "The output folder can't be written.",
+    "not_enough_space": "There isn't enough free space in the output folder.",
+    "output_missing": "The output is gone. Run the export again.",
+    "exports_failed": "Check that the export is complete and not damaged.",
+    "input_not_found": "The export is no longer in the exports folder.",
+    "input_not_a_folder": "The export is not a folder.",
+    "unexpected_error": "Run the export from the command line to see the details.",
 }
 
 
 CHECK_MESSAGES = {
-    "did_not_start": "The check could not start. Try again.",
-    "files_unreadable": "Some files or folders of the output can't be read. Make sure "
-    "that the site may read them, then check again.",
-    "immich_auth_failed": "Immich refused the key. Make sure that it is right and has "
-    "all permissions, then check again.",
-    "immich_not_configured": "Immich is not configured. Set IMMICH_INSTANCE_URL and "
-    "IMMICH_API_KEY where the site runs, then check again.",
-    "immich_unavailable": "Immich didn't answer for every file. Make sure that it is "
-    "running, then check again.",
-    "memory_unavailable": "The list of earlier uploads can't be read. Look at the file "
-    "at UPLOAD_DATABASE_PATH where the site runs, then check again.",
-    "nothing_to_check": "The output has no files that belong in Immich.",
-    "output_missing": "The output is no longer in the output folder.",
-    "output_unreadable": "The output can't be read. Make sure that its drive is "
-    "connected and that the site may read it, then check again.",
-    "site_was_stopped": "The check ended while the site was not running. Check again.",
-    "stopped_from_outside": "The check was stopped from outside the site. Check again.",
-    "stopped_unexpectedly": "The check stopped unexpectedly. Check again.",
-    "unexpected_error": "The check stopped because of an unexpected error. Use "
-    "--check-uploaded on the command line to see the details.",
+    "did_not_start": "The check couldn't start.",
+    "files_unreadable": "The site may not read some files of the output.",
+    "immich_auth_failed": "Immich refused the key. Check it and its permissions.",
+    "immich_not_configured": "Immich isn't configured.",
+    "immich_unavailable": "Immich didn't answer. Check that it is running.",
+    "memory_unavailable": "The list of earlier uploads can't be read. Check "
+    "UPLOAD_DATABASE_PATH.",
+    "output_missing": "The output is gone.",
+    "output_unreadable": "The output can't be read. Check that its drive is connected.",
+    "site_was_stopped": "The site was not running.",
+    "stopped_from_outside": "The check was stopped from outside the site.",
+    "stopped_unexpectedly": "The check stopped unexpectedly.",
+    "unexpected_error": "Use --check-uploaded on the command line to see the details.",
 }
 
 _CHECK_COUNTS = (

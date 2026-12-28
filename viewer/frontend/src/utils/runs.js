@@ -82,28 +82,22 @@ function describeUploadStatus(run, status) {
 }
 
 const FAILURES = {
-  did_not_start: 'The run could not start',
-  export_unavailable: 'The run could not start because an export is missing',
-  input_not_found: 'The run could not start because an export is missing',
-  input_not_a_folder: 'The run could not start because an export is not a folder',
-  output_not_writable: "The run could not start because the output folder can't be written",
-  output_missing: 'The upload could not start because the output is gone',
-  not_enough_space: "The run could not start because there isn't enough free space",
-  no_exports_found: 'The run found nothing to process',
-  exports_failed: 'Some of the data could not be processed',
-  stopped_unexpectedly: 'The run stopped unexpectedly',
-  unexpected_error: 'The run stopped because of an unexpected error',
+  did_not_start: "Couldn't start",
+  export_unavailable: "Couldn't start",
+  input_not_found: "Couldn't start",
+  input_not_a_folder: "Couldn't start",
+  output_not_writable: "Couldn't start",
+  output_missing: "Couldn't start",
+  not_enough_space: "Couldn't start",
+  no_exports_found: 'Nothing to process',
+  exports_failed: "Some data couldn't be processed",
+  stopped_unexpectedly: 'Stopped unexpectedly',
+  unexpected_error: 'Stopped by an error',
 };
 
 function describeFiles({ succeeded, failed }) {
   if (failed) return `Processed ${succeeded.toLocaleString()} of ${plural(succeeded + failed, 'file')}`;
-  return succeeded ? `Processed ${plural(succeeded, 'file')}` : 'Found no files to process';
-}
-
-/** How many files went to Immich, or null if it isn't known. */
-function countUploaded(uploads) {
-  const files = uploads.filter(({ status }) => status === 'succeeded').map((item) => item.files);
-  return files.includes(null) ? null : files.reduce((sum, count) => sum + count, 0);
+  return succeeded ? `Processed ${plural(succeeded, 'file')}` : 'No files found';
 }
 
 /**
@@ -126,109 +120,63 @@ export function describeCounts(uploads) {
   return parts.join(', ');
 }
 
-function describeUpload({ files, uploads }) {
-  const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
-  const uploaded = countUploaded(uploads);
-  if (uploaded === null || uploaded === files.succeeded) return `them to ${albums}`;
-  return `${uploaded.toLocaleString()} of them to ${albums}`;
-}
-
-/**
- * How a finished run went, in a sentence that also covers its upload.
- *
- * Files that are missing in Immich are all that matters then. explainOutcome has the rest.
- */
+/** How a finished run went, in a few words. The sections below have the numbers. */
 export function describeOutcome(run) {
   const { files_missing: missing, files_expected: expected } = run;
-  if (!missing) return describeRun(run);
-  if (missing < expected) {
-    return `${missing.toLocaleString()} of ${plural(expected, 'file')} ${are(missing)} missing in Immich.`;
+  if (missing === 1 && expected === 1) return 'The file is missing in Immich';
+  if (missing) {
+    const count = missing < expected ? `${missing.toLocaleString()} of` : 'All';
+    return `${count} ${plural(expected, 'file')} ${are(missing)} missing in Immich`;
   }
-  return missing === 1
-    ? 'The file is missing in Immich.' : `All ${plural(missing, 'file')} are missing in Immich.`;
+  if (run.state === 'succeeded') return describeSuccess(run);
+  if (run.upload_of && run.state === 'failed' && !FAILURES[run.reason]) {
+    return run.upload_result === 'incomplete' ? 'Upload incomplete' : 'Nothing was uploaded';
+  }
+
+  let ended = STATES[run.state].label;
+  if (run.state === 'failed') {
+    ended = FAILURES[run.reason] || 'The run failed';
+    if (run.reason === 'exports_failed' && !run.progress.files.succeeded) {
+      ended = "The data couldn't be processed";
+    }
+  } else if (!run.started_at) {
+    return `${ended} before it started`;
+  }
+  if (!run.started_at) return ended;
+  if (run.upload_result === 'incomplete') return `${ended}, upload incomplete`;
+  return run.upload_result === 'not_attempted' ? `${ended}, nothing uploaded` : ended;
 }
 
 const are = (count) => (count === 1 ? 'is' : 'are');
 
-function describeRun(run) {
-  const sentence = describeResult(run);
-  const count = run.files_set_aside;
-  if (!count || run.state !== 'succeeded') return sentence;
-  return `${sentence} ${count.toLocaleString()} ${count === 1 ? 'was' : 'were'} ${run.upload ? 'left out' : 'set aside'} because of ${count === 1 ? 'a problem' : 'problems'}.`;
-}
+const UPLOAD_OUTCOMES = {
+  complete: 'Upload complete',
+  incomplete: 'Upload incomplete',
+  not_attempted: 'Nothing was uploaded',
+};
 
-function describeResult(run) {
-  if (run.upload_of) {
-    const { uploads } = run.progress;
-    if (run.state === 'succeeded') {
-      const counts = describeCounts(uploads);
-      if (counts) return `The upload ${run.files_missing ? 'reported' : 'is complete:'} ${counts}.`;
-      const uploaded = countUploaded(uploads);
-      const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
-      return `Uploaded ${uploaded === null ? 'the files' : plural(uploaded, 'file')} to ${albums}.`;
-    }
-    if (run.state === 'failed' && !FAILURES[run.reason]) {
-      return run.upload_result === 'incomplete'
-        ? 'The upload is incomplete.' : 'Nothing was uploaded.';
-    }
-  }
+function describeSuccess(run) {
   const { files } = run.progress;
-  const result = run.upload_result;
-  if (run.state === 'succeeded') {
-    const processed = describeFiles(files);
-    const counts = describeCounts(run.progress.uploads);
-    if (result === 'complete' && counts) {
-      return `${processed}, and the upload ${run.files_missing ? 'reported' : 'is complete:'} ${counts}.`;
-    }
-    if (result === 'complete') return `${processed} and uploaded ${describeUpload(run.progress)}.`;
-    if (result === 'incomplete') return `${processed}, but the upload is incomplete.`;
-    if (result === 'not_attempted') {
-      return `${processed}, ${files.succeeded ? 'but' : 'so'} nothing was uploaded.`;
-    }
-    return files.succeeded ? `${processed} without uploading them.` : `${processed}.`;
+  const upload = (files.total || run.upload_of) && UPLOAD_OUTCOMES[run.upload_result];
+  const parts = [upload || describeFiles(files)];
+  if (upload && files.failed) parts.push(`${files.failed.toLocaleString()} failed`);
+  if (run.files_set_aside) {
+    parts.push(`${run.files_set_aside.toLocaleString()} ${run.upload ? 'left out' : 'set aside'}`);
   }
-
-  let ended;
-  if (run.state === 'failed') {
-    ended = FAILURES[run.reason] || 'The run failed';
-    if (run.reason === 'exports_failed' && !files.succeeded) {
-      ended = 'The data could not be processed';
-    }
-  } else {
-    const verb = run.state === 'cancelled' ? 'cancelled' : 'interrupted';
-    ended = `The run was ${verb} before it ${run.started_at ? 'finished' : 'started'}`;
-  }
-  if (!run.started_at) return `${ended}.`;
-  if (result === 'incomplete') return `${ended}, and the upload is incomplete.`;
-  if (result === 'not_attempted') return `${ended}, and nothing was uploaded.`;
-  return `${ended}.`;
+  return parts.join(', ');
 }
 
-const NO_FILES = 'There were no files to upload.';
-const SOME_FAILED = 'Files that could not be processed were not uploaded.';
+export const OUTPUT_GONE = 'The output is gone.';
 
 const UPLOAD_REASONS = {
-  immich_not_configured:
-    'The address or key of Immich is missing. Set both where the site runs, then {retry}.',
-  immich_cli_missing:
-    "The Immich command line tool isn't installed where the site runs. Install it, then {retry}.",
-  immich_auth_failed:
-    'Immich refused the connection. Check that it is running and that its address and key are right, then {retry}.',
-  upload_failed:
-    'Immich reported an error. Check that it is running and has free space, then {retry}.',
-  upload_check_failed:
-    "Immich didn't say which files it already has, so the upload stopped to avoid duplicates. Check that Immich is running and that its key has all permissions, then {retry}.",
-  upload_memory_failed:
-    "The list of earlier uploads couldn't be used, so the upload stopped to avoid duplicates. Check the file at UPLOAD_DATABASE_PATH and the free space where the site runs, then {retry}.",
-  uploads_unfinished: 'The upload took too long and was stopped. To finish it, {retry}.',
-  upload_not_attempted: 'Some processed files were not sent to Immich. To send them, {retry}.',
-  processing_failed: SOME_FAILED,
-  export_failed: SOME_FAILED,
-  preprocessing_failed: SOME_FAILED,
-  output_not_writable: NO_FILES,
-  no_processor_matched: NO_FILES,
-  processor_not_in_export: NO_FILES,
-  no_upload_targets: NO_FILES,
+  immich_not_configured: "Immich isn't configured.",
+  immich_cli_missing: "The Immich command line tool isn't installed.",
+  immich_auth_failed: 'Immich refused the connection. Check its address and key.',
+  upload_failed: 'Immich reported an error. Check that it is running and has free space.',
+  upload_check_failed: "Immich didn't say which files it has. Check the permissions of its key.",
+  upload_memory_failed: "The list of earlier uploads can't be used. Check UPLOAD_DATABASE_PATH.",
+  uploads_unfinished: 'The upload took too long.',
+  no_upload_targets: 'There were no files to upload.',
 };
 
 /** Whether the output of a run can go to Immich without processing it again. */
@@ -239,17 +187,6 @@ export function canUploadAgain(run) {
     isActive(later) || (later.upload_result === 'complete' && !run.upload_again?.missing)
   );
   return run.upload_again?.status === 'available' && !isSettled;
-}
-
-/** What to do about files that a check didn't find in Immich. */
-function explainMissing(run) {
-  const isUploading = run.later_upload && isActive(run.later_upload);
-  if (!run.files_missing || isUploading) return null;
-  // The reason of a failed upload already says so
-  if (isUploadProblem(run) && UPLOAD_REASONS[run.upload_reason]?.includes('{retry}')) return null;
-  if (canUploadAgain(run)) return 'Upload again to send what is missing.';
-  if (run.upload_again?.status === 'output_missing') return null; // Said below
-  return 'Run this export again to send what is missing.';
 }
 
 /**
@@ -289,34 +226,12 @@ export function describeCheck({ state, status, reason, counts }) {
 
 /** What a check found besides its main result. */
 export function listCheckDetails(counts) {
-  const problems = counts.missing || counts.unreadable;
   return [
-    { label: 'In Immich', count: problems ? counts.found : 0 },
-    {
-      label: "In Immich's trash",
-      detail: 'Immich deletes them after a while. Restore them there to keep them.',
-      count: counts.in_trash,
-    },
-    {
-      label: "Couldn't be read",
-      detail: 'It isn\'t known whether they are in Immich.',
-      count: counts.missing ? counts.unreadable : 0,
-    },
-    {
-      label: 'Not in the album of this export',
-      detail: 'They are in Immich, but outside the album.',
-      count: counts.not_in_album,
-    },
-    {
-      label: 'Album not checked',
-      detail: 'Several exports were processed together.',
-      count: counts.album_unknown,
-    },
-    {
-      label: "Of a type that Immich doesn't take",
-      detail: 'They are only in the output.',
-      count: counts.unsupported,
-    },
+    { label: "In Immich's trash", count: counts.in_trash },
+    { label: "Couldn't be read", count: counts.missing ? counts.unreadable : 0 },
+    { label: 'Not in the album', count: counts.not_in_album },
+    { label: 'Album not checked', count: counts.album_unknown },
+    { label: "Of a type that Immich doesn't take", count: counts.unsupported },
   ].filter(({ count }) => count > 0);
 }
 
@@ -328,27 +243,13 @@ export function announceCheck(check) {
   return check.state === 'running' ? 'Checking the archive' : describeCheck(check).title;
 }
 
-function explainUpload(run) {
-  if (!run.started_at || !isUploadProblem(run)) return null;
-  const retry = run.upload_again?.status === 'available' ? 'upload again' : 'run this export again';
-  return UPLOAD_REASONS[run.upload_reason]?.replace('{retry}', retry);
-}
-
-/** What else to know about a finished run, and what to do next. */
+/** What the headline of a finished run doesn't say. The buttons say what to do next. */
 export function explainOutcome(run) {
-  const uploadReason = explainUpload(run);
+  const isGone = run.upload_again?.status === 'output_missing' && run.reason !== 'output_missing';
   return [
-    run.files_missing > 0 && describeRun(run),
     run.message,
-    // Goes without saying if nothing was uploaded at all
-    (uploadReason !== SOME_FAILED || run.upload_result === 'incomplete') && uploadReason,
-    explainMissing(run),
-    run.files_set_aside > 0
-      && 'Files with problems are in the "issues/failed-processing" folders of the output. They are never uploaded.',
-    run.upload_again?.status === 'output_missing' && run.reason !== 'output_missing'
-      && "The output is no longer in the output folder, so it can't be uploaded again. Run the export again to make a new one.",
-    run.output_is_partial
-      && 'The output is only partial. Its folder has what was made until then, so don\'t rely on it as a full copy.',
+    run.started_at && isUploadProblem(run) && UPLOAD_REASONS[run.upload_reason],
+    isGone && OUTPUT_GONE,
   ].filter(Boolean);
 }
 

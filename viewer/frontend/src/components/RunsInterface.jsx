@@ -46,7 +46,7 @@ function Runs({ status, watching, visits, runId, showExports, onOpen }) {
     } else {
       setSelected([]);
       open({});
-      setNotice(`Added ${plural(runs.length, 'run')}. They run one after another.`);
+      setNotice(`Added ${plural(runs.length, 'run')}`);
     }
   };
 
@@ -66,7 +66,6 @@ function Runs({ status, watching, visits, runId, showExports, onOpen }) {
         empty={{
           icon: 'clock',
           title: 'No runs yet',
-          children: 'Choose an export to process. Its run will show up here.',
         }}
         renderRow={(run) => {
           const runStatus = describeStatus(run);

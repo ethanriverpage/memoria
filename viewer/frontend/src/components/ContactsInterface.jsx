@@ -135,11 +135,10 @@ function ContactsInterface({
 
   const isFiltered = query || platforms.length > 0 || hasMessages;
   const empty = isFiltered
-    ? { title: 'No matches', children: 'Try another name, or clear the filters.' }
+    ? { title: 'No matches' }
     : {
       icon: 'people',
       title: 'No contacts yet',
-      children: 'Contacts come with imported messages, or from a vCard file.',
       action: { label: 'Import', onClick: onOpenImport },
     };
 

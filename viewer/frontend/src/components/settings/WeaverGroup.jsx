@@ -36,7 +36,7 @@ function ConnectForm({ onConnected }) {
     <form className={styles.connectForm} onSubmit={handleSubmit}>
       <Group
         title="Weaver"
-        footer="Names, numbers, emails and photos are read from Weaver. Nothing is written to it, so a token with only the read scope is enough. You can create one in Weaver under Access."
+        footer="Create a read token in Weaver under Access"
       >
         <Row
           as="label"
@@ -129,7 +129,7 @@ function WeaverGroup({ dataVersion, onDataChange }) {
   const { url, last_synced_at: lastSyncedAt } = status.data;
   return (
     <>
-      <Group title="Weaver" footer="Names and photos that you set here are kept.">
+      <Group title="Weaver">
         <Row
           label={url}
           detail={lastSyncedAt ? `Updated ${formatRelativeTime(lastSyncedAt)}` : 'Not updated yet'}
@@ -137,7 +137,6 @@ function WeaverGroup({ dataVersion, onDataChange }) {
         />
         <Row
           label="Disconnect"
-          detail="Your contacts stay"
           value={
             <Button
               variant="dangerPlain"
@@ -158,7 +157,7 @@ function WeaverGroup({ dataVersion, onDataChange }) {
           onConfirm={handleDisconnect}
           onClose={() => setDisconnecting(false)}
         >
-          Memoria forgets the address and token. To connect again, you need the token or a new one.
+          Your contacts stay. To connect again, you need a token.
         </ConfirmDialog>
       )}
     </>

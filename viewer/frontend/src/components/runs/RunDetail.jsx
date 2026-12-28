@@ -119,7 +119,7 @@ function UploadGroup({ uploads }) {
   return (
     <Group
       title="Uploads"
-      footer={isUnclear && 'The counts include files that Immich already had.'}
+      footer={isUnclear && 'Includes files that Immich already had'}
     >
       {uploads.map((item, i) => (
         <Row
@@ -148,17 +148,12 @@ function ProblemGroup({ run }) {
     );
   }
   if (!data) return null;
-  if (!data.total && !warnings.length) {
-    // The list of problems was in the output
-    if (run.can_check === 'output_missing' || run.files_set_aside > 0) return null;
-    return run.state === 'succeeded' && !isUploadProblem(run) && (
-      <Group title="Problems"><Row label="No problems with any file" /></Group>
-    );
-  }
+  if (!data.total && !warnings.length) return null;
+  const isMixed = new Set(data.problems.flatMap((item) => item.processors)).size > 1;
   return (
     <Group
       title="Problems"
-      footer={data.total > 0 && 'The "issues" folders in the output say which files these are.'}
+      footer={data.total > 0 && 'Listed in the "issues" folders of the output'}
     >
       {warnings.map((warning, i) => (
         <Row
@@ -171,7 +166,7 @@ function ProblemGroup({ run }) {
         <Row
           key={reason}
           label={reason}
-          detail={processors.join(', ')}
+          detail={isMixed && processors.join(', ')}
           value={count.toLocaleString()}
         />
       ))}
@@ -284,7 +279,7 @@ function RunDetail({
             {explanations.map((text) => <p key={text} className={styles.explanation}>{text}</p>)}
             {run.later_upload && (
               <p className={styles.explanation}>
-                {isActive(run.later_upload) ? 'It is being uploaded again. ' : 'It was uploaded again later. '}
+                {'Later upload: '}
                 <RunLink id={run.later_upload.id}>
                   {describeStatus(run.later_upload).label}
                 </RunLink>

@@ -82,8 +82,8 @@ function MergeModal({ sourceContact, onMerged, onClose }) {
     >
       <p className={styles.explanation}>
         {target
-          ? `Messages and identities of ${sourceName} move to ${getContactName(target)}, which keeps its name.`
-          : 'Choose the contact to keep. Messages and identities move there.'}
+          ? `${sourceName} becomes part of ${getContactName(target)}.`
+          : 'Choose the contact to keep.'}
       </p>
       <SearchField
         autoFocus

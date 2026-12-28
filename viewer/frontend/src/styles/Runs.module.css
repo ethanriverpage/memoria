@@ -106,12 +106,6 @@
   margin-top: 4px;
 }
 
-.intro {
-  margin-bottom: 12px;
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
 /* ---- A run ---- */
 
 .header {

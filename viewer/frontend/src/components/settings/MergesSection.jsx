@@ -63,9 +63,7 @@ function MergesSection({ dataVersion }) {
     }
     if (list.items.length === 0) {
       return (
-        <EmptyState icon="merge" title={filter ? 'No merges of this kind' : 'No merges yet'}>
-          When contacts are merged, you can see here what they were before.
-        </EmptyState>
+        <EmptyState icon="merge" title={filter ? 'No merges of this kind' : 'No merges yet'} />
       );
     }
     return (

@@ -4,7 +4,6 @@ import { Button } from '../ui/Button';
 import Dialog from '../ui/Dialog';
 import Notice from '../ui/Notice';
 import UploadTarget from './UploadTarget';
-import styles from '../../styles/Runs.module.css';
 
 /**
  * Ask before uploading the output of a run again.
@@ -40,15 +39,9 @@ function UploadAgainDialog({ run, canUpload, onStarted, onClose }) {
         </>
       }
     >
-      <p className={styles.intro}>
-        Sends the output of this run to Immich. Nothing is processed again or copied.
-      </p>
       <UploadTarget albums={run.upload_again.albums} />
       {!canUpload && (
-        <Notice tone="error">
-          Immich isn&apos;t configured. Set IMMICH_INSTANCE_URL and IMMICH_API_KEY where the
-          site runs.
-        </Notice>
+        <Notice tone="error">Immich isn&apos;t configured.</Notice>
       )}
       {error && <Notice tone="error">{error}</Notice>}
     </Dialog>

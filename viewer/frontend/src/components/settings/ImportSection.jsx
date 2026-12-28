@@ -127,7 +127,7 @@ function ImportSection({ importer, dataVersion, onDataChange }) {
           title="No exports found"
           action={{ label: 'Look again', onClick: scan.reload }}
         >
-          Put your iMessage, Instagram, Google Chat or Snapchat exports into the import folder.
+          Put your exports into the import folder.
         </EmptyState>
       );
     }
@@ -164,7 +164,7 @@ function ImportSection({ importer, dataVersion, onDataChange }) {
             />
           ))}
         </Group>
-        <Group footer="Without this, only messages that aren't in the archive yet are added.">
+        <Group>
           <Row
             as="label"
             leading={
@@ -217,7 +217,7 @@ function ImportSection({ importer, dataVersion, onDataChange }) {
 
       {!running && (
         <div style={{ marginTop: 32 }}>
-          <Group footer="Your export files stay where they are.">
+          <Group>
             <Row
               label="Delete all data"
               detail="Messages, contacts, merges, history and settings"
@@ -237,8 +237,7 @@ function ImportSection({ importer, dataVersion, onDataChange }) {
           onConfirm={handleReplace}
           onClose={() => setConfirming(null)}
         >
-          This deletes all imported messages, then imports {plural(selected.length, 'export')}.
-          Contacts are kept.
+          All imported messages are deleted. Contacts are kept.
         </ConfirmDialog>
       )}
       {confirming === 'clear' && (
@@ -249,9 +248,8 @@ function ImportSection({ importer, dataVersion, onDataChange }) {
           onConfirm={handleClear}
           onClose={() => setConfirming(null)}
         >
-          This deletes all messages, attachments and contacts, with their names, photos and merges.
-          It also deletes the import history and settings. You can&apos;t undo this, but you can
-          import your export files again.
+          Messages, attachments, contacts, merges, history and settings are deleted. You can&apos;t
+          undo this. Your export files are kept.
         </ConfirmDialog>
       )}
     </>

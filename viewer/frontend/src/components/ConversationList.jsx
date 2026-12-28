@@ -57,11 +57,10 @@ function ConversationList({
 
   const isFiltered = query || platforms.length > 0 || types.length === 1;
   const empty = isFiltered
-    ? { title: 'No matches', children: 'Try another name, or clear the filters.' }
+    ? { title: 'No matches' }
     : {
       icon: 'message',
       title: 'No messages yet',
-      children: 'Import an export from iMessage, Instagram, Google Chat or Snapchat to read it here.',
       action: { label: 'Import messages', onClick: onOpenImport },
     };
 

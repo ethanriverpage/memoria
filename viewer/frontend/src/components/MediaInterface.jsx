@@ -133,15 +133,13 @@ function MediaInterface({
     }
     if (items.length === 0) {
       return query || contact || platforms.length || types.length === 1 ? (
-        <EmptyState title="No matches">Try another contact, or clear the filters.</EmptyState>
+        <EmptyState title="No matches" />
       ) : (
         <EmptyState
           icon="image"
           title="No media yet"
           action={{ label: 'Import messages', onClick: onOpenImport }}
-        >
-          Photos and videos from your imported messages show up here.
-        </EmptyState>
+        />
       );
     }
     return (

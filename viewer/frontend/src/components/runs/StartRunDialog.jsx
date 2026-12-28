@@ -89,30 +89,18 @@ function StartRunDialog({
         </>
       }
     >
-      {!isSingle && (
-        <p className={styles.intro}>Each export gets its own run. They run one after another.</p>
-      )}
       <Group
-        footer={status.free_space !== null && `Each run keeps a full copy of its export. The output folder has ${formatFileSize(status.free_space) || 'no space'} free.`}
+        footer={status.free_space !== null && `Makes a full copy. ${formatFileSize(status.free_space) || 'No space'} free.`}
       >
-        {renderChoice(false, 'Process only', 'Saves the files with their details in the output folder')}
+        {renderChoice(false, 'Process only')}
         {renderChoice(
           true,
           'Process and upload',
-          canUpload
-            ? 'Also adds the files to albums in Immich'
-            : "Not available, because Immich isn't configured. Set IMMICH_INSTANCE_URL and IMMICH_API_KEY where the site runs.",
+          !canUpload && "Immich isn't configured",
           !canUpload
         )}
       </Group>
-      {upload && (
-        <>
-          <UploadTarget
-            albums={albums}
-            footer={albums.length > 1 && 'An album is left out if there are no files for it.'}
-          />
-        </>
-      )}
+      {upload && <UploadTarget albums={albums} />}
       {error && <Notice tone="error">{error}</Notice>}
     </Dialog>
   );

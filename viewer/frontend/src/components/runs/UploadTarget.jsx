@@ -2,12 +2,9 @@ import { Group, Row } from '../ui/Group';
 import styles from '../../styles/Runs.module.css';
 
 /** What to know before an upload: which albums get files. */
-function UploadTarget({ albums, footer }) {
+function UploadTarget({ albums }) {
   return (
-    <Group
-      title={albums.length === 1 ? 'Files go to this album' : 'Files go to these albums'}
-      footer={footer}
-    >
+    <Group title={albums.length === 1 ? 'Album in Immich' : 'Albums in Immich'}>
       <Row
         label={
           <ul className={styles.albums}>

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { cancelCheck, startCheck } from '../../services/api';
 import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed } from '../../utils/format';
-import { describeCheck, isActive, listCheckDetails } from '../../utils/runs';
+import {
+  describeCheck, isActive, listCheckDetails, OUTPUT_GONE,
+} from '../../utils/runs';
 import { Button } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
@@ -99,11 +101,9 @@ function ArchiveCheck({ run, refresh }) {
   const shown = active ? earlier : check;
   const details = shown?.counts ? listCheckDetails(shown.counts) : [];
   let footer = null;
-  if (run.can_check === 'output_missing') {
-    footer = "The output is no longer in the output folder, so it can't be checked.";
-  } else if (isUploading) {
-    footer = 'The output is being uploaded again. It will be checked after that.';
-  }
+  if (isUploading) footer = 'Checked again after the upload';
+  // Otherwise the header already says so
+  else if (run.can_check === 'output_missing' && !run.upload_again) footer = OUTPUT_GONE;
   return (
     <div
       ref={sectionRef}
@@ -124,11 +124,11 @@ function ArchiveCheck({ run, refresh }) {
           )}
         >
           {!shown && (
-            <Row label="Not checked yet" detail="Finds out whether every file is in Immich. Nothing is changed." />
+            <Row label="Not checked yet" />
           )}
           {shown && <CheckRow check={shown} />}
-          {details.map(({ label, detail, count }) => (
-            <Row key={label} label={label} detail={detail} value={count.toLocaleString()} />
+          {details.map(({ label, count }) => (
+            <Row key={label} label={label} value={count.toLocaleString()} />
           ))}
           {!active && earlier && !check.counts && <CheckRow check={earlier} earlier />}
         </Group>
