@@ -1,4 +1,6 @@
 import { useImport } from '../hooks/useImport';
+import { useCaptions } from '../hooks/useCaptions';
+import CaptionsSection from './settings/CaptionsSection';
 import GeneralSection from './settings/GeneralSection';
 import ImportSection from './settings/ImportSection';
 import MergesSection from './settings/MergesSection';
@@ -10,6 +12,7 @@ const SECTIONS = [
   { value: 'general', label: 'General' },
   { value: 'import', label: 'Import' },
   { value: 'merges', label: 'Merges' },
+  { value: 'captions', label: 'Captions' },
   { value: 'statistics', label: 'Statistics' },
 ];
 
@@ -25,6 +28,7 @@ function SettingsPanel({ section, onSectionChange, dataVersion, onDataChange }) 
   // Here, so that other tabs show the new messages wherever the user is by then
   const importer = useImport(onDataChange);
   const active = SECTIONS.some(({ value }) => value === section) ? section : SECTIONS[0].value;
+  const captions = useCaptions(active === 'captions');
 
   return (
     <div className={styles.settings}>
@@ -44,6 +48,7 @@ function SettingsPanel({ section, onSectionChange, dataVersion, onDataChange }) 
             />
           )}
           {active === 'merges' && <MergesSection dataVersion={dataVersion} />}
+          {active === 'captions' && <CaptionsSection captions={captions} />}
           {active === 'statistics' && <StatisticsSection dataVersion={dataVersion} />}
         </div>
       </div>

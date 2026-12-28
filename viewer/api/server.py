@@ -28,6 +28,7 @@ from viewer.api.routes import stats
 from viewer.api.routes import weaver
 from viewer.api.routes import debug
 from viewer.api.routes import runs
+from viewer.api.routes import captions
 
 # Initialize database connection
 from viewer.db import init_database, init_pool, close_pool
@@ -139,6 +140,7 @@ app.include_router(stats.router, tags=["stats"])
 app.include_router(weaver.router, tags=["weaver"])
 app.include_router(debug.router, tags=["debug"])
 app.include_router(runs.router, tags=["runs"])
+app.include_router(captions.router, tags=["captions"])
 
 
 if __name__ == "__main__":
