@@ -229,12 +229,15 @@ class FakeImmich:
                 for i in data["ids"]:
                     self.assets[i]["isTrashed"] = True
                 return 204, {}
-            if method == "PUT" and parts[0] == "assets":
-                self._update(self.assets[parts[1]], data)
-                return 200, self.assets[parts[1]]
             if method == "GET" and parts[0] == "assets":
                 asset = self.assets.get(parts[1])
                 return (200, asset) if asset else (400, {"message": "Not found"})
+            if method == "PUT" and parts[0] == "assets":
+                asset = self.assets.get(parts[1])
+                if not asset:
+                    return 400, {"message": "Not found"}
+                self._update(asset, data)
+                return 200, asset
             if (method, path) == ("POST", "/search/metadata"):
                 assets = [a for i in data["albumIds"] for a in self.albums[i]["assets"]]
                 start = (data["page"] - 1) * data["size"]
@@ -255,7 +258,10 @@ class FakeImmich:
 
     @staticmethod
     def _update(asset: dict, data: dict) -> None:
-        asset["exifInfo"].update(data)
+        if "description" in data:
+            # Immich removes the space around it
+            data = {**data, "description": data["description"].strip()}
+        asset.setdefault("exifInfo", {}).update(data)
         if "dateTimeOriginal" in data:
             asset["localDateTime"] = data["dateTimeOriginal"][:19] + ".000Z"
 

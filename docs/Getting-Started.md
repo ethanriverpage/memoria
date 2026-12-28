@@ -120,7 +120,7 @@ google-john.doe-20250526/
 └── Voice/
     └── ...
 
-mac-messages-20251202/
+imessage-mac-20251202/
 ├── chat.db               # iMessage database
 └── Attachments/          # iMessage attachments
     └── ...

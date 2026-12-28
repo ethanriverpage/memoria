@@ -12,6 +12,7 @@ Usage:
     memoria.py --originals <dir> --parallel
     memoria.py --list-processors
     memoria.py serve
+    memoria.py captions
 """
 
 import argparse
@@ -59,6 +60,10 @@ def main():
         from viewer.serve import main as serve
 
         return serve(sys.argv[2:])
+    if sys.argv[1:2] == ["captions"]:
+        from viewer.captions.command import main as captions
+
+        return captions(sys.argv[2:])
 
     parser = argparse.ArgumentParser(
         description="Process media exports. Automatically detects and runs all applicable processors.",
