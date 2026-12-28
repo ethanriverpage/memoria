@@ -144,7 +144,7 @@ class DiscordPreprocessor(PreprocessorBase):
         # Track used filenames to avoid collisions
         self.used_filenames: Dict[str, int] = {}
 
-        # No context merger needed - first occurrence wins
+        # No context merger needed - the processor combines the messages of a file
 
         # Statistics specific to this preprocessor (preserves shared keys from base)
         self.stats.update(
