@@ -7,9 +7,9 @@ were written before: renaming, merging and separating contacts all work.
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set
 
+from common.upload.caption_store import CaptionStore, Links, Saved
 from common.upload.immich_api import ImmichAPIClient, ImmichAPIError
 from viewer.captions.people import Ambiguous, Directory, NotFound
-from viewer.captions.store import CaptionStore, Links, Saved
 from viewer.captions.text import (
     PLATFORMS,
     Person,
@@ -71,11 +71,12 @@ def sync(
         if saved is None and not is_from_memoria(current):
             continue
         result.captions += 1
-        if saved and current not in (saved.written, saved.previous, saved.original):
+        if saved and saved.is_edited(current):
             result.edited += 1
             continue
 
-        original = saved.original if saved else current
+        # An upload may have added messages from another copy since
+        original = saved.original_of(current) if saved else current
         new_links: Links = {}
         known = store.links(asset["id"])
         after = normalize(
@@ -119,13 +120,14 @@ def undo(immich: ImmichAPIClient, store: CaptionStore, apply: bool = False) -> R
         try:
             asset = immich.get_asset(asset_id)
             current = normalize((asset.get("exifInfo") or {}).get("description"))
-            if current not in (saved.written, saved.previous, saved.original):
+            if saved.is_edited(current):
                 result.edited += 1
                 continue
-            if current != saved.original:
-                result.changes.append(Change(asset_id, current, saved.original))
+            original = saved.original_of(current)
+            if current != original:
+                result.changes.append(Change(asset_id, current, original))
                 if apply:
-                    immich.set_description(asset_id, saved.original)
+                    immich.set_description(asset_id, original)
                     result.done += 1
             if apply:
                 store.forget(asset_id)

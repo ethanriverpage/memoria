@@ -3,6 +3,7 @@
 from collections import defaultdict
 from typing import Dict, List, NamedTuple, Optional, Set
 
+from common.upload.caption_store import Identity
 from viewer.captions.text import Person
 from viewer.contacts.display_name import DisplayNameResolver
 from viewer.contacts.normalizer import get_normalizer
@@ -19,17 +20,6 @@ _PLATFORMS = {
 # What exports write if they don't say who it was
 _NOBODY = {"me", "unknown", "instagram user", "deleted user"}
 _USERNAMES_ONLY = (Platform.INSTAGRAM, Platform.SNAPCHAT)
-
-
-class Identity(NamedTuple):
-    """An account, number or address. Never changes, whatever contact it belongs to.
-
-    The viewer also has a UUID for each, but makes new ones after its data is deleted.
-    """
-
-    platform: str
-    type: str
-    value: str
 
 
 class Match(NamedTuple):
