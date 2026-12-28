@@ -54,22 +54,22 @@ Create a directory following Memoria's naming convention:
 **Mac exports:**
 
 ```text
-mac-messages-YYYYMMDD/
+imessage-mac-YYYYMMDD/
 ```
 
 **iPhone exports:**
 
 ```text
-{device}-messages-YYYYMMDD/
+imessage-{device}-YYYYMMDD/
 ```
 
 Examples:
 
-- `mac-messages-20251202/`
-- `iphone14-messages-20251015/`
-- `ipadpro-messages-20251010/`
+- `imessage-mac-20251202/`
+- `imessage-iphone14-20251015/`
+- `imessage-ipadpro-20251010/`
 
-The device identifier (e.g., `mac`, `iphone14`) is used in output filenames and Immich album names.
+The device identifier (e.g., `mac`, `iphone14`) is used in output filenames and Immich album names. Use only letters, digits and underscores in it (e.g., `m3_mbp`). If the folder name doesn't follow this pattern, the export is still processed, but the device shows as `unknown`.
 
 ---
 
@@ -78,7 +78,7 @@ The device identifier (e.g., `mac`, `iphone14`) is used in output filenames and 
 ### Mac Export Structure
 
 ```text
-mac-messages-YYYYMMDD/
+imessage-mac-YYYYMMDD/
 ├── chat.db
 ├── chat.db-shm (optional)
 ├── chat.db-wal (optional)
@@ -92,13 +92,34 @@ mac-messages-YYYYMMDD/
 
 ### How to Export from Mac
 
-1. **Close Messages app** to ensure database consistency
+1. **Download all attachments from iCloud.** Skip this step if you don't use Messages in iCloud. Memoria can't download anything from iCloud, so any attachment that isn't on your Mac is left out.
+   - Open System Settings, click your name, then go to iCloud > Messages
+   - Under **Download Attachments**, start the download if it's offered
+   - Wait until it says **All Downloaded**
+
+2. **Run the export script** from Memoria's folder. It only needs Python 3.9 or later:
+
+   ```bash
+   python3 standalone/export_imessage_mac.py --device mac --dest /path/to/exports
+   ```
+
+   It creates `imessage-mac-YYYYMMDD` in that folder. If photos, videos or audio from your messages aren't on this Mac, it shows how many and stops. Add `--allow-missing` to export without them.
+
+   If it says macOS doesn't allow reading the folder, give your terminal app Full Disk Access in System Settings > Privacy & Security, then reopen it.
+
+#### Copying by Hand
+
+You can also copy the folder yourself, after downloading all attachments:
+
+1. **Quit the Messages app** (Cmd+Q) to ensure database consistency
 
 2. **Copy the Messages folder:**
 
    ```bash
-   cp -r ~/Library/Messages /path/to/mac-messages-YYYYMMDD
+   cp -r ~/Library/Messages /path/to/imessage-mac-YYYYMMDD
    ```
+
+   If you see "Operation not permitted", give your terminal app Full Disk Access in System Settings > Privacy & Security, then reopen it.
 
 3. **Verify the structure:**
    - `chat.db` should be present at the root
@@ -118,7 +139,7 @@ For Memoria to detect a Mac iMessage export:
 ### iPhone Export Structure
 
 ```text
-{device}-messages-YYYYMMDD/
+imessage-{device}-YYYYMMDD/
 └── SMS/
     ├── sms.db
     ├── sms.db-shm (optional)
@@ -177,7 +198,7 @@ The iMessage database stores sender/recipient information as phone numbers or em
 
 Place `contacts.vcf` in one of these locations (checked in order):
 
-1. Inside each export directory: `mac-messages-YYYYMMDD/contacts.vcf`
+1. Inside each export directory: `imessage-mac-YYYYMMDD/contacts.vcf`
 2. In the parent directory of exports: `exports/contacts.vcf`
 3. In a common location: `/mnt/media/originals/contacts.vcf`
 
@@ -206,10 +227,10 @@ When you have multiple iMessage exports (e.g., from different backups over time)
 
 ```text
 exports/
-├── mac-messages-20240601/
+├── imessage-mac-20240601/
 │   ├── chat.db
 │   └── Attachments/
-├── iphone14-messages-20241001/
+├── imessage-iphone14-20241001/
 │   └── SMS/
 │       ├── sms.db
 │       └── Attachments/
@@ -237,7 +258,7 @@ Memoria automatically:
 ### Single Export
 
 ```bash
-./memoria.py /path/to/mac-messages-20251202 -o /path/to/output
+./memoria.py /path/to/imessage-mac-20251202 -o /path/to/output
 ```
 
 ### Multiple Exports
@@ -316,8 +337,8 @@ Source: iMessage/mac
 
 ```text
 Source: iMessage/iphone14
-  - John Doe in "DM with +14045551234" [iphone14-messages-20240601]: "Photo from yesterday"
-  - John Doe in "Group: Work Team" [iphone14-messages-20241001]: "Sharing here too"
+  - John Doe in "DM with +14045551234" [imessage-iphone14-20240601]: "Photo from yesterday"
+  - John Doe in "Group: Work Team" [imessage-iphone14-20241001]: "Sharing here too"
 ```
 
 ### Live Photo Videos
@@ -370,13 +391,13 @@ For duplicate files, the metadata includes a `messages` array:
   "is_duplicate": true,
   "messages": [
     {
-      "source_export": "mac-messages-20240601",
+      "source_export": "imessage-mac-20240601",
       "conversation_id": "+14045551234",
       "sender": "John Doe",
       "created": "2023-10-15 14:30:00 UTC"
     },
     {
-      "source_export": "iphone14-messages-20241001",
+      "source_export": "imessage-iphone14-20241001",
       "conversation_id": "+14045551234",
       "sender": "John Doe",
       "created": "2023-10-15 14:30:00 UTC"
@@ -455,7 +476,7 @@ Placeholder attachments are treated as **orphaned metadata** (database entry exi
 
 To recover the actual media content:
 
-1. **On Mac**: Open Messages.app, find the conversation, and click on the attachment to trigger a download from iCloud
+1. **On Mac**: Download all attachments, as described in [How to Export from Mac](#how-to-export-from-mac). For a single attachment, open Messages.app, find the conversation, and click on the attachment
 2. **On iPhone**: Open the Messages app and tap on attachments to download them
 3. **Re-export**: After downloading, create a new iMessage export
 
@@ -533,7 +554,7 @@ Deleted messages and attachments cannot be recovered.
 
 This error indicates placeholder attachments from iCloud "Optimize Storage". The video files exist on disk but contain incomplete/encrypted data instead of actual video content.
 
-**Solution**: See [Placeholder Attachments](#placeholder-attachments) for details. These files are automatically detected and tracked as orphaned metadata. To recover the actual content, open Messages.app and download the attachments from iCloud before re-exporting.
+**Solution**: See [Placeholder Attachments](#placeholder-attachments) for details. These files are automatically detected and tracked as orphaned metadata. To recover the actual content, [download all attachments from iCloud](#how-to-export-from-mac) before re-exporting.
 
 ---
 
@@ -569,8 +590,8 @@ This section describes the iMessage database schema relevant to media extraction
 
 iMessage data can be obtained from two sources:
 
-1. **Mac Export** (`mac-*` prefix): Direct copy of `~/Library/Messages/` from a Mac
-2. **iPhone Export** (`iph*` prefix): Extracted from an iTunes/Finder backup of an iPhone
+1. **Mac Export** (`chat.db`): Direct copy of `~/Library/Messages/` from a Mac
+2. **iPhone Export** (`SMS/sms.db`): Extracted from an iTunes/Finder backup of an iPhone
 
 Both sources use the same SQLite database schema.
 
