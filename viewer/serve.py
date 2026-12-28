@@ -11,7 +11,8 @@ from viewer.auth import Authenticator, set_password
 from viewer.private import make_private_folder
 
 
-def _default_data_dir() -> Path:
+def default_data_dir() -> Path:
+    """Return the data folder that is used unless --data is set."""
     base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
     return Path(base) / "memoria"
 
@@ -26,7 +27,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--data",
         type=Path,
-        default=os.environ.get("MEMORIA_DATA") or _default_data_dir(),
+        default=os.environ.get("MEMORIA_DATA") or default_data_dir(),
         help="Folder for the database and the password (default: %(default)s)",
     )
     parser.add_argument(

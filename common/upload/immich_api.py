@@ -228,6 +228,10 @@ class ImmichAPIClient:
         """
         return self._request_json("GET", f"/assets/{asset_id}")
 
+    def set_description(self, asset_id: str, description: str) -> None:
+        """Replace the description of an asset. Its file stays the same."""
+        self._request("PUT", f"/assets/{asset_id}", json={"description": description})
+
     # -------------------------------------------------------------------------
     # Tags
     # -------------------------------------------------------------------------
@@ -566,6 +570,10 @@ class ImmichAPIClient:
 
         # Newer Immich versions leave the assets out of the album details
         return self._search_album_assets(album["id"])
+
+    def list_assets_with_details(self, album_id: str) -> List[Dict[str, Any]]:
+        """List the assets in an album, with their descriptions in exifInfo."""
+        return self._search_album_assets(album_id)
 
     def _search_album_assets(self, album_id: str) -> List[Dict[str, Any]]:
         """List all assets in an album through the paged metadata search."""
