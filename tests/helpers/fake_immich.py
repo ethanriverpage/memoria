@@ -220,6 +220,13 @@ class FakeImmich:
             if method == "GET" and parts[0] == "assets":
                 asset = self.assets.get(parts[1])
                 return (200, asset) if asset else (400, {"message": "Not found"})
+            if method == "PUT" and parts[0] == "assets":
+                asset = self.assets.get(parts[1])
+                if not asset:
+                    return 400, {"message": "Not found"}
+                # Immich removes the space around it
+                asset["exifInfo"] = {"description": data["description"].strip()}
+                return 200, asset
             if (method, path) == ("POST", "/search/metadata"):
                 assets = [a for i in data["albumIds"] for a in self.albums[i]["assets"]]
                 start = (data["page"] - 1) * data["size"]

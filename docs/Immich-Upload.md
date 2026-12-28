@@ -358,6 +358,56 @@ python standalone/test_immich_api.py --test setup-platform-tags
 
 ---
 
+## Contact Names in Captions
+
+A caption names people the way the export did, which is often a phone number. If you have merged that number with a contact in the web interface, memoria can write the contact's name into the captions in Immich:
+
+```bash
+# Show what would change
+memoria captions
+
+# Do it
+memoria captions --apply
+```
+
+So this caption:
+
+```text
+Source: iMessage/iph13p
+  - +14045550123 in "DM with +14045550123"
+```
+
+becomes:
+
+```text
+Source: iMessage/iph13p
+  - Jordan Blake in "DM with Jordan Blake"
+```
+
+It uses the contacts of `memoria serve`, so run it on the same computer, with the same `--data` folder if you set one. It needs `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`. The key must be allowed to read albums and to read and update assets.
+
+- Only the sender and the name of the chat are replaced, never the message. Names of groups stay.
+- Your own contact is never written into captions.
+- Only the descriptions in Immich change. The files there, and memoria's output, keep their captions.
+- Run it again after you merge, separate or rename contacts, and after uploads. It starts from the original captions every time.
+- A caption that you edited in Immich afterwards is left alone.
+
+The command only prints counts. The captions before and after are in `caption-changes.txt` in the data folder, together with the people it could not match.
+
+### How people are recognized
+
+Phone numbers, email addresses and usernames belong to one contact, so they are replaced. Discord and Google Voice are not in the web interface, but phone numbers from Google Voice are found.
+
+Some captions only have a name, such as those from Google Chat, or from iMessage if the export came with contacts. A name can belong to several people. With `--match-names`, it is replaced if exactly one contact on that platform has it. memoria then remembers which account that was, so the caption follows it even if the contact is renamed later.
+
+### Undoing it
+
+```bash
+memoria captions --undo --apply
+```
+
+This puts the original captions back. They are kept in `captions.db` in the data folder, so don't delete that file.
+
 ## Related Documentation
 
 - [Usage](Usage) - Command-line options
