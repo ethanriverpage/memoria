@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+import viewer.db.connection as connection
+from viewer.db import close_pool, init_database
 from viewer.runs.manager import RunManager
 from viewer.runs.processes import find_processes
 
@@ -50,6 +52,17 @@ def clean_settings(monkeypatch):
 @pytest.fixture
 def folders(tmp_path):
     return Folders(tmp_path)
+
+
+@pytest.fixture
+def database(folders, monkeypatch):
+    """The database with the messages, in the data folder."""
+    close_pool()
+    monkeypatch.setattr(connection, "_DATABASE_PATH", None)
+    path = folders.data / "messages.db"
+    init_database(path)
+    yield path
+    close_pool()
 
 
 @pytest.fixture

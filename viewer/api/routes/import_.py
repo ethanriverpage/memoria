@@ -5,67 +5,71 @@ import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional, List
-from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends
+from datetime import datetime
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
-import threading
 
 from viewer.db import exclusive_database_access, get_connection, get_db_path, init_database
 from viewer.db.enums import ImportStatus
 from viewer.pipeline.coordinator import ImportCoordinator
 from viewer.pipeline.history import ImportHistoryManager
+from viewer.locks import Locked, database_job
 from viewer.processors.registry import get_registry
 from viewer.processors.snapchat import unpacked_exports_folder
 
+from viewer.runs.import_step import JOB as IMPORT_JOB
+from viewer.runs.manager import RunManager
+
 from viewer.api.dependencies import get_import_coordinator, get_import_history
+from .runs import NOT_STARTED
 
 router = APIRouter()
 
 logger = logging.getLogger(__name__)
 
-# Jobs that change the whole database run one at a time
-_current_import_id: Optional[str] = None
-_current_job: Optional[str] = None
-_import_lock = threading.Lock()
-
-
-def _claim_job(job: str) -> None:
-    """Reserve the database for a job, or refuse with 409 if another one runs."""
-    global _current_job
-    with _import_lock:
-        if _current_job is not None:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "error": {
-                        "code": "IMPORT_IN_PROGRESS",
-                        "message": (
-                            "An import is already running"
-                            if _current_job == "import"
-                            else "Another operation on the database is still running"
-                        ),
-                        "details": {}
-                    }
-                }
-            )
-        _current_job = job
-
-
-def _release_job() -> None:
-    global _current_job, _current_import_id
-    with _import_lock:
-        _current_job = None
-        _current_import_id = None
-
 
 @contextmanager
 def exclusive_job(job: str) -> Iterator[None]:
-    """Hold the database for the duration of a request."""
-    _claim_job(job)
+    """
+    Reserve the database for a job during a request.
+    
+    Refuses with 409 if another one runs, also in the process of a run.
+    """
+    try:
+        lock = database_job(Path(get_db_path()), job)
+        lock.__enter__()
+    except Locked as e:
+        raise _conflict(e.job == IMPORT_JOB) from None
     try:
         yield
     finally:
-        _release_job()
+        lock.__exit__(None, None, None)
+
+
+def _conflict(is_import: bool) -> HTTPException:
+    return _error(
+        409,
+        "IMPORT_IN_PROGRESS",
+        "Messages are being added right now. Wait until that is done."
+        if is_import
+        else "Another operation on the database is still running",
+    )
+
+
+def _error(status_code: int, code: str, message: str) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={"error": {"code": code, "message": message, "details": {}}},
+    )
+
+
+def _manager(request: Request) -> RunManager:
+    """Return what runs imports, or refuse if there is nothing."""
+    runs = getattr(request.app.state, "runs", None)
+    if isinstance(runs, RunManager):
+        return runs
+    off = runs or NOT_STARTED
+    raise _error(503, off.code, off.message)
 
 
 # =============================================================================
@@ -341,13 +345,10 @@ def scan_exports(
 @router.post("/api/import/start", response_model=ImportStartResponse)
 def start_import(
     request: StartImportRequest,
-    background_tasks: BackgroundTasks,
+    http_request: Request,
     coordinator: ImportCoordinator = Depends(get_import_coordinator),
-    history: ImportHistoryManager = Depends(get_import_history),
 ):
-    """Start an import operation or perform a dry run."""
-    global _current_import_id
-    
+    """Add a run that imports exports, or perform a dry run."""
     # Dry run - just scan and return stats
     if request.dry_run:
         registry = get_registry()
@@ -381,80 +382,52 @@ def start_import(
             warnings=warnings,
         )
     
-    # Start real import in background
-    _claim_job("import")
-    try:
-        import_log = history.create_log()
-    except Exception:
-        _release_job()
-        raise
-    _current_import_id = import_log.id
-    
-    background_tasks.add_task(
-        _run_import_background,
-        coordinator,
-        history,
-        import_log.id,
-        request.full_reimport,
-        request.export_paths,
-    )
-    
+    with exclusive_job("start"):
+        manager = _manager(http_request)
+        if manager.importing():
+            raise _conflict(is_import=True)
+        run = manager.create(
+            manager.names_of(request.export_paths),
+            process=False,
+            messages=True,
+            replace_messages=request.full_reimport,
+        )
     return ImportStartResponse(
-        import_id=import_log.id,
-        status="running",
-        started_at=import_log.started_at,
+        import_id=run["id"], status="running", started_at=run["created_at"]
     )
 
 
 @router.get("/api/import/status", response_model=ImportStatusResponse)
 def get_import_status(
-    coordinator: ImportCoordinator = Depends(get_import_coordinator),
+    request: Request,
     history: ImportHistoryManager = Depends(get_import_history),
 ):
     """Get current import status."""
-    # Read once: the import can finish during this request
-    import_id = _current_import_id
-    if import_id:
-        log = history.get_log(import_id)
-        if log:
-            progress_data = coordinator.get_status()
-            
-            progress = None
-            if progress_data.messages_total > 0:
-                progress = ImportProgress(
-                    current=progress_data.messages_processed,
-                    total=progress_data.messages_total,
-                    percent=progress_data.percent,
-                )
-            
-            # Build export info from current export if available
-            exports_processing = []
-            if progress_data.current_export:
-                # Extract platform from path (e.g., /app/import/imessage/... -> imessage)
-                path_parts = progress_data.current_export.split("/")
-                platform = "unknown"
-                for i, part in enumerate(path_parts):
-                    if part == "import" and i + 1 < len(path_parts):
-                        platform = path_parts[i + 1]
-                        break
-                
-                exports_processing.append(ExportInfo(
-                    platform=progress_data.current_platform or "unknown",
-                    path=progress_data.current_export,
-                    estimated_messages=progress_data.messages_total,
-                    status="processing",
-                ))
-            
-            return ImportStatusResponse(
-                import_id=log.id,
-                status=log.status.value,
-                phase=progress_data.phase,
-                progress=progress,
-                exports_processing=exports_processing,
-                started_at=log.started_at,
-                completed_at=log.completed_at,
-                error=log.error_message,
+    manager = getattr(request.app.state, "runs", None)
+    run = manager.importing() if isinstance(manager, RunManager) else None
+    if run:
+        current = run["messages"]["current"] or {}
+        done, total = current.get("done") or 0, current.get("total") or 0
+        return ImportStatusResponse(
+            import_id=run["id"],
+            status="running",
+            phase=current.get("phase") or "waiting",
+            progress=ImportProgress(
+                current=done, total=total, percent=min(100, 100 * done // total)
             )
+            if total
+            else None,
+            exports_processing=[
+                ExportInfo(
+                    platform=current.get("platform") or "unknown",
+                    path=name,
+                    estimated_messages=total,
+                    status="processing",
+                )
+                for name in run["exports"]
+            ],
+            started_at=run["messages"]["started_at"] or run["created_at"],
+        )
     
     # No running import - check for recent completed import
     recent = history.get_history(limit=1)
@@ -510,79 +483,17 @@ def get_import_history_endpoint(
 
 
 @router.post("/api/import/cancel", response_model=ImportCancelResponse)
-def cancel_import(
-    coordinator: ImportCoordinator = Depends(get_import_coordinator),
-):
-    """Cancel running import."""
-    import_id = _current_import_id
-    if not import_id:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": {
-                    "code": "NO_IMPORT_RUNNING",
-                    "message": "No import is currently running",
-                    "details": {}
-                }
-            }
-        )
-    
-    # Request cancellation
-    cancelled = coordinator.cancel()
-    
-    if not cancelled:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": {
-                    "code": "NO_IMPORT_RUNNING",
-                    "message": "No import is currently running",
-                    "details": {}
-                }
-            }
-        )
-    
+def cancel_import(request: Request):
+    """Cancel the run that imports."""
+    manager = getattr(request.app.state, "runs", None)
+    run = manager.importing() if isinstance(manager, RunManager) else None
+    if run is None:
+        raise _error(400, "NO_IMPORT_RUNNING", "No import is currently running")
+    manager.cancel(run["id"])
+    current = run["messages"]["current"] or {}
     return ImportCancelResponse(
-        import_id=import_id,
+        import_id=run["id"],
         status="cancelled",
-        messages_imported=coordinator.get_status().messages_added,
+        messages_imported=current.get("added") or 0,
         message="Import cancelled by user",
     )
-
-
-# =============================================================================
-# BACKGROUND TASK
-# =============================================================================
-
-def _run_import_background(
-    coordinator: ImportCoordinator,
-    history: ImportHistoryManager,
-    import_id: str,
-    full_reimport: bool,
-    export_paths: Optional[List[str]] = None,
-):
-    """Run import in background thread."""
-    try:
-        # Run the import
-        import_log = coordinator.run(
-            dry_run=False,
-            full_reimport=full_reimport,
-            export_paths=export_paths,
-            import_id=import_id,
-        )
-        
-        # The coordinator returns the log with final status
-        history.update_log(import_log)
-        
-    except Exception as e:
-        logger.exception("Import failed")
-        log = history.get_log(import_id)
-        if log:
-            log.status = ImportStatus.FAILED
-            log.error_message = str(e)
-            log.completed_at = datetime.now(timezone.utc)
-            history.update_log(log)
-    
-    finally:
-        _release_job()
-

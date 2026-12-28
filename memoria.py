@@ -65,6 +65,10 @@ def main():
         from viewer.captions.command import main as captions
 
         return captions(sys.argv[2:])
+    if sys.argv[1:2] == ["import-messages"]:  # Only for the site, so not documented
+        from viewer.runs.import_step import main as import_messages
+
+        return import_messages(sys.argv[2:])
     if sys.argv[1:2] == ["update-paths"]:
         from viewer.update_paths import main as update_paths
 

@@ -35,7 +35,7 @@ from viewer.api.routes import captions
 
 # Initialize database connection
 from viewer.db import init_database, init_pool, close_pool
-from viewer.locks import SITE_LOCK, Locked, file_lock
+from viewer.locks import SITE_LOCK, Locked, database_job, file_lock
 from viewer.pipeline.history import ImportHistoryManager
 from viewer.runs.manager import DataFolderInUse, RunError, RunManager
 
@@ -55,7 +55,11 @@ def initialize_app():
     init_pool(max_size=pool_size)
     print(f"Connection pool initialized (max_size={pool_size})")
 
-    interrupted = ImportHistoryManager().mark_interrupted()
+    try:
+        with database_job(db_path, "start"):
+            interrupted = ImportHistoryManager().mark_interrupted()
+    except Locked:
+        interrupted = 0  # An import went on while the site was off
     if interrupted:
         print(f"Marked {interrupted} interrupted import(s) as failed")
 
