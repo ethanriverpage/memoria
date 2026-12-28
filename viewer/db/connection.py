@@ -8,6 +8,8 @@ from pathlib import Path
 from queue import Queue, Empty
 from typing import Generator, Optional
 
+from viewer.private import make_private_file
+
 # Database file location - can be overridden
 _DATABASE_PATH: Optional[Path] = None
 
@@ -180,6 +182,10 @@ def init_database(db_path: Optional[Path] = None) -> None:
 
     actual_path = get_db_path()
     schema_path = Path(__file__).parent / "schema.sql"
+
+    if str(actual_path) != ":memory:":
+        # SQLite gives its temporary files the same permissions
+        make_private_file(actual_path)
 
     # A sqlite3 connection's own "with" block commits but does not close it
     with closing(sqlite3.connect(actual_path)) as conn:

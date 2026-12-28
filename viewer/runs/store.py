@@ -1,13 +1,14 @@
 """The database of runs, separate from the messages."""
 
 import json
-import os
 import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from viewer.private import make_private_file
 
 QUEUED = "queued"
 RUNNING = "running"
@@ -78,8 +79,7 @@ class RunStore:
     """Reads and writes runs. Can be used from several threads."""
 
     def __init__(self, path: Path):
-        # Only the user can read it, also right after it is created
-        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        make_private_file(path)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row

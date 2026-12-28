@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from viewer.auth import Authenticator, set_password
+from viewer.private import make_private_folder
 
 
 def _default_data_dir() -> Path:
@@ -143,7 +144,7 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
-    data.mkdir(parents=True, exist_ok=True)
+    make_private_folder(data)
     exports = args.exports or data / "import"
     os.environ["DATABASE_PATH"] = str(data / "messages.db")
     os.environ["IMPORT_ROOT"] = str(exports.expanduser().resolve())

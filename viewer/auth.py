@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from viewer.private import make_private_folder
+
 COOKIE = "memoria_session"
 SESSION_SECONDS = 30 * 24 * 3600
 MIN_PASSWORD_LENGTH = 8
@@ -45,7 +47,7 @@ def set_password(path: Path, password: str) -> None:
         "hash": _hash(password, salt).hex(),
         "session_key": secrets.token_hex(32),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_private_folder(path.parent)
     temporary = path.with_name(path.name + ".new")
     temporary.unlink(missing_ok=True)
     # Never readable by others, not even for a moment
