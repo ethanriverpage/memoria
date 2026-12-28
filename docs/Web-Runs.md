@@ -18,6 +18,7 @@ Runs are off if one of these is missing, or with `--no-login`.
 - Choose "Process only" or "Process and upload". Before an upload, the page lists the albums that can receive files. Photos and videos that Immich already has, also from another backup, are [not uploaded again](Immich-Upload#skip-what-immich-already-has).
 - If you choose several exports, each gets its own run, so that its files go to its own albums.
 - If a run was processed but not uploaded, **Upload again** sends its output to Immich without processing it again or making another copy. That is a new run, which links to the original one. It needs the output, so "Run again" is what is left if you deleted it.
+- After every upload, the page checks whether everything in the output really is in Immich, and shows the result in the run. **Check archive** does it again at any time. If files are missing, **Upload again** sends them, even if the upload itself had succeeded. See [the archive check](#the-archive-check).
 - A run shows its current step while it works, and then how it went. Open it from the list at any time, also on another device.
 
 ## How runs work
@@ -51,9 +52,22 @@ The upload has its own result, as memoria also succeeds if files were processed 
 | `incomplete` | Some files were not uploaded, or it isn't known |
 | `not_attempted` | Nothing was uploaded, for example because Immich refused the key |
 
+## The archive check
+
+It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-arrived): it looks up every file of the output that belongs in Immich, and changes nothing. Its result never changes the result of the run or its upload.
+
+- Runs and checks don't work at the same time. A waiting check goes before waiting runs, as it is short. You can cancel it, and it goes on if the site stops.
+- There is no automatic check after an upload that you cancelled, or one that sent nothing. "Check archive" works after a cancelled upload too.
+- "Couldn't check" means that nothing is known, for example because Immich didn't answer. It never means that files are missing.
+- The check needs the output. If you deleted it, the page keeps the last result, but can't check again.
+- The page shows only numbers. To see which files are missing, use `--check-uploaded` with `-v` on the folder of the output.
+- The output of several exports that were processed together can be checked, but not their albums, and it can't be uploaded again. Neither can partial output. Run the export again then.
+
+`check` in a run is the newest check of its output, or `null`. Its `state` is `queued`, `running`, `finished`, `failed`, `cancelled` or `interrupted`. Only a `finished` one has a `status`: `complete`, `missing` or `unchecked`. `counts` and `reason` are those of [`output_checked`](Run-Events). `counts` is `null` if nothing is known about any file. `earlier_check` is the newest one with counts, if that is another one. `can_check` is `available`, `output_missing`, or `null` if nothing was uploaded.
+
 ## API
 
-`upload_again` in a run is `null` if there is no reason to upload it again. Otherwise its `status` is `available` or `output_missing`. `upload_of` is the ID of the original run, and `later_upload` the newest run that uploaded the same output.
+`upload_again` in a run is `null` if there is no reason to upload it again. Otherwise its `status` is `available` or `output_missing`, and `missing` says how many files a check found missing. `upload_of` is the ID of the original run, and `later_upload` the newest run that uploaded the same output.
 
 All of it needs the login. Errors have a `code` and a `message` in `detail.error`.
 
@@ -66,5 +80,7 @@ All of it needs the login. Errors have a `code` and a `message` in `detail.error
 | `GET /api/runs/{id}` | A run with its progress |
 | `POST /api/runs/{id}/cancel` | Cancels a run |
 | `POST /api/runs/{id}/upload-again` | Adds a run that uploads the output of this one again |
+| `POST /api/runs/{id}/check` | Checks whether the output is in Immich. Returns the run |
+| `POST /api/runs/{id}/check/cancel` | Cancels that check. Returns the run |
 | `GET /api/runs/{id}/events?since=&limit=` | [Events](Run-Events) after a position. Continue with `next` until `finished` |
 | `GET /api/runs/{id}/problems` | Number of problems for each reason |

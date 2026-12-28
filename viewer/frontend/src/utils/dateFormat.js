@@ -198,3 +198,10 @@ export function isSameMinute(date1, date2) {
   }
 }
 
+/**
+ * Format a date with its time, such as "Jan 5, 3:04 PM".
+ *
+ * @param {string|Date} date - The date to format
+ * @returns {string}
+ */
+export const formatDateAndTime = (date) => `${formatDateShort(date)}, ${formatMessageTime(date)}`;

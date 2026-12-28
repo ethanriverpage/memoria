@@ -156,6 +156,10 @@
   margin-top: 14px;
 }
 
+.check:focus {
+  outline: none;
+}
+
 .link {
   color: var(--accent-text);
 }

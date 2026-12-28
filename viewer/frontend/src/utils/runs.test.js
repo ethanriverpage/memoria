@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  canUploadAgain, describeActivity, describeCounts, describeOutcome, describeStatus, explainOutcome,
-  getRunName, groupProblems,
+  announceCheck, canUploadAgain, describeActivity, describeCheck, describeCounts, describeOutcome,
+  describeStatus, explainOutcome, getRunName, groupProblems, listCheckDetails,
 } from './runs.js';
 
 const makeRun = (fields = {}, progress = {}) => ({
@@ -216,4 +216,88 @@ test('names and problems', () => {
     ]),
     [{ reason: 'x', count: 4, processors: ['A', 'B'] }, { reason: 'y', count: 3, processors: ['A'] }]
   );
+});
+
+const makeCheck = (status, counts, fields = {}) => ({
+  state: 'finished',
+  status,
+  reason: null,
+  counts: counts && {
+    found: 0, missing: 0, in_trash: 0, unsupported: 0, unreadable: 0, not_in_album: 0, album_unknown: 0, ...counts,
+  },
+  ...fields,
+});
+
+test('results of a check', () => {
+  const title = (...args) => describeCheck(makeCheck(...args)).title;
+  assert.equal(title('complete', { found: 18471 }), 'All 18,471 files are in Immich');
+  assert.equal(title('complete', { found: 1 }), 'The file is in Immich');
+  assert.equal(title('missing', { found: 5, missing: 3 }), '3 files are missing in Immich');
+  assert.equal(title('missing', { missing: 1 }), '1 file is missing in Immich');
+  assert.equal(
+    title('complete', { found: 9, in_trash: 1 }), '9 of 10 files are in Immich, 1 is in its trash'
+  );
+  assert.equal(
+    title('complete', { unsupported: 4 }), 'There are no files of a type that Immich takes'
+  );
+});
+
+test("couldn't check never looks like missing files or a success", () => {
+  for (const check of [
+    makeCheck('unchecked', null, { reason: 'immich_unavailable' }),
+    makeCheck('unchecked', { found: 5, unreadable: 2 }, { reason: 'files_unreadable' }),
+    makeCheck(null, null, { state: 'failed', reason: 'output_missing' }),
+    makeCheck(null, null, { state: 'cancelled' }),
+    makeCheck(null, null, { state: 'interrupted', reason: 'site_was_stopped' }),
+  ]) {
+    const { title, icon, tone } = describeCheck(check);
+    assert.match(title, /Couldn't check|before it finished|didn't finish/);
+    assert.doesNotMatch(title, /missing/);
+    assert.deepEqual([icon, tone], ['close', undefined]);
+    const run = makeRun({ upload: true, upload_result: 'complete', upload_again: null, check });
+    assert.deepEqual(explainOutcome(run), []);
+  }
+});
+
+test('missing files can be uploaded again, also after a complete upload', () => {
+  const check = makeCheck('missing', { found: 5, missing: 3 });
+  const run = makeRun({
+    upload: true,
+    upload_result: 'complete',
+    check,
+    upload_again: { status: 'available', albums: ['x'], missing: 3 },
+  });
+  assert.equal(canUploadAgain(run), true);
+  assert.match(explainOutcome(run)[0], /3 files are missing in Immich. Upload again/);
+  const complete = { state: 'succeeded', upload_result: 'complete' };
+  assert.equal(canUploadAgain({ ...run, later_upload: complete }), true);
+  // Still known while the next check is under way
+  const checking = { ...run, check: { state: 'running', counts: null }, earlier_check: check };
+  assert.match(explainOutcome(checking)[0], /3 files are missing/);
+  const uploading = { ...run, later_upload: { state: 'running' } };
+  assert.equal(canUploadAgain(uploading), false);
+  assert.deepEqual(explainOutcome(uploading), []);
+  // Such as exports that were processed together
+  assert.match(explainOutcome({ ...run, upload_again: null })[0], /Run this export again/);
+});
+
+test('what else a check found', () => {
+  const list = (counts) => listCheckDetails(makeCheck('', counts).counts)
+    .map(({ label, count }) => `${label}: ${count}`);
+  assert.deepEqual(list({ found: 5 }), []);
+  assert.deepEqual(
+    list({ found: 5, missing: 1, in_trash: 2, unreadable: 3, not_in_album: 4, unsupported: 6 }),
+    [
+      'In Immich: 5', "In Immich's trash: 2", "Couldn't be read: 3",
+      'Not in the album of this export: 4', "Of a type that Immich doesn't take: 6",
+    ]
+  );
+});
+
+test('a check is announced without its progress', () => {
+  const running = { state: 'running', current: { action: 'x', done: 1, total: 9 } };
+  assert.equal(announceCheck(running), 'Checking the archive');
+  assert.equal(announceCheck({ ...running, cancelling: true }), 'Stopping the check');
+  assert.equal(announceCheck(makeCheck('complete', { found: 2 })), 'All 2 files are in Immich');
+  assert.equal(announceCheck(null), '');
 });

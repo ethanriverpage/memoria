@@ -206,8 +206,99 @@ const UPLOAD_REASONS = {
 /** Whether the output of a run can go to Immich without processing it again. */
 export function canUploadAgain(run) {
   const later = run.later_upload;
-  const isSettled = later && (isActive(later) || later.upload_result === 'complete');
+  // A later upload can be complete and still leave files missing, says the check
+  const isSettled = later && (
+    isActive(later) || (later.upload_result === 'complete' && !run.upload_again?.missing)
+  );
   return run.upload_again?.status === 'available' && !isSettled;
+}
+
+/** What to do about files that a check didn't find in Immich. */
+function explainMissing(run) {
+  const check = run.check?.counts ? run.check : run.earlier_check;
+  const isUploading = run.later_upload && isActive(run.later_upload);
+  if (!check?.counts?.missing || isUploading) return null;
+  const { title } = describeCheck(check);
+  if (canUploadAgain(run)) return `${title}. Upload again to send what is missing.`;
+  return `${title}. Run this export again to send what is missing.`;
+}
+
+const are = (count) => (count === 1 ? 'is' : 'are');
+
+/**
+ * The result of a check in one phrase.
+ *
+ * "Couldn't check" and "missing" have to look different: only the second is about files.
+ *
+ * @param {Object} check - Must be over
+ * @returns {{title: string, icon: string, tone: 'success'|'danger'|undefined}}
+ */
+export function describeCheck({ state, status, reason, counts }) {
+  if (state === 'cancelled') return { title: 'The check was cancelled before it finished', icon: 'close' };
+  if (state === 'interrupted') return { title: "The check didn't finish", icon: 'close' };
+  if (reason === 'nothing_to_check') return { title: 'There was nothing to check', icon: 'check' };
+  if (!counts) return { title: "Couldn't check the archive", icon: 'close' };
+  const { found, missing, in_trash: trashed, unreadable } = counts;
+  if (status === 'missing') {
+    return { title: `${plural(missing, 'file')} ${are(missing)} missing in Immich`, icon: 'alert', tone: 'danger' };
+  }
+  if (status !== 'complete') {
+    return { title: `Couldn't check ${plural(unreadable, 'file')}`, icon: 'close' };
+  }
+  const total = found + trashed;
+  if (!total) return { title: 'There are no files of a type that Immich takes', icon: 'check' };
+  if (trashed) {
+    return {
+      title: `${found.toLocaleString()} of ${plural(total, 'file')} ${are(found)} in Immich, ${trashed.toLocaleString()} ${are(trashed)} in its trash`,
+      icon: 'alert',
+    };
+  }
+  return {
+    title: total === 1 ? 'The file is in Immich' : `All ${plural(total, 'file')} are in Immich`,
+    icon: 'check',
+    tone: 'success',
+  };
+}
+
+/** What a check found besides its main result. */
+export function listCheckDetails(counts) {
+  const problems = counts.missing || counts.unreadable;
+  return [
+    { label: 'In Immich', count: problems ? counts.found : 0 },
+    {
+      label: "In Immich's trash",
+      detail: 'Immich deletes them after a while. Restore them there to keep them.',
+      count: counts.in_trash,
+    },
+    {
+      label: "Couldn't be read",
+      detail: 'It isn\'t known whether they are in Immich.',
+      count: counts.missing ? counts.unreadable : 0,
+    },
+    {
+      label: 'Not in the album of this export',
+      detail: 'They are in Immich, but outside the album.',
+      count: counts.not_in_album,
+    },
+    {
+      label: 'Album not checked',
+      detail: 'Several exports were processed together.',
+      count: counts.album_unknown,
+    },
+    {
+      label: "Of a type that Immich doesn't take",
+      detail: 'They are only in the output.',
+      count: counts.unsupported,
+    },
+  ].filter(({ count }) => count > 0);
+}
+
+/** A check for screen readers. Changes only when there is something new to say. */
+export function announceCheck(check) {
+  if (!check) return '';
+  if (check.cancelling) return 'Stopping the check';
+  if (check.state === 'queued') return 'The archive check is waiting';
+  return check.state === 'running' ? 'Checking the archive' : describeCheck(check).title;
 }
 
 function explainUpload(run) {
@@ -223,6 +314,7 @@ export function explainOutcome(run) {
     run.message,
     // Goes without saying if nothing was uploaded at all
     (uploadReason !== SOME_FAILED || run.upload_result === 'incomplete') && uploadReason,
+    explainMissing(run),
     run.files_set_aside > 0
       && 'Files with problems are in the "issues/failed-processing" folders of the output. They are never uploaded.',
     run.upload_again?.status === 'output_missing' && run.reason !== 'output_missing'

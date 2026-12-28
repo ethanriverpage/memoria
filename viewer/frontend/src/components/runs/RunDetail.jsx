@@ -3,10 +3,10 @@ import { flushSync } from 'react-dom';
 import { getRunProblems } from '../../services/api';
 import { useLoad } from '../../hooks/useLoad';
 import { useRun } from '../../hooks/useRuns';
-import { formatDateShort, formatMessageTime } from '../../utils/dateFormat';
+import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  canUploadAgain, describeActivity, describeCounts, describeOutcome, describeStatus, explainOutcome, getRunName,
+  announceCheck, canUploadAgain, describeActivity, describeCounts, describeOutcome, describeStatus, explainOutcome, getRunName,
   groupProblems, isActive, isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
@@ -15,12 +15,16 @@ import { BackButton } from '../ui/ListDetail';
 import Notice from '../ui/Notice';
 import ProgressCard from '../ui/ProgressCard';
 import { ErrorState, ListSkeleton } from '../ui/StateView';
+import ArchiveCheck from './ArchiveCheck';
 import CancelRunDialog from './CancelRunDialog';
 import { StatusIcon } from './RunStatus';
 import UploadAgainDialog from './UploadAgainDialog';
 import styles from '../../styles/Runs.module.css';
 
-const formatTime = (date) => `${formatDateShort(date)}, ${formatMessageTime(date)}`;
+function describeWait(run) {
+  if (run.runs_ahead) return `Starts after ${plural(run.runs_ahead, 'other run')}`;
+  return run.waits_for_check ? 'Starts after an archive check' : 'Starts in a moment';
+}
 
 /** The step a run is at, with a button to cancel it. */
 function RunProgress({ run, onCancel }) {
@@ -38,9 +42,7 @@ function RunProgress({ run, onCancel }) {
       waiting={isWaiting}
       done={done}
       total={total}
-      detail={isWaiting && (run.runs_ahead
-        ? `Starts after ${plural(run.runs_ahead, 'other run')}`
-        : 'Starts in a moment')}
+      detail={isWaiting && describeWait(run)}
       elapsed={run.started_at && formatElapsed((now - new Date(run.started_at)) / 1000)}
       action={<Button onClick={onCancel} disabled={run.cancelling}>Cancel</Button>}
     />
@@ -194,7 +196,7 @@ function FactsGroup({ run }) {
       {run.upload_of && (
         <Row label="Uploads the output of" value={<RunLink id={run.upload_of}>The original run</RunLink>} />
       )}
-      {run.started_at && <Row label="Started" value={formatTime(run.started_at)} />}
+      {run.started_at && <Row label="Started" value={formatDateAndTime(run.started_at)} />}
       {run.started_at && run.finished_at && (
         <Row
           label="Duration"
@@ -275,7 +277,7 @@ function RunDetail({
           <div className={styles.heading}>
             <h2 ref={headingRef} tabIndex={-1} className={styles.headline}>{headline}</h2>
             <p className={styles.secondary}>
-              <span dir="auto">{getRunName(run)}</span>, {formatTime(run.created_at)}
+              <span dir="auto">{getRunName(run)}</span>, {formatDateAndTime(run.created_at)}
             </p>
             {explanations.map((text) => <p key={text} className={styles.explanation}>{text}</p>)}
             {run.later_upload && (
@@ -286,7 +288,7 @@ function RunDetail({
                 </RunLink>
               </p>
             )}
-            {!active && !isDone && (
+            {!active && (!isDone || canUploadAgain(run)) && (
               <div className={styles.actions}>
                 {canUploadAgain(run) && (
                   <Button variant="primary" onClick={() => setUploading(true)}>Upload again</Button>
@@ -300,6 +302,7 @@ function RunDetail({
         {connectionLost && (
           <Notice tone="error">The server isn&apos;t responding. Trying again.</Notice>
         )}
+        {!active && <ArchiveCheck run={run} refresh={refresh} />}
         {!active && <ProblemGroup run={run} />}
         <UploadGroup uploads={run.progress.uploads} />
         <ProcessorGroup run={run} />
@@ -328,6 +331,9 @@ function RunDetail({
       {/* Says less than the progress, which changes all the time */}
       <p className={styles.srOnly} role="status">
         {run && (isActive(run) ? describeActivity(run).announcement : describeOutcome(run))}
+      </p>
+      <p className={styles.srOnly} role="status">
+        {run && !isActive(run) && announceCheck(run.check)}
       </p>
     </div>
   );

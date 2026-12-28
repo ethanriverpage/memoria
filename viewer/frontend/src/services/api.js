@@ -746,6 +746,19 @@ export async function uploadAgain(id) {
   ));
 }
 
+/** Check whether the output of a run is in Immich. Returns the run. */
+export async function startCheck(id) {
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/check`, { method: 'POST' }
+  ));
+}
+
+export async function cancelCheck(id) {
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/check/cancel`, { method: 'POST' }
+  ));
+}
+
 export async function cancelRun(id) {
   return handleResponse(await fetch(
     `${API_BASE_URL}/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }
