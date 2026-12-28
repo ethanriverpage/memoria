@@ -9,6 +9,7 @@ import styles from '../../styles/Runs.module.css';
 function describeConsequence(run) {
   if (run.state === 'queued') return "It hasn't started yet.";
   if (run.upload_of) return 'Files that are already in Immich stay there.';
+  if (run.messages?.state === 'running') return 'Messages that are already added are kept.';
   return `Files that are already processed${run.upload ? ' or uploaded' : ''} are kept.`;
 }
 

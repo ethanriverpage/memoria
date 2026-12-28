@@ -6,7 +6,8 @@ import { useRun } from '../../hooks/useRuns';
 import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  announceCheck, canUploadAgain, describeActivity, describeCounts, describeOutcome, describeStatus, explainOutcome, getRunName,
+  announceCheck, canUploadAgain, describeActivity, describeCounts, describeMessages, describeOutcome, describeStatus,
+  describeTask, explainOutcome, getRunName,
   groupProblems, isActive, isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
@@ -80,6 +81,40 @@ function describeProcessor({ status, progress, files }) {
     files.failed && `${files.failed.toLocaleString()} failed`,
     files.set_aside && `${files.set_aside.toLocaleString()} set aside`,
   ].filter(Boolean).join(', ');
+}
+
+/** What was added to the viewer. */
+function MessagesGroup({ run }) {
+  const { messages } = run;
+  // While they are being added, the progress says so
+  if (!messages || isActive(messages) || !messages.started_at) return null;
+  const status = describeMessages(messages);
+  const isAdded = messages.added > 0 || messages.state === 'succeeded';
+  const rows = [
+    { label: 'Already in the viewer', count: messages.skipped },
+    { label: "Couldn't be added", count: messages.failed },
+    { label: 'New contacts', count: messages.contacts_added },
+    { label: 'Updated contacts', count: messages.contacts_updated },
+  ].filter(({ count }) => count > 0);
+  // At the top already if there is nothing else that could have failed
+  const explanations = [run.process && messages.message, messages.error].filter(Boolean);
+  return (
+    <Group title="Messages">
+      <Row
+        label={isAdded ? 'Added to the viewer' : 'Add to the viewer'}
+        detail={explanations.map((text) => <p key={text}>{text}</p>)}
+        value={(
+          <>
+            {isAdded ? messages.added.toLocaleString() : status.label}
+            <StatusIcon status={status} size={16} />
+          </>
+        )}
+      />
+      {rows.map(({ label, count }) => (
+        <Row key={label} label={label} value={count.toLocaleString()} />
+      ))}
+    </Group>
+  );
 }
 
 /** What each processor did. */
@@ -174,14 +209,9 @@ function ProblemGroup({ run }) {
   );
 }
 
-function describeTask(run) {
-  if (run.upload_of) return 'Upload again';
-  return run.upload ? 'Process and upload' : 'Process only';
-}
-
 /** Leads to another run of the same output. */
 function RunLink({ id, children }) {
-  return <a className={styles.link} href={`#runs?run=${id}`}>{children}</a>;
+  return <a className={styles.link} href={`#exports?run=${id}`}>{children}</a>;
 }
 
 function FactsGroup({ run }) {
@@ -219,7 +249,7 @@ function FactsGroup({ run }) {
  * @param {boolean} watching - Whether the user can see it
  * @param {boolean} canUpload - Whether Immich is configured
  * @param {function} onUploading - Called with the new run that uploads this one again
- * @param {Function} onRunAgain - Called with the run. Missing if its export is gone.
+ * @param {Function} onRunAgain - Called with the run
  * @param {function} onChange - Called when the run changed its state
  */
 function RunDetail({
@@ -238,7 +268,7 @@ function RunDetail({
     }
   }, [phase]);
 
-  const state = run && `${run.state} ${run.cancelling} ${run.check?.id} ${run.is_checking}`;
+  const state = run && `${run.state} ${run.messages?.state} ${run.cancelling} ${run.check?.id} ${run.is_checking}`;
   const stateRef = useRef(null);
   useEffect(() => {
     if (stateRef.current && stateRef.current !== state) onChange();
@@ -260,9 +290,11 @@ function RunDetail({
     const active = isActive(run);
     const status = describeStatus(run);
     const explanations = active ? [] : explainOutcome(run);
-    const isDone = run.state === 'succeeded' && !isUploadProblem(run) && !run.files_missing;
+    const isDone = run.state === 'succeeded' && !isUploadProblem(run) && !run.files_missing
+      && (!run.messages || run.messages.state === 'succeeded');
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';
+    else if (run.messages?.state === 'running') headline = 'Adding messages';
     else if (run.state === 'running' && run.upload_of) headline = 'Uploading';
     else if (run.state === 'running' && run.upload) headline = 'Processing and uploading';
     if (!active) headline = describeOutcome(run);
@@ -300,6 +332,7 @@ function RunDetail({
           <Notice tone="error">The server isn&apos;t responding. Trying again.</Notice>
         )}
         {!active && <ArchiveCheck run={run} refresh={refresh} />}
+        <MessagesGroup run={run} />
         {!active && <ProblemGroup run={run} />}
         <UploadGroup uploads={run.progress.uploads} />
         <ProcessorGroup run={run} />

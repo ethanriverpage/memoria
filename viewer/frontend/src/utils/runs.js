@@ -6,6 +6,9 @@ import { plural } from './format.js';
 
 export const isActive = (run) => run.state === 'queued' || run.state === 'running';
 
+/** Whether there is something to do with an export from the API. */
+export const canRun = (item) => Boolean(item.messages || item.can_process);
+
 /** Whether a run, or the check of its output, is still going to change. */
 export const isChanging = (run) => isActive(run) || Boolean(run.is_checking);
 
@@ -13,6 +16,7 @@ export const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes
 
 /** The exports of a run, such as "imessage-mac" or "imessage-mac and 2 more". */
 export function getRunName({ exports: names }) {
+  if (!names.length) return 'Import'; // An old one that only had contacts
   return names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0];
 }
 
@@ -31,12 +35,72 @@ const UPLOAD_LABELS = {
   not_attempted: ', not uploaded',
 };
 
+/** What was added to the viewer, such as "1,204 messages added". */
+function describeAdded({ added, contacts_added: contacts }) {
+  if (added || !contacts) return added ? `${plural(added, 'message')} added` : 'No new messages';
+  return `${plural(contacts, 'contact')} added`;
+}
+
+const isUnfinished = (part) => part.state === 'failed' || part.state === 'interrupted';
+
 /**
  * A run in a few words, for lists.
  *
  * @returns {{label: string, icon: string, busy: boolean, tone: 'success'|'danger'|undefined}}
  */
 export function describeStatus(run) {
+  const { messages } = run;
+  if (!messages) return describeFilesStatus(run);
+  if (isActive(run)) {
+    const status = describeFilesStatus(run);
+    return messages.state === 'running' && !run.cancelling
+      ? { ...status, label: 'Adding messages' } : status;
+  }
+  if (!run.process) return describeMessages(messages);
+  // Neither part may hide how the other one went
+  const status = describeFilesStatus(run);
+  if (isUnfinished(messages) && run.state !== 'failed') {
+    return { label: `${status.label}, messages failed`, icon: 'alert', tone: 'danger' };
+  }
+  if (run.state === 'succeeded' || messages.state !== 'succeeded') return status;
+  const label = run.state === 'failed' ? 'Processing failed' : status.label;
+  return { ...status, label: `${label}, messages added` };
+}
+
+/** The same for the messages alone. */
+export function describeMessages(messages) {
+  const status = STATES[messages.state];
+  if (messages.state === 'running') return { ...status, label: 'Adding' };
+  if (messages.state !== 'succeeded') return status;
+  const label = describeAdded(messages);
+  return messages.failed
+    ? { label: `${label}, ${messages.failed.toLocaleString()} failed`, icon: 'alert' }
+    : { ...status, label };
+}
+
+/** How the messages of an export are doing, from the list of exports. */
+export function describeExportMessages({ platform, added, last_run: lastRun }) {
+  const last = lastRun?.messages;
+  if (last && (isActive(last) || isUnfinished(last))) return describeMessages(last);
+  // The number of contacts says nothing about this file
+  const isAdded = added !== null && (platform !== 'contacts' || last?.state === 'succeeded');
+  if (!isAdded) return last?.state === 'cancelled' ? describeMessages(last) : { label: 'Not added' };
+  let label = added ? `${added.toLocaleString()} added` : 'Nothing new';
+  if (platform === 'contacts') label = 'Added';
+  return last?.state === 'cancelled'
+    ? { ...STATES.cancelled, label: `${label}, cancelled` } : { ...STATES.succeeded, label };
+}
+
+/** The same for the photos and videos of an export. */
+export function describeExportFiles(lastRun) {
+  if (!lastRun) return { label: 'Not processed' };
+  // The messages go first
+  const isWaiting = lastRun.messages && isActive(lastRun.messages) && !lastRun.cancelling;
+  return describeFilesStatus(isWaiting ? { ...lastRun, state: 'queued' } : lastRun);
+}
+
+/** The same for what memoria does with the files. */
+function describeFilesStatus(run) {
   const status = STATES[run.state];
   if (run.cancelling) return { ...status, label: 'Stopping' };
   if (run.files_missing && !isActive(run)) {
@@ -90,6 +154,7 @@ const FAILURES = {
   output_missing: "Couldn't start",
   not_enough_space: "Couldn't start",
   no_exports_found: 'Nothing to process',
+  processing_off: "Couldn't start",
   exports_failed: "Some data couldn't be processed",
   stopped_unexpectedly: 'Stopped unexpectedly',
   unexpected_error: 'Stopped by an error',
@@ -122,6 +187,25 @@ export function describeCounts(uploads) {
 
 /** How a finished run went, in a few words. The sections below have the numbers. */
 export function describeOutcome(run) {
+  const { messages } = run;
+  if (!messages) return describeFilesOutcome(run);
+  if (!run.process) {
+    if (run.state === 'succeeded') return describeMessages(messages).label;
+    if (run.state !== 'failed') {
+      return run.started_at ? STATES[run.state].label : 'Cancelled before it started';
+    }
+    return FAILURES[run.reason] || "The messages couldn't be added";
+  }
+  let outcome = describeFilesOutcome(run);
+  // Such as an export that is gone
+  if (isUnfinished(messages) && run.reason && messages.reason === run.reason) return outcome;
+  if (outcome === "Couldn't start") outcome = "Couldn't process the files";
+  if (isUnfinished(messages)) return `${outcome}, messages not added`;
+  return run.state !== 'succeeded' && messages.state === 'succeeded'
+    ? `${outcome}, messages added` : outcome;
+}
+
+function describeFilesOutcome(run) {
   const { files_missing: missing, files_expected: expected } = run;
   if (missing === 1 && expected === 1) return 'The file is missing in Immich';
   if (missing) {
@@ -253,10 +337,40 @@ export function explainOutcome(run) {
   ].filter(Boolean);
 }
 
+const PHASES = {
+  waiting: 'Waiting for the database',
+  scanning: 'Looking through the export',
+  clearing: 'Deleting old messages',
+  loading_cache: 'Preparing',
+  importing: 'Adding messages',
+  finalizing: 'Finishing up',
+  matching_contacts: 'Matching contacts',
+  importing_contacts: 'Adding contacts',
+  complete: 'Finishing up',
+};
+
+/** What to do with the exports of a run, such as "Add messages and process". */
+export function describeTask(run) {
+  if (run.upload_of) return 'Upload again';
+  const files = run.upload ? 'Process and upload' : 'Process only';
+  if (!run.messages) return files;
+  if (!run.process) return 'Add messages';
+  return run.upload ? 'Add messages, process and upload' : 'Add messages and process';
+}
+
 /** What a run is doing now: {title, done, total, announcement}. Titles change often. */
 export function describeActivity(run) {
   if (run.cancelling) return { title: 'Stopping', announcement: 'Stopping the run' };
   if (run.state === 'queued') return { title: 'Waiting', announcement: 'The run is waiting' };
+  if (run.messages?.state === 'running') {
+    const { phase, done, total } = run.messages.current || {};
+    return {
+      title: PHASES[phase] || 'Preparing',
+      // The total is an estimate, which some exports don't have
+      ...(phase === 'importing' && { done, total: Math.max(total, done) }),
+      announcement: 'Adding messages',
+    };
+  }
   const { current, uploads } = run.progress;
   if (current) {
     const { processor, action, done, total } = current;
@@ -286,3 +400,31 @@ export function groupProblems(problems) {
   }
   return [...groups.values()].sort((a, b) => b.count - a.count);
 }
+
+/**
+ * What to do with exports unless the user chooses something else.
+ *
+ * @param {Array} exports - From the API
+ * @param {Object} wanted - The parts of an earlier run. Without it, what hasn't been done.
+ * @param {boolean} canUpload - Whether Immich is configured
+ * @returns {{messages: boolean, process: boolean, upload: boolean}}
+ */
+export function chooseDefaults(exports, wanted, canUpload) {
+  const withMessages = exports.filter((item) => item.messages);
+  const withFiles = exports.filter((item) => item.can_process);
+  let messages = wanted?.messages
+    ?? withMessages.some((item) => describeExportMessages(item.messages).tone !== 'success');
+  let process = wanted?.process ?? withFiles.some((item) => item.last_run?.state !== 'succeeded');
+  messages &&= withMessages.length > 0;
+  process &&= withFiles.length > 0;
+  if (!messages && !process) {
+    messages = withMessages.length > 0;
+    process = withFiles.length > 0;
+  }
+  return { messages, process, upload: Boolean(wanted?.upload && process && canUpload) };
+}
+
+/** How many of the chosen exports a step is for. Null if it is all of them. */
+export const countParts = (count, total) => (
+  count < total ? `${count.toLocaleString()} of ${plural(total, 'export')}` : null
+);

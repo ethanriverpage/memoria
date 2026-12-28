@@ -40,10 +40,10 @@ const MESSAGE_OPTIONS = [{ value: HAS_MESSAGES, label: 'Only with messages' }];
  * @param {function} onFiltersChange - Callback when filters or sort order change
  * @param {number} dataVersion - Changes when messages or contacts did
  * @param {function} onDataChange - Callback when contacts were changed here
- * @param {function} onOpenImport - Goes to the import settings
+ * @param {function} onOpenExports - Goes to the exports
  */
 function ContactsInterface({
-  contactId, urlFilters, onContactChange, onFiltersChange, dataVersion, onDataChange, onOpenImport,
+  contactId, urlFilters, onContactChange, onFiltersChange, dataVersion, onDataChange, onOpenExports,
 }) {
   const { messageCountFilter } = useSettings();
   const { filters, setFilters, search, setSearch } = useUrlFilters(urlFilters, onFiltersChange);
@@ -139,7 +139,7 @@ function ContactsInterface({
     : {
       icon: 'people',
       title: 'No contacts yet',
-      action: { label: 'Import', onClick: onOpenImport },
+      action: { label: 'Import', onClick: onOpenExports },
     };
 
   const renderRow = (contact) => (

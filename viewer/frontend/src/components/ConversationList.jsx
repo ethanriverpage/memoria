@@ -37,10 +37,10 @@ function getSubtitle({ last_message: message, message_count: count }) {
  * @param {Object} urlFilters - Filters and sort order from the URL
  * @param {function} onFiltersChange - Callback when filters or sort order change
  * @param {number} refreshKey - Change this value to trigger a data refresh
- * @param {function} onOpenImport - Goes to the import settings
+ * @param {function} onOpenExports - Goes to the exports
  */
 function ConversationList({
-  selectedConversationId, onSelectConversation, urlFilters, onFiltersChange, refreshKey, onOpenImport,
+  selectedConversationId, onSelectConversation, urlFilters, onFiltersChange, refreshKey, onOpenExports,
 }) {
   const { filters, setFilters, search, setSearch } = useUrlFilters(urlFilters, onFiltersChange);
   const { sort, platforms, types, search: query } = filters;
@@ -61,7 +61,7 @@ function ConversationList({
     : {
       icon: 'message',
       title: 'No messages yet',
-      action: { label: 'Import messages', onClick: onOpenImport },
+      action: { label: 'Import messages', onClick: onOpenExports },
     };
 
   const renderRow = (conversation) => {

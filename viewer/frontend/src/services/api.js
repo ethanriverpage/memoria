@@ -549,65 +549,11 @@ export function exportContactVCF(contactId, contactName) {
 }
 
 // ============================================================================
-// Import
+// All data
 // ============================================================================
 
 /**
- * Scan for available exports in the import directory.
- * @returns {Promise<{exports: Array, total_estimated_messages: number, warnings: Array}>}
- */
-export async function scanExports() {
-  const response = await fetch(`${API_BASE_URL}/import/scan`);
-  return handleResponse(response);
-}
-
-/**
- * Start import process.
- * @param {boolean} dryRun - If true, scan but don't import
- * @param {boolean} fullReimport - If true, clear existing data first
- * @param {string[]|null} exportPaths - If specified, only import these exports
- */
-export async function startImport(dryRun = false, fullReimport = false, exportPaths = null) {
-  const body = { dry_run: dryRun, full_reimport: fullReimport };
-  if (exportPaths && exportPaths.length > 0) {
-    body.export_paths = exportPaths;
-  }
-  const response = await fetch(`${API_BASE_URL}/import/start`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return handleResponse(response);
-}
-
-/**
- * Get current import status.
- */
-export async function getImportStatus() {
-  const response = await fetch(`${API_BASE_URL}/import/status`);
-  return handleResponse(response);
-}
-
-/**
- * Get import history.
- */
-export async function getImportHistory() {
-  const response = await fetch(`${API_BASE_URL}/import/history`);
-  return handleResponse(response);
-}
-
-/**
- * Cancel current import.
- */
-export async function cancelImport() {
-  const response = await fetch(`${API_BASE_URL}/import/cancel`, {
-    method: 'POST',
-  });
-  return handleResponse(response);
-}
-
-/**
- * Clear all data, including contacts, settings and history.
+ * Delete the messages, contacts, merges and settings. Exports and runs are kept.
  */
 export async function clearData() {
   const response = await fetch(`${API_BASE_URL}/import/clear`, {
@@ -696,17 +642,20 @@ export async function getMediaStats() {
 
 /**
  * @returns {Promise<{enabled: boolean, message: string|null, immich_configured: boolean,
- *   free_space: number|null}>} `message` says why runs are off
+ *   free_space: number|null, messages: {enabled: boolean, active: boolean, version: string|null}}>}
+ *   `message` says why exports can't be processed. `messages` is about adding them to the
+ *   viewer: whether that is possible, whether it is going on, and when the last time ended.
  */
 export async function getRunsStatus() {
   return handleResponse(await fetch(`${API_BASE_URL}/runs/status`));
 }
 
 /**
- * Exports that can be processed, with their processors, albums and last run.
+ * The exports with what can be done with them, and what was done.
+ * @param {boolean} refresh - Look into all of them again
  */
-export async function getRunExports() {
-  return handleResponse(await fetch(`${API_BASE_URL}/runs/exports`));
+export async function getRunExports(refresh = false) {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/exports${refresh ? '?refresh=true' : ''}`));
 }
 
 /**
@@ -730,12 +679,17 @@ export async function getRunProblems(id) {
 /**
  * Add a run of one export to the queue. Several exports in one run would share the
  * albums of the first one.
+ *
+ * @param {boolean} parts.messages - Add the messages to the viewer
+ * @param {boolean} parts.process - Process the photos and videos
+ * @param {boolean} parts.upload - Upload them to Immich
+ * @param {boolean} parts.replace_messages - Delete all messages first
  */
-export async function startRun(exportName, upload) {
+export async function startRun(exportName, parts) {
   return handleResponse(await fetch(`${API_BASE_URL}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ exports: [exportName], upload }),
+    body: JSON.stringify({ exports: [exportName], ...parts }),
   }));
 }
 

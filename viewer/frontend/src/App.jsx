@@ -6,6 +6,7 @@ import ViewerInterface from './components/ViewerInterface';
 import MediaInterface from './components/MediaInterface';
 import ContactsInterface from './components/ContactsInterface';
 import RunsInterface from './components/RunsInterface';
+import { useNewMessages } from './hooks/useNewMessages';
 import { TabBar } from './components/ui/Field';
 import styles from './styles/App.module.css';
 
@@ -13,7 +14,7 @@ const TAB_OPTIONS = [
   { value: 'viewer', label: 'Messages' },
   { value: 'media', label: 'Media' },
   { value: 'contacts', label: 'Contacts' },
-  { value: 'runs', label: 'Runs' },
+  { value: 'exports', label: 'Exports' },
   { value: 'settings', label: 'Settings' },
 ];
 
@@ -34,7 +35,7 @@ const TABS = {
     sorts: ['message_count', 'alphabetical', 'identity_count'],
     filters: { sort: 'identity_count', platforms: [], hasMessages: false, search: '' },
   },
-  runs: { selection: ['view', 'run'], sorts: [], filters: {} },
+  exports: { selection: ['view', 'run'], sorts: [], filters: {} },
   settings: { selection: ['section'], sorts: [], filters: {} },
 };
 
@@ -68,10 +69,12 @@ function parseTabState(tab, params) {
  */
 function parseHash() {
   const [tab, query] = window.location.hash.slice(1).split('?');
-  return {
-    tab: Object.hasOwn(TABS, tab) ? tab : 'viewer',
-    params: new URLSearchParams(query || ''),
-  };
+  const params = new URLSearchParams(query || '');
+  // Links from when runs and imports had pages of their own
+  if (tab === 'runs' || (tab === 'settings' && params.get('section') === 'import')) {
+    return { tab: 'exports', params };
+  }
+  return { tab: Object.hasOwn(TABS, tab) ? tab : 'viewer', params };
 }
 
 /**
@@ -113,6 +116,8 @@ function App() {
   // Changes when messages or contacts did, so that all tabs show it
   const [dataVersion, setDataVersion] = useState(0);
   const handleDataChange = useCallback(() => setDataVersion((version) => version + 1), []);
+  
+  const checkForMessages = useNewMessages(handleDataChange);
   
   const activeTab = route.active;
 
@@ -156,14 +161,19 @@ function App() {
     (contact) => navigate('contacts', { contact }), [navigate]);
   const handleContactsFiltersChange = useCallback(
     (filters) => changeFilters('contacts', filters), [changeFilters]);
-  const handleRunsOpen = useCallback((changes) => navigate('runs', changes), [navigate]);
+  const handleRunsOpen = useCallback((changes) => navigate('exports', changes), [navigate]);
   const handleSettingsSectionChange = useCallback(
     (section) => navigate('settings', { section }), [navigate]);
-  const handleOpenImport = useCallback(
-    () => navigate('settings', { section: 'import' }), [navigate]);
+  const handleOpenExports = useCallback(
+    () => navigate('exports', { run: null, view: null }), [navigate]);
 
   // Follow links and the browser's back and forward buttons
   useEffect(() => {
+    const { tab, params } = parseHash();
+    const hash = buildHash(tab, parseTabState(tab, params));
+    if (/^#(runs|settings\?section=import)\b/.test(window.location.hash)) {
+      window.history.replaceState(null, '', hash);
+    }
     const handleHashChange = () => {
       const { tab, params } = parseHash();
       changeRoute(tab, tab, parseTabState(tab, params));
@@ -183,7 +193,7 @@ function App() {
         onFiltersChange={handleViewerFiltersChange}
         dataVersion={dataVersion}
         onDataChange={handleDataChange}
-        onOpenImport={handleOpenImport}
+        onOpenExports={handleOpenExports}
       />
     ),
     media: (
@@ -193,7 +203,7 @@ function App() {
         onMediaChange={handleMediaItemChange}
         onFiltersChange={handleMediaFiltersChange}
         dataVersion={dataVersion}
-        onOpenImport={handleOpenImport}
+        onOpenExports={handleOpenExports}
       />
     ),
     contacts: (
@@ -204,15 +214,17 @@ function App() {
         onFiltersChange={handleContactsFiltersChange}
         dataVersion={dataVersion}
         onDataChange={handleDataChange}
-        onOpenImport={handleOpenImport}
+        onOpenExports={handleOpenExports}
       />
     ),
-    runs: (
+    exports: (
       <RunsInterface
-        visible={activeTab === 'runs'}
-        runId={route.runs.run}
-        showExports={route.runs.view === 'exports'}
+        visible={activeTab === 'exports'}
+        runId={route.exports.run}
+        showRuns={route.exports.view === 'runs'}
         onOpen={handleRunsOpen}
+        onRunsChange={checkForMessages}
+        dataVersion={dataVersion}
       />
     ),
     settings: (
