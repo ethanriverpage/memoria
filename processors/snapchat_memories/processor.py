@@ -10,6 +10,7 @@ into standardized metadata.json format with source_path entries.
 
 import json
 import logging
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -43,6 +44,7 @@ from common.media.overlay import (
 from common.output.logging import get_processor_logger
 from common.output.summary import print_processing_summary
 from common.output.paths import OutputInfo
+from common.preprocess import snapchat_zips
 from processors.base import ProcessorBase
 from processors.snapchat_memories.preprocess import SnapchatMemoriesPreprocessor
 
@@ -136,7 +138,8 @@ class SnapchatMemoriesProcessor(ProcessorBase):
             ):
                 return True
 
-            return False
+            # Snapchat's zips, the way they are downloaded
+            return snapchat_zips.has_memories(input_path)
 
         except Exception as e:
             log.detection_failed("Snapchat Memories", e)
@@ -193,7 +196,7 @@ class SnapchatMemoriesProcessor(ProcessorBase):
         if memories_subdir.exists() and _check_memories_structure(memories_subdir):
             return True
 
-        return False
+        return snapchat_zips.has_memories(input_path)
 
     @staticmethod
     def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
@@ -201,6 +204,17 @@ class SnapchatMemoriesProcessor(ProcessorBase):
         input_path = Path(input_dir)
         cache_path = Path(cache_dir)
         threads = kwargs.get("threads")
+
+        if not (
+            _check_memories_structure(input_path)
+            or _check_memories_structure(input_path / "memories")
+        ) and snapchat_zips.has_memories(input_path):
+            # The files are read until the end of the processing, so they stay in the
+            # cache folder. The name of the export has the username
+            unpacked = cache_path / "unpacked" / input_path.name
+            shutil.rmtree(unpacked, ignore_errors=True)
+            snapchat_zips.unpack_memories(input_path, unpacked)
+            input_path = unpacked
 
         # Check for consolidated export structure (memories/ subdirectory)
         # Extract username from parent directory for consolidated exports

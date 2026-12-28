@@ -25,16 +25,9 @@ Snapchat provides data export through "My Data". Memoria can process:
 
 ## Important Limitations
 
-> **Memories need to be organized by hand:**
->
-> Memoria can't read Snapchat's Memories export as it arrives. You need to:
->
-> 1. Get the photos and videos, either from the export itself or through its `index.html` page, which can download all of them at once
-> 2. Arrange them into the structure Memoria expects (`media/`, `overlays/`, `metadata.json`)
->
-> This can be a lot of work for a large collection. Automation is planned but not yet implemented.
->
-> See the [Snapchat Memories](#snapchat-memories) section below for required structure details.
+- Snapchat splits large exports into several ZIP files. Memoria needs all of them, in one folder. If it reports Memories that are not in the ZIP files, one may be missing.
+- Snapchat's list of Memories can contain more than its ZIP files, even if you have all of them.
+- A location is left out if several Memories are from the same second and Snapchat lists different locations for them.
 
 ---
 
@@ -56,26 +49,27 @@ Snapchat aims to have the data ready within 7 days, though large exports can tak
 
 ## Preparing Your Snapchat Export
 
-After downloading your Snapchat data export from "My Data":
+1. Create a folder with this name, using your Snapchat username and the date of the export: `snapchat-username-YYYYMMDD/`
+2. Put all ZIP files of the export into it, without unpacking them
 
-1. Extract the downloaded archive (usually a ZIP file)
-2. Create a new directory following Memoria's naming convention:
+```
+snapchat-username-YYYYMMDD/
+├── mydata~1234567890123.zip
+├── mydata~1234567890123-2.zip
+└── mydata~1234567890123-3.zip
+```
 
-`snapchat-username-YYYYMMDD/`
+That is all. Use a separate folder for every export and account.
 
-1. Inside this directory, create subdirectories based on what you exported:
-   - Create `memories/` if you exported Memories
-   - Create `messages/` if you exported Chat History
+Memoria never changes the ZIP files. While it processes them, it needs free space for the unpacked files in `PREPROCESSING_DIR`, in addition to the output. If you import the messages into the viewer, it keeps an unpacked copy of the chat media in its data folder, as it goes on showing these files. "Delete all data" deletes that copy too.
 
-2. Move the contents of your extracted export into the appropriate subdirectory so the structure matches what the processor expects (see Export Structure sections below)
-
-**Note**: Use your actual Snapchat username and the date you downloaded the export.
+The unpacked structures below work as well. If a folder has both, the unpacked files are used. If your browser unpacks downloads by itself, turn that off or download the files again: several unpacked ZIP files are not put together.
 
 ## Snapchat Memories
 
 ### Export Structure
 
-Memoria expects Snapchat Memories in this structure:
+Unpacked, Snapchat Memories have this structure:
 
 ```
 snapchat-username-YYYYMMDD/
@@ -91,7 +85,7 @@ snapchat-username-YYYYMMDD/
     └── metadata.json
 ```
 
-**Important Note**: Snapchat doesn't provide Memories in this structure, so you need to arrange the files and write `metadata.json` yourself (see [Metadata Structure](#metadata-structure)). Keep the original ZIP in case you need to start over.
+This is the structure that Memoria makes from Snapchat's ZIP files. You only need it if you arrange the files yourself.
 
 ### What Gets Processed
 
@@ -139,7 +133,7 @@ The `metadata.json` file is an array of memory objects with the following struct
 ]
 ```
 
-**Note**: The `overlay_filename` field is optional. Memories without overlays will not have this field.
+**Note**: `overlay_filename`, `latitude` and `longitude` are optional. Memories without overlays will not have this field.
 
 ### Embedded Metadata
 
@@ -179,7 +173,7 @@ This simple format identifies the source platform, account, and content type.
 
 ### Export Structure
 
-Snapchat messages exports from "My Data" have the following structure:
+Unpacked, Snapchat messages have this structure:
 
 ```
 snapchat-username-YYYYMMDD/
@@ -595,7 +589,7 @@ For details on overlay embedding performance, see the [Overlay Embedding](#overl
    - MKV files with dual tracks are slightly larger than original videos
    - The output directory will contain all processed media files
 
-8. **Memories Layout**: Snapchat's Memories export has to be rearranged before Memoria can read it. See the [Export Structure](#export-structure) section for details.
+8. **ZIP Files**: Snapchat's ZIP files are unpacked before the processing, which needs as much space again in `PREPROCESSING_DIR`.
 
 ## Troubleshooting
 

@@ -2,6 +2,7 @@
 
 import logging
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,6 +39,7 @@ from common.media.overlay import (
 from common.output.logging import get_processor_logger
 from common.output.paths import OutputInfo
 from common.output.summary import print_processing_summary
+from common.preprocess import snapchat_zips
 from processors.base import ProcessorBase
 from processors.snapchat_messages.preprocess import SnapchatMessagesPreprocessor
 
@@ -45,6 +47,14 @@ from processors.snapchat_messages.preprocess import SnapchatMessagesPreprocessor
 logger = logging.getLogger(__name__)
 # Standardized processor logger for consistent output
 log = get_processor_logger(__name__)
+
+
+def _is_unpacked(export: Path) -> bool:
+    """Whether a folder has the chat history, at the top or in messages/."""
+    return any(
+        all((folder / "json" / name).is_file() for name in snapchat_zips.HISTORIES)
+        for folder in (export, export / "messages")
+    )
 
 
 class SnapchatMessagesProcessor(ProcessorBase):
@@ -87,7 +97,8 @@ class SnapchatMessagesProcessor(ProcessorBase):
             ):
                 return True
 
-            return False
+            # Snapchat's zips, the way they are downloaded
+            return snapchat_zips.has_messages(input_path)
 
         except Exception as e:
             log.detection_failed("Snapchat Messages", e)
@@ -131,26 +142,8 @@ class SnapchatMessagesProcessor(ProcessorBase):
 
         # Check for raw export structure - must match detect() criteria
         # Raw exports have json/chat_history.json + json/snap_history.json
-        def _has_raw_json_structure(base_path: Path) -> bool:
-            json_dir = base_path / "json"
-            if json_dir.exists() and json_dir.is_dir():
-                chat_history = json_dir / "chat_history.json"
-                snap_history = json_dir / "snap_history.json"
-                if chat_history.exists() and snap_history.exists():
-                    return True
-            return False
-
-        # Check direct structure
-        if _has_raw_json_structure(input_path):
-            return True
-
-        # Check consolidated structure (messages/ subdirectory)
-        messages_subdir = input_path / "messages"
-        if messages_subdir.exists() and messages_subdir.is_dir():
-            if _has_raw_json_structure(messages_subdir):
-                return True
-
-        return False
+        # They can be at the top, in messages/ or in Snapchat's zips
+        return _is_unpacked(input_path) or snapchat_zips.has_messages(input_path)
 
     @staticmethod
     def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
@@ -159,6 +152,14 @@ class SnapchatMessagesProcessor(ProcessorBase):
         cache_path = Path(cache_dir)
         threads = kwargs.get("threads")
         username_override = None
+
+        if not _is_unpacked(input_path) and snapchat_zips.has_messages(input_path):
+            # The files are read until the end of the processing, so they stay in the
+            # cache folder. The name of the export has the username
+            unpacked = cache_path / "unpacked" / input_path.name
+            shutil.rmtree(unpacked, ignore_errors=True)
+            snapchat_zips.unpack_messages(input_path, unpacked)
+            input_path = unpacked
 
         # Check for consolidated export structure (messages/chat_media/)
         # If found, preprocess from the messages/ subdirectory

@@ -616,8 +616,10 @@ class RunManager:
         except ExportError:
             return [], "export_unavailable"
         free = self.free_space()
-        # The output has a copy of every file
-        if free is not None and sum(map(self.exports.size, paths)) > free:
+        # The output has a copy of every file, and zips are unpacked first
+        if free is not None and free < sum(
+            self.exports.size(p) + self.exports.unpacked_size(p) for p in paths
+        ):
             return [], "not_enough_space"
         return paths, None
 

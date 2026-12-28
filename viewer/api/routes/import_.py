@@ -1,6 +1,7 @@
 """Import endpoints for managing the import pipeline."""
 
 import logging
+import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional, List
@@ -14,6 +15,7 @@ from viewer.db.enums import ImportStatus
 from viewer.pipeline.coordinator import ImportCoordinator
 from viewer.pipeline.history import ImportHistoryManager
 from viewer.processors.registry import get_registry
+from viewer.processors.snapchat import unpacked_exports_folder
 
 from viewer.api.dependencies import get_import_coordinator, get_import_history
 
@@ -201,6 +203,8 @@ def clear_data(
                     Path(f"{db_path}{suffix}").unlink(missing_ok=True)
                 coordinator.reset_caches()
                 init_database(db_path)
+            # Only copies: the zips they are from are in the import folder
+            shutil.rmtree(unpacked_exports_folder(), ignore_errors=True)
         except TimeoutError as e:
             raise HTTPException(
                 status_code=503,

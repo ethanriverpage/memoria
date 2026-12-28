@@ -101,6 +101,14 @@ class TestSpace:
         one = wait_until_over(manager, manager.create(names[:1]))
         assert (both["reason"], one["state"]) == ("not_enough_space", "succeeded")
 
+    def test_zips_need_space_to_be_unpacked(
+        self, manager, folders, set_free, monkeypatch
+    ):
+        monkeypatch.setattr(manager.exports, "unpacked_size", lambda path: 600)
+        set_free(1000)
+        run = manager.create([self.export(folders, "a", 600)])
+        assert wait_until_over(manager, run)["reason"] == "not_enough_space"
+
     def test_checked_when_it_starts(self, manager, folders, set_free):
         first = manager.create([folders.export("a", "slow")])
         second = manager.create([self.export(folders, "b", 1000)])

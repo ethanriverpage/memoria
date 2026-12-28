@@ -91,19 +91,17 @@ snapchat-username-20251122/
 - Run processing overnight for very large exports
 - Consider processing in batches if time-constrained
 
-## Snapchat Memories Must Be Organized by Hand
+## Snapchat Exports Need All of Their ZIP Files
 
-**Gotcha**: Memoria can't read Snapchat's Memories export as it arrives.
+**Gotcha**: Snapchat splits large exports into several ZIP files.
 
-**Why it matters**: You need to arrange the files and write a `metadata.json` file before Memoria can process them.
-
-**The reason**: Snapchat's layout differs from the one Memoria expects. Automation is planned but not yet implemented.
+**Why it matters**: Memoria can only process what is in the folder. If a ZIP file is missing, so are its photos and videos.
 
 **What to do**:
 
-- Download all your Memories at once from the export's `index.html` page if they aren't already in the ZIP
-- Organize the files into the expected `media/` and `overlays/` structure
-- See [Snapchat Export](Snapchat-Export) for structure requirements
+- Put all ZIP files of an export into one folder, without unpacking them
+- Look for a warning about Memories that are not in the ZIP files. Snapchat also leaves out some itself
+- See [Snapchat Export](Snapchat-Export) for the name of the folder
 
 ## iMessage Exports Require Database Access
 

@@ -102,3 +102,15 @@ def test_stats_include_attachment_count(client, tmp_path):
 
     assert response.json()["total_attachments"] == 1
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_clear_deletes_unpacked_zips_only(client, tmp_path):
+    from viewer.processors.snapchat import unpacked_exports_folder
+
+    other = tmp_path / "import/snapchat/export/mydata~1.zip"
+    for path in (unpacked_exports_folder() / "export/photo.jpg", other):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    assert client.post("/api/import/clear", json={}).status_code == 200
+    assert not unpacked_exports_folder().exists()
+    assert other.is_file()

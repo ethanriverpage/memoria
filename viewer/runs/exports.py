@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Type
 
+from common.preprocess import snapchat_zips
 from common.runs.registry import load_all_processors
 from common.upload.targets import possible_albums
 from processors.base import ProcessorBase
@@ -77,6 +78,11 @@ class ExportFolder:
                 except OSError:  # Such as a link to a file that is gone
                     continue
         return size
+
+    @staticmethod
+    def unpacked_size(path: Path) -> int:
+        """Return how many bytes the zips of an export need while a run reads them."""
+        return snapchat_zips.unpacked_size(path)
 
     def processors(self, name: str) -> List[str]:
         """List the processors that recognize an export."""
