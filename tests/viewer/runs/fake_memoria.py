@@ -27,8 +27,28 @@ while True:
 """
 
 
+def upload_only(args) -> int:
+    """The file "upload-mode" in the output says what to do."""
+    assert "-o" not in args and "--skip-upload" not in args
+    output = Path(args[1])
+    mode = output / "upload-mode"
+    mode = mode.read_text() if mode.exists() else "ok"
+    events = JsonlEvents(args[args.index("--events-file") + 1], os.environ["MEMORIA_RUN_ID"])
+    events.emit("run_started", mode="upload_only", exports=[output.name], upload=True)
+    events.emit("upload_started", album="iMessage/x", processor=None, files=1)
+    while mode == "slow" and not (output / "continue").exists():
+        time.sleep(0.05)
+    status = "failed" if mode == "fails" else "succeeded"
+    events.emit("upload_finished", album="iMessage/x", processor=None, status=status)
+    failed = int(mode == "fails")
+    events.emit("run_finished", status=status, reason=None, uploads_failed=failed)
+    return failed
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args[0] == "--upload-only":
+        return upload_only(args)
     export = Path(args[1] if args[0] == "--originals" else args[0])
     if args[0] == "--originals":
         export = sorted(export.iterdir())[0]
@@ -47,9 +67,13 @@ def main() -> int:
     who = {"export": export.name, "processor": "P"}
     events.emit("run_started", exports=[export.name], upload=upload)
     events.emit("processor_started", **who)
-    (Path(args[args.index("-o") + 1]) / "file.jpg").write_text("x")
+    output = Path(args[args.index("-o") + 1])
+    (output / "file.jpg").write_text("x")
+    if upload:
+        (output / "iMessage/x/messages").mkdir(parents=True)
+        (output / "iMessage/x/messages/file.jpg").write_text("x")
     if mode == "set-aside":
-        issues = Path(args[args.index("-o") + 1]) / "iMessage/x/messages/issues"
+        issues = output / "iMessage/x/messages/issues"
         issues.mkdir(parents=True)
         entry = {"file_path": "a", "context": {"moved_to": "b"}}
         report = {"processor_name": "P", "failed_processing": [entry]}

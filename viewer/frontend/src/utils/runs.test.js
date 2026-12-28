@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  describeActivity, describeOutcome, describeStatus, explainOutcome, getRunName, groupProblems,
+  canUploadAgain, describeActivity, describeOutcome, describeStatus, explainOutcome,
+  getRunName, groupProblems,
 } from './runs.js';
 
 const makeRun = (fields = {}, progress = {}) => ({
@@ -56,7 +57,7 @@ test('files that were left out are never a full success', () => {
     'Processed 81 files and uploaded 76 of them to 1 album. 5 were left out because of problems.'
   );
   assert.deepEqual(
-    describeStatus(run), { label: 'Processed, uploaded, 5 left out', icon: 'alert' }
+    describeStatus(run), { label: 'Uploaded, 5 left out', icon: 'alert' }
   );
   const local = makeRun({ files_set_aside: 1 });
   assert.equal(
@@ -104,6 +105,51 @@ test('runs that did not finish', () => {
   const waiting = { state: 'cancelled', started_at: null, upload_result: 'not_attempted' };
   assert.equal(describeOutcome(makeRun(waiting)), 'The run was cancelled before it started.');
   assert.deepEqual(explainOutcome(makeRun({ ...waiting, upload_reason: 'run_not_finished' })), []);
+});
+
+test('uploading again', () => {
+  const failed = {
+    upload: true, upload_result: 'incomplete', upload_reason: 'upload_failed',
+    upload_again: { status: 'available', albums: ['x'] },
+  };
+  assert.ok(canUploadAgain(makeRun(failed)));
+  assert.match(explainOutcome(makeRun(failed))[0], /then upload again\.$/);
+  const later = (fields) => makeRun({ ...failed, later_upload: makeRun(fields) });
+  assert.ok(!canUploadAgain(later({ state: 'running' })));
+  assert.ok(!canUploadAgain(later({ upload_result: 'complete' })));
+  assert.ok(canUploadAgain(later({ state: 'failed', upload_result: 'incomplete' })));
+
+  const gone = makeRun({ ...failed, upload_again: { status: 'output_missing', albums: [] } });
+  assert.ok(!canUploadAgain(gone));
+  assert.match(explainOutcome(gone)[0], /then run this export again\.$/);
+  assert.match(explainOutcome(gone)[1], /no longer in the output folder/);
+  assert.ok(!canUploadAgain(makeRun({ upload_again: null })));
+});
+
+test('a run that only uploads', () => {
+  const uploads = [{ album: 'x', files: 76, status: 'succeeded' }];
+  const files = { succeeded: 0, failed: 0, total: 0 };
+  const make = (fields) => makeRun({ upload: true, upload_of: 'run_1', ...fields }, { files, uploads });
+  const done = make({ upload_result: 'complete' });
+  assert.equal(describeOutcome(done), 'Uploaded 76 files to 1 album.');
+  assert.deepEqual(describeStatus(done), { label: 'Uploaded', icon: 'check', tone: 'success' });
+  const some = make({ upload_result: 'complete', files_set_aside: 5 });
+  assert.equal(
+    describeOutcome(some),
+    'Uploaded 76 files to 1 album. 5 were left out because of problems.'
+  );
+  assert.deepEqual(describeStatus(some), { label: 'Uploaded, 5 left out', icon: 'alert' });
+  const failed = make({ state: 'failed', reason: 'upload_failed', upload_result: 'incomplete' });
+  assert.equal(describeOutcome(failed), 'The upload is incomplete.');
+  assert.equal(describeStatus(failed).label, 'Upload incomplete');
+  const refused = make({
+    state: 'failed', reason: 'immich_unavailable', upload_result: 'not_attempted',
+  });
+  assert.equal(describeOutcome(refused), 'Nothing was uploaded.');
+  assert.equal(describeStatus(refused).label, 'Not uploaded');
+  assert.equal(describeStatus(make({ state: 'running' })).label, 'Uploading');
+  const gone = make({ state: 'failed', reason: 'output_missing', started_at: null });
+  assert.equal(describeOutcome(gone), 'The upload could not start because the output is gone.');
 });
 
 test('unknown reasons still make a sentence', () => {

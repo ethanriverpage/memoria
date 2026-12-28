@@ -136,6 +136,12 @@ def cancel_run(run_id: RunId, manager: Manager) -> Dict[str, Any]:
     return manager.cancel(run_id)
 
 
+@router.post("/{run_id}/upload-again", status_code=201)
+def upload_again(run_id: RunId, manager: Manager) -> Dict[str, Any]:
+    """Add a run that uploads the output of this one again, without processing."""
+    return manager.upload_again(run_id)
+
+
 @router.get("/{run_id}/events")
 def get_events(
     run_id: RunId,

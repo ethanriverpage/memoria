@@ -17,6 +17,7 @@ Runs are off if one of these is missing, or with `--no-login`.
 - **New run** lists the exports. Folders that memoria doesn't recognize have no Run button.
 - Choose "Process only" or "Process and upload". Before an upload, the page lists the albums that can receive files. Photos that were already uploaded from another backup may appear twice.
 - If you choose several exports, each gets its own run, so that its files go to its own albums.
+- If a run was processed but not uploaded, **Upload again** sends its output to Immich without processing it again or making another copy. That is a new run, which links to the original one. It needs the output, so "Run again" is what is left if you deleted it.
 - A run shows its current step while it works, and then how it went. Open it from the list at any time, also on another device.
 
 ## How runs work
@@ -52,6 +53,8 @@ The upload has its own result, as memoria also succeeds if files were processed 
 
 ## API
 
+`upload_again` in a run is `null` if there is no reason to upload it again. Otherwise its `status` is `available` or `output_missing`. `upload_of` is the ID of the original run, and `later_upload` the newest run that uploaded the same output.
+
 All of it needs the login. Errors have a `code` and a `message` in `detail.error`.
 
 | Request | What it does |
@@ -62,5 +65,6 @@ All of it needs the login. Errors have a `code` and a `message` in `detail.error
 | `GET /api/runs?limit=&before=` | Runs, newest first. `before` is the last `id` of the previous page |
 | `GET /api/runs/{id}` | A run with its progress |
 | `POST /api/runs/{id}/cancel` | Cancels a run |
+| `POST /api/runs/{id}/upload-again` | Adds a run that uploads the output of this one again |
 | `GET /api/runs/{id}/events?since=&limit=` | [Events](Run-Events) after a position. Continue with `next` until `finished` |
 | `GET /api/runs/{id}/problems` | Number of problems for each reason |

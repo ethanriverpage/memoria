@@ -739,6 +739,13 @@ export async function startRun(exportName, upload) {
   }));
 }
 
+/** Upload the output of a run again, without processing. Returns the new run. */
+export async function uploadAgain(id) {
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/upload-again`, { method: 'POST' }
+  ));
+}
+
 export async function cancelRun(id) {
   return handleResponse(await fetch(
     `${API_BASE_URL}/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }

@@ -20,6 +20,7 @@ from typing import IO, Any, Dict, List, Optional, Set, Tuple
 from common.config.env import read_dotenv_file
 from common.runs.options import RUN_ID_VARIABLE, new_run_id
 from common.runs.registry import REPO_ROOT
+from common.runs.uploads import list_upload_only_albums
 from viewer.runs import store as states
 from viewer.runs.exports import ExportError, ExportFolder
 from viewer.runs.problems import count_set_aside, summarize_problems
@@ -45,6 +46,8 @@ MESSAGES = {
     "has free space and can be changed by memoria.",
     "not_enough_space": "There isn't enough free space in the output folder for a "
     "copy of this run's exports. Free up space, then start it again.",
+    "output_missing": "The output is no longer in the output folder. Run the export "
+    "again.",
     "exports_failed": "Check that the export is complete and not damaged, then start "
     "it again.",
     "input_not_found": "An export is no longer available. Check the exports folder.",
@@ -53,6 +56,14 @@ MESSAGES = {
     "unexpected_error": "memoria stopped because of an unexpected error. Run the same "
     "export from the command line to see the details.",
 }
+
+
+# Results of an upload after which there is nothing to upload again
+_NOTHING_TO_UPLOAD = (
+    "no_upload_targets",
+    "no_processor_matched",
+    "processor_not_in_export",
+)
 
 
 class RunError(Exception):
@@ -181,13 +192,8 @@ class RunManager:
         names = list(dict.fromkeys(names))
         if not names:
             raise RunError(422, "NO_EXPORTS", "Choose at least one export.")
-        if upload and not self.immich_configured():
-            raise RunError(
-                409,
-                "IMMICH_NOT_CONFIGURED",
-                "Immich is not configured. Set IMMICH_INSTANCE_URL and "
-                "IMMICH_API_KEY, or process without uploading.",
-            )
+        if upload:
+            self._require_immich()
         for name in names:
             try:
                 self.exports.resolve(name)
@@ -202,6 +208,72 @@ class RunManager:
         self._wake.set()
         return result
 
+    def upload_again(self, id: str) -> Dict[str, Any]:
+        """Add a run that uploads the output of an earlier one, without processing.
+
+        Raises:
+            RunError: If the run has nothing to upload again, or Immich is not configured
+        """
+        self._require_immich()
+        with self._lock:
+            run = self._find(id)
+        state = self._upload_again(run)
+        if state is None:
+            raise RunError(
+                409,
+                "NOTHING_TO_UPLOAD_AGAIN",
+                "The output of this run can't be uploaded again. Run the export again "
+                "if files are missing in Immich.",
+            )
+        if state["status"] == "output_missing":
+            raise RunError(409, "OUTPUT_MISSING", MESSAGES["output_missing"])
+        original = run.upload_of or run.id
+        with self._lock:
+            later = self._db.last_upload_of(original)
+            if later and not later.is_over:
+                raise RunError(
+                    409, "ALREADY_UPLOADING", "This output is already being uploaded."
+                )
+            new = self._db.add(new_run_id(), run.exports, True, run.output, original)
+            result = self._describe(new)
+        self._wake.set()
+        return result
+
+    def _upload_again(self, run: Run) -> Optional[Dict[str, Any]]:
+        """Say whether the output of a run can be uploaded again.
+
+        Returns:
+            None if there is no reason to. Otherwise status is "available" with the
+            albums, or "output_missing".
+        """
+        # An upload can only start from output that was processed completely
+        is_processed = run.state == states.SUCCEEDED or (run.upload_of and run.is_over)
+        if (
+            not is_processed
+            or run.upload_result not in ("incomplete", "not_attempted")
+            or run.upload_reason in _NOTHING_TO_UPLOAD
+        ):
+            return None
+        output = self._output / run.output
+        if any(output.glob("*_consolidated")):
+            # Exports that were processed together: the folder doesn't say which album
+            # they belong to, so --upload-only leaves it out without an error
+            return None
+        albums = list_upload_only_albums(output)
+        return {
+            "status": "available" if albums else "output_missing",
+            "albums": albums,
+        }
+
+    def _require_immich(self) -> None:
+        if not self.immich_configured():
+            raise RunError(
+                409,
+                "IMMICH_NOT_CONFIGURED",
+                "Immich is not configured. Set IMMICH_INSTANCE_URL and "
+                "IMMICH_API_KEY, or process without uploading.",
+            )
+
     def recent(self, limit: int, before: Optional[str] = None) -> List[Dict[str, Any]]:
         """List runs, newest first. before is the ID of the last run of a page."""
         with self._lock:
@@ -209,11 +281,18 @@ class RunManager:
             return [self._describe(run) for run in self._db.recent(limit, number)]
 
     def get(self, id: str) -> Dict[str, Any]:
-        """Return a run with its progress."""
+        """Return a run with its progress, and what became of its upload."""
         with self._lock:
             run = self._find(id)
             progress = run.progress or self._follow(run).to_dict()
-            return {**self._describe(run), "progress": progress}
+            result = {**self._describe(run), "progress": progress}
+            later = self._db.last_upload_of(run.upload_of or run.id)
+            if later and later.number > run.number:
+                result["later_upload"] = self._describe(later)
+            else:
+                result["later_upload"] = None
+        result["upload_again"] = self._upload_again(run)
+        return result
 
     def cancel(self, id: str) -> Dict[str, Any]:
         """Cancel a run. One that has started needs a moment to stop.
@@ -290,6 +369,7 @@ class RunManager:
             "state": run.state,
             "exports": run.exports,
             "upload": run.upload,
+            "upload_of": run.upload_of,
             "upload_result": run.upload_result,
             "upload_reason": run.upload_reason,
             "files_set_aside": _set_aside(run) or 0,
@@ -303,6 +383,7 @@ class RunManager:
             "output": run.output if run.started_at else None,
             "output_is_partial": run.started_at is not None
             and run.is_over
+            and not run.upload_of
             and run.state != states.SUCCEEDED,
         }
 
@@ -350,6 +431,11 @@ class RunManager:
 
     def _look_at_exports(self, run: Run) -> Tuple[List[Path], Optional[str]]:
         """Return the folders of the exports, or the reason why they can't be used."""
+        if run.upload_of:
+            # Neither the exports nor more space are needed
+            if list_upload_only_albums(self._output / run.output):
+                return [], None
+            return [], "output_missing"
         try:
             paths = [self.exports.resolve(name) for name in run.exports]
         except ExportError:
@@ -364,14 +450,17 @@ class RunManager:
         """Start a queued run. Returns whether it is running now."""
         folder = self._folder / run.id
         output = self._output / run.output
-        try:
-            output.mkdir()
-        except OSError:
-            self._finish(run, states.FAILED, "output_not_writable")
-            return False
+        if not run.upload_of:
+            try:
+                output.mkdir()
+            except OSError:
+                self._finish(run, states.FAILED, "output_not_writable")
+                return False
         try:
             folder.mkdir(mode=0o700)
-            if len(paths) == 1:
+            if run.upload_of:
+                source = ["--upload-only", str(output)]
+            elif len(paths) == 1:
                 source = [str(paths[0])]
             else:
                 # The command line takes one export or a folder of exports
@@ -404,7 +493,9 @@ class RunManager:
 
     def _command(self, run: Run, source: List[str], output: Path) -> List[str]:
         command = [sys.executable, str(REPO_ROOT / "memoria.py"), *source]
-        command += ["-o", str(output), "-v"]
+        if not run.upload_of:
+            command += ["-o", str(output)]
+        command.append("-v")
         command += ["--events-file", str(self._events_file(run))]
         if self._env_file:
             command += ["--env-file", str(self._env_file)]
@@ -481,6 +572,11 @@ class RunManager:
             if state == states.INTERRUPTED:
                 reason = "stopped_from_outside"
             elif state == states.FAILED:
+                if run.upload_of:
+                    # Only uploads can fail here, and they have their own result
+                    reason = reason or "upload_failed"
+                    if reason == "input_not_found":
+                        reason = "output_missing"
                 reason = reason or "exports_failed"
             self._finish(run, state, reason)
         elif not self._seen_alive:

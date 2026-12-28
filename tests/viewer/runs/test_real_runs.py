@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import requests
@@ -130,6 +131,54 @@ def test_refused_key_is_not_a_success(make_real, tmp_path, monkeypatch):
         "not_attempted",
         "immich_auth_failed",
     )
+
+
+def test_upload_again_sends_the_same_files(
+    folders, make_real, tmp_path, monkeypatch
+):
+    """The albums come from the folders of the output, not from the exports."""
+    calls, broken = tmp_path / "calls", tmp_path / "broken"
+    broken.touch()
+    put_immich_in_path(
+        tmp_path,
+        monkeypatch,
+        f'[ $1 = upload ] || exit 0\necho "$*" >> {calls}\n[ ! -e {broken} ]',
+    )
+    monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("IMMICH_API_KEY", KEY)
+    monkeypatch.setenv("IMMICH_TAG_PLATFORMS", "false")
+    names = [n for n in NAMES if n != "imessage-mac-20251202"]
+    names.append("instagram-alexrivera-20251007")
+    copy_sample_exports(folders.exports, names[-1:])
+    manager = make_real()
+    first = wait_until_over(manager, manager.create(names, upload=True), 90)
+    assert (first["state"], first["upload_result"]) == ("succeeded", "incomplete")
+
+    def files():
+        return sorted(str(p) for p in folders.output.rglob("*"))
+
+    def sent():
+        """Return the files that went to each album."""
+        albums = {}
+        for line in calls.read_text().splitlines():
+            _, _, album, *_, folder = line.split()
+            assert album not in albums
+            found = [p for p in Path(folder).rglob("*") if p.is_file()]
+            albums[album] = sorted(str(p) for p in found if "issues" not in p.parts)
+        return albums
+
+    before, expected = files(), sent()
+    assert "iMessage/iph13p" in expected and all(expected.values())
+    calls.unlink()
+    again = wait_until_over(manager, manager.upload_again(first["id"]), 60)
+    assert (again["state"], again["upload_result"]) == ("failed", "incomplete")
+    calls.unlink()
+    broken.unlink()
+    again = wait_until_over(manager, manager.upload_again(again["id"]), 60)
+    assert (again["state"], again["upload_result"]) == ("succeeded", "complete")
+    assert again["files_set_aside"] == first["files_set_aside"] > 0
+    assert sent() == expected
+    assert files() == before
 
 
 def test_same_files_as_the_command_line(folders, exports, make_real, tmp_path):

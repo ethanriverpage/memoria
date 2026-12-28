@@ -7,6 +7,11 @@ import Notice from '../ui/Notice';
 import styles from '../../styles/Runs.module.css';
 
 function describeConsequence(run) {
+  if (run.upload_of) {
+    return run.state === 'queued'
+      ? "It hasn't started yet, so nothing was uploaded by it."
+      : 'Files that are already in Immich stay there. You can upload the rest later.';
+  }
   if (run.state === 'queued') return "It hasn't started yet, so there is no output.";
   const kept = 'The files made so far stay in the output folder, but they are only a part.';
   return run.upload ? `${kept} Files that are already in Immich stay there.` : kept;

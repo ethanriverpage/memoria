@@ -93,6 +93,11 @@ function Runs({ status, watching, visits, runId, showExports, onOpen }) {
           key={runId}
           runId={runId}
           watching={watching}
+          canUpload={status.immich_configured}
+          onUploading={(run) => {
+            refresh();
+            open({ run: run.id });
+          }}
           canRunAgain={(run) => findExports(run).every((item) => item?.processors.length)}
           onRunAgain={(run) => setStarting({
             exports: findExports(run), defaultUpload: run.upload,

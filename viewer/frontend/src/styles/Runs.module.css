@@ -149,8 +149,15 @@
   text-wrap: pretty;
 }
 
-.again {
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 14px;
+}
+
+.link {
+  color: var(--accent-text);
 }
 
 .message {

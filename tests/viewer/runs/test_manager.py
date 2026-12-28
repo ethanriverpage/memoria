@@ -216,6 +216,115 @@ class TestEnd:
         assert page.finished
 
 
+class TestUploadAgain:
+    @pytest.fixture
+    def failed(self, manager, folders, monkeypatch):
+        """A run that was processed but not uploaded."""
+        monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://127.0.0.1:9")
+        monkeypatch.setenv("IMMICH_API_KEY", "k")
+        run = manager.create([folders.export("a", "upload-fails")], True)
+        return wait_until_over(manager, run)
+
+    def test_uses_the_same_output(self, manager, folders, failed, monkeypatch):
+        assert failed["upload_again"] == {
+            "status": "available",
+            "albums": ["iMessage/x"],
+        }
+        # Neither the export nor more space are needed
+        shutil.rmtree(folders.exports / "a")
+        monkeypatch.setattr(manager, "free_space", lambda: 0)
+        run = manager.upload_again(failed["id"])
+        assert (run["upload_of"], run["exports"]) == (failed["id"], ["a"])
+        run = wait_until_over(manager, run)
+        assert (run["state"], run["upload_result"]) == ("succeeded", "complete")
+        assert (run["output"], run["upload_again"]) == (failed["output"], None)
+        assert [p.name for p in folders.output.iterdir()] == [failed["output"]]
+        original = manager.get(failed["id"])
+        assert original["later_upload"]["id"] == run["id"]
+        assert original["upload_result"] == "incomplete"  # What happened then
+        assert run["later_upload"] is None
+
+    def test_can_fail_again(self, manager, folders, failed):
+        mode = folders.output / failed["output"] / "upload-mode"
+        mode.write_text("fails")
+        second = wait_until_over(manager, manager.upload_again(failed["id"]))
+        assert (second["state"], second["reason"]) == ("failed", "upload_failed")
+        assert second["upload_result"] == "incomplete"
+        assert not second["output_is_partial"]
+        mode.unlink()
+        third = wait_until_over(manager, manager.upload_again(second["id"]))
+        assert (third["state"], third["upload_of"]) == ("succeeded", failed["id"])
+
+    def test_one_at_a_time_and_cancel(self, manager, folders, failed):
+        (folders.output / failed["output"] / "upload-mode").write_text("slow")
+        run = manager.upload_again(failed["id"])
+        wait_for(lambda: manager.get(run["id"])["progress"]["uploads"])
+        with pytest.raises(RunError) as error:
+            manager.upload_again(failed["id"])
+        assert error.value.code == "ALREADY_UPLOADING"
+        manager.cancel(run["id"])
+        run = wait_until_over(manager, run)
+        assert (run["state"], run["upload_result"]) == ("cancelled", "incomplete")
+        assert run["upload_again"]["status"] == "available"
+        assert not run["output_is_partial"]
+
+    @pytest.mark.parametrize("emptied", [True, False])
+    def test_output_is_gone(self, manager, folders, failed, emptied):
+        first = manager.create([folders.export("b", "slow")])
+        waiting = manager.upload_again(failed["id"])
+        output = folders.output / failed["output"]
+        shutil.rmtree(output)
+        if emptied:
+            output.mkdir()
+        (folders.exports / "b/continue").touch()
+        wait_until_over(manager, first)
+        run = wait_until_over(manager, waiting)
+        assert (run["state"], run["reason"]) == ("failed", "output_missing")
+        assert "again" in run["message"]
+        assert output.exists() == emptied  # It isn't made again
+        assert manager.get(failed["id"])["upload_again"]["status"] == "output_missing"
+        with pytest.raises(RunError) as error:
+            manager.upload_again(failed["id"])
+        assert error.value.code == "OUTPUT_MISSING"
+
+    def test_only_after_processing_without_upload(self, manager, folders, failed):
+        cancelled = manager.create([folders.export("slow", "slow")], True)
+        wait_until_working(manager, cancelled)
+        manager.cancel(cancelled["id"])
+        for run in (
+            cancelled,
+            manager.create([folders.export("local")]),
+            manager.create([folders.export("fine")], True),
+            manager.create([folders.export("fails", "fails")], True),
+        ):
+            assert wait_until_over(manager, run)["upload_again"] is None
+            with pytest.raises(RunError) as error:
+                manager.upload_again(run["id"])
+            assert error.value.code == "NOTHING_TO_UPLOAD_AGAIN"
+
+    def test_not_for_exports_that_were_processed_together(
+        self, manager, folders, failed
+    ):
+        """--upload-only would leave their files out and still succeed."""
+        (folders.output / failed["output"] / "imessage_consolidated").mkdir()
+        assert manager.get(failed["id"])["upload_again"] is None
+        with pytest.raises(RunError):
+            manager.upload_again(failed["id"])
+
+    def test_needs_immich(self, manager, failed, monkeypatch):
+        monkeypatch.delenv("IMMICH_API_KEY")
+        with pytest.raises(RunError) as error:
+            manager.upload_again(failed["id"])
+        assert error.value.code == "IMMICH_NOT_CONFIGURED"
+
+    def test_database_from_before(self, manager, make_manager, folders, failed):
+        manager._db._db.execute("ALTER TABLE runs DROP COLUMN upload_of")
+        manager.stop()
+        manager = make_manager()
+        run = wait_until_over(manager, manager.upload_again(failed["id"]))
+        assert run["upload_of"] == failed["id"]
+
+
 class TestCancel:
     def test_waiting_run(self, manager, folders):
         first = manager.create([folders.export("a", "slow")])

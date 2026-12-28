@@ -6,8 +6,8 @@ import { useRun } from '../../hooks/useRuns';
 import { formatDateShort, formatMessageTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  describeActivity, describeOutcome, describeStatus, explainOutcome, getRunName, groupProblems,
-  isActive, isUploadProblem,
+  canUploadAgain, describeActivity, describeOutcome, describeStatus, explainOutcome, getRunName,
+  groupProblems, isActive, isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
@@ -17,6 +17,7 @@ import ProgressCard from '../ui/ProgressCard';
 import { ErrorState, ListSkeleton } from '../ui/StateView';
 import CancelRunDialog from './CancelRunDialog';
 import { StatusIcon } from './RunStatus';
+import UploadAgainDialog from './UploadAgainDialog';
 import styles from '../../styles/Runs.module.css';
 
 const formatTime = (date) => `${formatDateShort(date)}, ${formatMessageTime(date)}`;
@@ -141,7 +142,7 @@ function ProblemGroup({ run }) {
   }
   if (!data) return null;
   if (!data.total && !warnings.length) {
-    return run.state === 'succeeded' && (
+    return run.state === 'succeeded' && !isUploadProblem(run) && (
       <Group title="Problems"><Row label="No problems with any file" /></Group>
     );
   }
@@ -169,12 +170,25 @@ function ProblemGroup({ run }) {
   );
 }
 
+function describeTask(run) {
+  if (run.upload_of) return 'Upload again';
+  return run.upload ? 'Process and upload' : 'Process only';
+}
+
+/** Leads to another run of the same output. */
+function RunLink({ id, children }) {
+  return <a className={styles.link} href={`#runs?run=${id}`}>{children}</a>;
+}
+
 function FactsGroup({ run }) {
   const { files } = run.progress;
   return (
     <Group title="Details">
       {run.exports.length > 1 && <Row label="Exports" detail={run.exports.join(', ')} />}
-      <Row label="Task" value={run.upload ? 'Process and upload' : 'Process only'} />
+      <Row label="Task" value={describeTask(run)} />
+      {run.upload_of && (
+        <Row label="Uploads the output of" value={<RunLink id={run.upload_of}>The original run</RunLink>} />
+      )}
       {run.started_at && <Row label="Started" value={formatTime(run.started_at)} />}
       {run.started_at && run.finished_at && (
         <Row
@@ -199,12 +213,17 @@ function FactsGroup({ run }) {
  *
  * @param {string} runId
  * @param {boolean} watching - Whether the user can see it
+ * @param {boolean} canUpload - Whether Immich is configured
+ * @param {function} onUploading - Called with the new run that uploads this one again
  * @param {Function} onRunAgain - Called with the run. Missing if its export is gone.
  * @param {function} onChange - Called when the run changed its state
  */
-function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack }) {
+function RunDetail({
+  runId, watching, canUpload, canRunAgain, onRunAgain, onUploading, onChange, onBack,
+}) {
   const { run, error, connectionLost, refresh } = useRun(runId, watching);
   const [cancelling, setCancelling] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const headingRef = useRef(null);
 
   const phase = run && (isActive(run) ? 'active' : 'over');
@@ -240,6 +259,7 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
     const isDone = run.state === 'succeeded' && !isUploadProblem(run);
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';
+    else if (run.state === 'running' && run.upload_of) headline = 'Uploading';
     else if (run.state === 'running' && run.upload) headline = 'Processing and uploading';
     if (!active) headline = describeOutcome(run);
 
@@ -253,8 +273,21 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
               <span dir="auto">{getRunName(run)}</span>, {formatTime(run.created_at)}
             </p>
             {explanations.map((text) => <p key={text} className={styles.explanation}>{text}</p>)}
-            {!active && !isDone && canRunAgain(run) && (
-              <Button className={styles.again} onClick={() => onRunAgain(run)}>Run again</Button>
+            {run.later_upload && (
+              <p className={styles.explanation}>
+                {isActive(run.later_upload) ? 'It is being uploaded again. ' : 'It was uploaded again later. '}
+                <RunLink id={run.later_upload.id}>
+                  {describeStatus(run.later_upload).label}
+                </RunLink>
+              </p>
+            )}
+            {!active && !isDone && (
+              <div className={styles.actions}>
+                {canUploadAgain(run) && (
+                  <Button variant="primary" onClick={() => setUploading(true)}>Upload again</Button>
+                )}
+                {canRunAgain(run) && <Button onClick={() => onRunAgain(run)}>Run again</Button>}
+              </div>
             )}
           </div>
         </div>
@@ -266,6 +299,14 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
         <UploadGroup uploads={run.progress.uploads} />
         <ProcessorGroup run={run} />
         <FactsGroup run={run} />
+        {uploading && (
+          <UploadAgainDialog
+            run={run}
+            canUpload={canUpload}
+            onStarted={onUploading}
+            onClose={() => setUploading(false)}
+          />
+        )}
         {cancelling && (
           <CancelRunDialog run={run} refresh={refresh} onClose={handleCancelClosed} />
         )}

@@ -415,6 +415,18 @@ def _build_upload_only_targets(upload_path: Path) -> list[tuple[str, str]]:
     return _scan_platform_username_service_structure(upload_path)
 
 
+def list_upload_only_albums(output: Path) -> list[str]:
+    """List the albums that --upload-only would upload a processed output to."""
+    try:
+        targets = _build_upload_only_targets(output)
+        patterns = _ignore_patterns()
+        return [
+            album for path, album in targets if _collect_upload_files(Path(path), patterns)
+        ]
+    except OSError:
+        return []
+
+
 def upload_only_mode(
     upload_path: Path,
     immich_url: str,

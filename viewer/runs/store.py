@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS runs (
     exports TEXT NOT NULL,
     upload INTEGER NOT NULL,
     output TEXT NOT NULL,
+    upload_of TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
@@ -64,6 +65,7 @@ class Run:
     upload_reason: Optional[str] = None
     events_end: Optional[int] = None  # Position in the events where the run ended
     progress: Optional[Dict[str, Any]] = None
+    upload_of: Optional[str] = None  # ID of the run whose output is uploaded again
 
     @property
     def is_over(self) -> bool:
@@ -84,18 +86,29 @@ class RunStore:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
+        if "upload_of" not in columns:  # From before there was "Upload again"
+            self._db.execute("ALTER TABLE runs ADD COLUMN upload_of TEXT")
 
     def close(self) -> None:
         with self._lock:
             self._db.close()
 
-    def add(self, id: str, exports: List[str], upload: bool, output: str) -> Run:
+    def add(
+        self,
+        id: str,
+        exports: List[str],
+        upload: bool,
+        output: str,
+        upload_of: Optional[str] = None,
+    ) -> Run:
         """Add a run to the end of the queue."""
         with self._lock:
             self._db.execute(
-                "INSERT INTO runs (id, state, exports, upload, output, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (id, QUEUED, json.dumps(exports), upload, output, now()),
+                "INSERT INTO runs"
+                " (id, state, exports, upload, output, upload_of, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (id, QUEUED, json.dumps(exports), upload, output, upload_of, now()),
             )
             run = self.get(id)
             assert run is not None
@@ -123,6 +136,11 @@ class RunStore:
             RUNNING,
             RUNNING,
         )
+
+    def last_upload_of(self, id: str) -> Optional[Run]:
+        """Return the newest run that uploads the output of a run again."""
+        runs = self._select("WHERE upload_of = ? ORDER BY number DESC LIMIT 1", id)
+        return runs[0] if runs else None
 
     def recent(self, limit: int, before: Optional[int] = None) -> List[Run]:
         """List runs, newest first."""

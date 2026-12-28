@@ -5,6 +5,7 @@ import { Button } from '../ui/Button';
 import Dialog from '../ui/Dialog';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
+import UploadTarget from './UploadTarget';
 import styles from '../../styles/Runs.module.css';
 
 /**
@@ -106,21 +107,10 @@ function StartRunDialog({
       </Group>
       {upload && (
         <>
-          <Notice tone="warning">
-            Photos that were already uploaded from another backup may appear twice.
-          </Notice>
-          <Group
-            title={albums.length === 1 ? 'Files go to this album' : 'Files go to these albums'}
+          <UploadTarget
+            albums={albums}
             footer={albums.length > 1 && 'An album is left out if there are no files for it.'}
-          >
-            <Row
-              label={
-                <ul className={styles.albums}>
-                  {albums.map((album) => <li key={album} dir="auto">{album}</li>)}
-                </ul>
-              }
-            />
-          </Group>
+          />
         </>
       )}
       {error && <Notice tone="error">{error}</Notice>}

@@ -207,6 +207,8 @@ class RunProgress:
         codes = {w.get("code") for w in self.warnings}
         finished = self.finished or {}
         if not self.uploads:
+            if finished.get("reason") == "nothing_to_upload":
+                return "not_attempted", "no_upload_targets"
             for code in (*_UPLOAD_OFF, *_UPLOAD_GAPS, "no_upload_targets"):
                 if code in codes:
                     return "not_attempted", code

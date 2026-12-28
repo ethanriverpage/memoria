@@ -50,6 +50,7 @@ REQUESTS = [
     ("POST", "/api/runs"),
     ("GET", "/api/runs/run_0123456789ab"),
     ("POST", "/api/runs/run_0123456789ab/cancel"),
+    ("POST", "/api/runs/run_0123456789ab/upload-again"),
     ("GET", "/api/runs/run_0123456789ab/events"),
     ("GET", "/api/runs/run_0123456789ab/problems"),
 ]
@@ -129,6 +130,8 @@ def test_unknown_run(client, id):
     for path in ("", "/events", "/problems"):
         assert client.get(f"/api/runs/{id}{path}").status_code in (404, 422)
     assert client.post(f"/api/runs/{id}/cancel").status_code in (404, 422)
+    response = client.post(f"/api/runs/{id}/upload-again")
+    assert response.status_code in (404, 409, 422)
 
 
 def test_upload_needs_immich(client, folders, monkeypatch):
@@ -146,6 +149,21 @@ def test_upload_needs_immich(client, folders, monkeypatch):
         "message": None,
         "immich_configured": True,
     }
+
+
+def test_upload_again(client, manager, folders, monkeypatch):
+    monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://immich.invalid")
+    monkeypatch.setenv("IMMICH_API_KEY", "FAKE-SECRET-KEY")
+    folders.export("a", "upload-fails")
+    run = client.post("/api/runs", json={"exports": ["a"], "upload": True}).json()
+    wait_until_over(manager, run)
+    url = f"/api/runs/{run['id']}"
+    response = client.post(f"{url}/upload-again")
+    assert (response.status_code, response.json()["upload_of"]) == (201, run["id"])
+    wait_until_over(manager, response.json())
+    text = client.get(url).text + client.get(f"/api/runs/{response.json()['id']}").text
+    assert "FAKE-SECRET-KEY" not in text
+    assert str(folders.output) not in text
 
 
 def test_exports_folder_is_disconnected(client, manager, folders):

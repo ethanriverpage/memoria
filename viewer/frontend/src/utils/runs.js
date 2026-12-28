@@ -36,6 +36,7 @@ const UPLOAD_LABELS = {
 export function describeStatus(run) {
   const status = STATES[run.state];
   if (run.cancelling) return { ...status, label: 'Stopping' };
+  if (run.upload_of) return describeUploadStatus(run, status);
   const label = status.label + (UPLOAD_LABELS[run.upload_result] || '');
   // Files that were processed but not uploaded are not what was asked for
   if (run.state === 'succeeded' && isUploadProblem(run)) {
@@ -44,9 +45,28 @@ export function describeStatus(run) {
   // Neither a success nor a failure
   if (run.state === 'succeeded' && run.files_set_aside) {
     const count = run.files_set_aside.toLocaleString();
-    return { label: `${label}, ${count} ${run.upload ? 'left out' : 'set aside'}`, icon: 'alert' };
+    const done = run.upload ? 'Uploaded' : 'Processed';
+    return { label: `${done}, ${count} ${run.upload ? 'left out' : 'set aside'}`, icon: 'alert' };
   }
   return { ...status, label };
+}
+
+/** The same for a run that only uploads. */
+function describeUploadStatus(run, status) {
+  if (isActive(run)) {
+    return { ...status, label: run.state === 'queued' ? 'Waiting to upload' : 'Uploading' };
+  }
+  if (run.state === 'succeeded') {
+    return run.files_set_aside
+      ? { label: `Uploaded, ${run.files_set_aside.toLocaleString()} left out`, icon: 'alert' }
+      : { ...status, label: 'Uploaded' };
+  }
+  const result = run.upload_result === 'incomplete' ? 'upload incomplete' : 'not uploaded';
+  return {
+    ...status,
+    label: run.state === 'failed'
+      ? `${result[0].toUpperCase()}${result.slice(1)}` : `${status.label}, ${result}`,
+  };
 }
 
 const FAILURES = {
@@ -55,6 +75,7 @@ const FAILURES = {
   input_not_found: 'The run could not start because an export is missing',
   input_not_a_folder: 'The run could not start because an export is not a folder',
   output_not_writable: "The run could not start because the output folder can't be written",
+  output_missing: 'The upload could not start because the output is gone',
   not_enough_space: "The run could not start because there isn't enough free space",
   no_exports_found: 'The run found nothing to process',
   exports_failed: 'Some of the data could not be processed',
@@ -89,6 +110,18 @@ export function describeOutcome(run) {
 }
 
 function describeResult(run) {
+  if (run.upload_of) {
+    const { uploads } = run.progress;
+    if (run.state === 'succeeded') {
+      const uploaded = countUploaded(uploads);
+      const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
+      return `Uploaded ${uploaded === null ? 'the files' : plural(uploaded, 'file')} to ${albums}.`;
+    }
+    if (run.state === 'failed' && !FAILURES[run.reason]) {
+      return run.upload_result === 'incomplete'
+        ? 'The upload is incomplete.' : 'Nothing was uploaded.';
+    }
+  }
   const { files } = run.progress;
   const result = run.upload_result;
   if (run.state === 'succeeded') {
@@ -122,15 +155,15 @@ const SOME_FAILED = 'Files that could not be processed were not uploaded.';
 
 const UPLOAD_REASONS = {
   immich_not_configured:
-    'The address or key of Immich is missing. Set both where the site runs, then run this export again.',
+    'The address or key of Immich is missing. Set both where the site runs, then {retry}.',
   immich_cli_missing:
-    "The Immich command line tool isn't installed where the site runs. Install it, then run this export again.",
+    "The Immich command line tool isn't installed where the site runs. Install it, then {retry}.",
   immich_auth_failed:
-    'Immich refused the connection. Check that it is running and that its address and key are right, then run this export again.',
+    'Immich refused the connection. Check that it is running and that its address and key are right, then {retry}.',
   upload_failed:
-    'Immich reported an error. Check that it is running and has free space, then run this export again.',
-  uploads_unfinished: 'The upload took too long and was stopped. Run this export again.',
-  upload_not_attempted: 'Some processed files were not sent to Immich. Run this export again.',
+    'Immich reported an error. Check that it is running and has free space, then {retry}.',
+  uploads_unfinished: 'The upload took too long and was stopped. To finish it, {retry}.',
+  upload_not_attempted: 'Some processed files were not sent to Immich. To send them, {retry}.',
   processing_failed: SOME_FAILED,
   export_failed: SOME_FAILED,
   preprocessing_failed: SOME_FAILED,
@@ -140,15 +173,30 @@ const UPLOAD_REASONS = {
   no_upload_targets: NO_FILES,
 };
 
+/** Whether the output of a run can go to Immich without processing it again. */
+export function canUploadAgain(run) {
+  const later = run.later_upload;
+  const isSettled = later && (isActive(later) || later.upload_result === 'complete');
+  return run.upload_again?.status === 'available' && !isSettled;
+}
+
+function explainUpload(run) {
+  if (!run.started_at || !isUploadProblem(run)) return null;
+  const retry = run.upload_again?.status === 'available' ? 'upload again' : 'run this export again';
+  return UPLOAD_REASONS[run.upload_reason]?.replace('{retry}', retry);
+}
+
 /** What else to know about a finished run, and what to do next. */
 export function explainOutcome(run) {
-  const uploadReason = run.started_at && isUploadProblem(run) && UPLOAD_REASONS[run.upload_reason];
+  const uploadReason = explainUpload(run);
   return [
     run.message,
     // Goes without saying if nothing was uploaded at all
     (uploadReason !== SOME_FAILED || run.upload_result === 'incomplete') && uploadReason,
     run.files_set_aside > 0
       && 'Files with problems are in the "issues/failed-processing" folders of the output. They are never uploaded.',
+    run.upload_again?.status === 'output_missing' && run.reason !== 'output_missing'
+      && "The output is no longer in the output folder, so it can't be uploaded again. Run the export again to make a new one.",
     run.output_is_partial
       && 'The output is only partial. Its folder has what was made until then, so don\'t rely on it as a full copy.',
   ].filter(Boolean);
