@@ -15,7 +15,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any, Dict, List, Optional, Set
+from typing import IO, Any, Dict, List, Optional, Set, Tuple
 
 from common.config.env import read_dotenv_file
 from common.runs.options import RUN_ID_VARIABLE, new_run_id
@@ -43,6 +43,8 @@ MESSAGES = {
     "export_unavailable": "An export is no longer available. Check the exports folder.",
     "output_not_writable": "The output folder can't be written. Check that it exists, "
     "has free space and can be changed by memoria.",
+    "not_enough_space": "There isn't enough free space in the output folder for a "
+    "copy of this run's exports. Free up space, then start it again.",
     "exports_failed": "Part of the data could not be processed. See the problems of "
     "this run.",
     "input_not_found": "An export is no longer available. Check the exports folder.",
@@ -158,6 +160,13 @@ class RunManager:
         return bool(
             settings.get("IMMICH_INSTANCE_URL") and settings.get("IMMICH_API_KEY")
         )
+
+    def free_space(self) -> Optional[int]:
+        """Return the free bytes in the output folder, or None if it isn't known."""
+        try:
+            return shutil.disk_usage(self._output).free
+        except OSError:
+            return None
 
     def create(self, names: List[str], upload: bool = False) -> Dict[str, Any]:
         """Add a run to the queue.
@@ -314,21 +323,38 @@ class RunManager:
             if current:
                 self._check_run(current)
             self._delete_temporary_files()
-            for run in self._db.active():
-                if run.state == states.RUNNING:
-                    break
-                if self._launch(run):
-                    break
+        while not self._stopping:
+            with self._lock:
+                run = next(iter(self._db.active()), None)
+            if run is None or run.state == states.RUNNING:
+                return
+            # Large exports take a while to look through: requests don't wait for it
+            paths, problem = self._look_at_exports(run)
+            with self._lock:
+                run = self._find(run.id)
+                if run.state != states.QUEUED:  # Cancelled meanwhile
+                    continue
+                if problem:
+                    self._finish(run, states.FAILED, problem)
+                elif self._launch(run, paths):
+                    return
 
-    def _launch(self, run: Run) -> bool:
-        """Start a queued run. Returns whether it is running now."""
-        folder = self._folder / run.id
-        output = self._output / run.output
+    def _look_at_exports(self, run: Run) -> Tuple[List[Path], Optional[str]]:
+        """Return the folders of the exports, or the reason why they can't be used."""
         try:
             paths = [self.exports.resolve(name) for name in run.exports]
         except ExportError:
-            self._finish(run, states.FAILED, "export_unavailable")
-            return False
+            return [], "export_unavailable"
+        free = self.free_space()
+        # The output has a copy of every file
+        if free is not None and sum(map(self.exports.size, paths)) > free:
+            return [], "not_enough_space"
+        return paths, None
+
+    def _launch(self, run: Run, paths: List[Path]) -> bool:
+        """Start a queued run. Returns whether it is running now."""
+        folder = self._folder / run.id
+        output = self._output / run.output
         try:
             output.mkdir()
         except OSError:

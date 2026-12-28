@@ -1,10 +1,13 @@
 """The queue, cancelling, crashes and restarts."""
 
 import os
+import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,6 +68,74 @@ class TestQueue:
         run = wait_until_over(manager, manager.create([folders.export("a")]))
         assert (run["state"], run["reason"]) == ("failed", "output_not_writable")
         assert run["message"]
+
+
+class TestSpace:
+    @pytest.fixture
+    def set_free(self, monkeypatch):
+        def set_free(bytes):
+            usage = SimpleNamespace(free=bytes)
+            monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)
+
+        return set_free
+
+    def export(self, folders, name, size):
+        folders.export(name)
+        (folders.exports / name / "sub").mkdir()
+        (folders.exports / name / "sub/video.mp4").write_bytes(b"x" * size)
+        return name
+
+    def test_too_large(self, manager, folders, set_free):
+        set_free(1000)
+        run = manager.create([self.export(folders, "a", 1000)])  # And the mode file
+        run = wait_until_over(manager, run)
+        assert (run["state"], run["reason"]) == ("failed", "not_enough_space")
+        assert "free space" in run["message"]
+        assert not run["output_is_partial"]
+        assert list(folders.output.iterdir()) == []
+
+    def test_all_exports_of_a_run_count(self, manager, folders, set_free):
+        set_free(1000)
+        names = [self.export(folders, name, 600) for name in "ab"]
+        both = wait_until_over(manager, manager.create(names))
+        one = wait_until_over(manager, manager.create(names[:1]))
+        assert (both["reason"], one["state"]) == ("not_enough_space", "succeeded")
+
+    def test_checked_when_it_starts(self, manager, folders, set_free):
+        first = manager.create([folders.export("a", "slow")])
+        second = manager.create([self.export(folders, "b", 1000)])
+        third = manager.create([self.export(folders, "c", 10)])
+        set_free(100)
+        (folders.exports / "a/continue").touch()
+        assert wait_until_over(manager, first)["state"] == "succeeded"
+        assert wait_until_over(manager, second)["reason"] == "not_enough_space"
+        assert wait_until_over(manager, third)["state"] == "succeeded"
+
+    def test_can_be_cancelled_meanwhile(self, manager, folders, monkeypatch):
+        looking, go_on = threading.Event(), threading.Event()
+
+        def size(path):
+            looking.set()
+            assert go_on.wait(10)
+            return 1
+
+        monkeypatch.setattr(manager.exports, "size", size)
+        run = manager.create([folders.export("a")])
+        assert looking.wait(10)
+        assert manager.cancel(run["id"])["state"] == "cancelled"
+        go_on.set()
+        after = wait_until_over(manager, manager.create([folders.export("b")]))
+        assert after["state"] == "succeeded"
+        assert manager.get(run["id"])["started_at"] is None
+
+    def test_unknown_space(self, manager, folders, monkeypatch):
+        def fail(path):
+            raise OSError
+
+        monkeypatch.setattr(shutil, "disk_usage", fail)
+        run = wait_until_over(manager, manager.create([folders.export("a")]))
+        assert run["state"] == "succeeded"
+        assert manager.free_space() is None
 
 
 class TestEnd:

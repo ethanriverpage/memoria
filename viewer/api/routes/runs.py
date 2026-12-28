@@ -70,19 +70,21 @@ class StartRunRequest(BaseModel):
 
 @router.get("/status")
 def status(runs: Annotated[Any, Depends(_runs)]) -> Dict[str, Any]:
-    """Say whether runs can be used, and why not."""
+    """Say whether runs can be used, and why not. free_space is in bytes."""
     if isinstance(runs, RunsOff):
         return {
             "enabled": False,
             "reason": runs.code,
             "message": runs.message,
             "immich_configured": False,
+            "free_space": None,
         }
     return {
         "enabled": True,
         "reason": None,
         "message": None,
         "immich_configured": runs.immich_configured(),
+        "free_space": runs.free_space(),
     }
 
 

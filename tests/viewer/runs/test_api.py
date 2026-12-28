@@ -137,7 +137,8 @@ def test_upload_needs_immich(client, folders, monkeypatch):
     monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://immich.invalid")
     monkeypatch.setenv("IMMICH_API_KEY", "FAKE-SECRET-KEY")
     status = client.get("/api/runs/status")
-    assert status.json() == {
+    assert status.json().pop("free_space") > 0
+    assert {k: v for k, v in status.json().items() if k != "free_space"} == {
         "enabled": True,
         "reason": None,
         "message": None,

@@ -64,6 +64,18 @@ class ExportFolder:
             )
         return path
 
+    @staticmethod
+    def size(path: Path) -> int:
+        """Return how many bytes the files of an export have."""
+        size = 0
+        for folder, _, files in os.walk(path):
+            for name in files:
+                try:
+                    size += os.stat(os.path.join(folder, name)).st_size
+                except OSError:  # Such as a link to a file that is gone
+                    continue
+        return size
+
     def processors(self, name: str) -> List[str]:
         """List the processors that recognize an export."""
         path = self.root / name
