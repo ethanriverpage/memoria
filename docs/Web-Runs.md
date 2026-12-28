@@ -68,6 +68,17 @@ It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-
 
 `check` in a run is the newest check of its output, or `null`. Its `state` is `queued`, `running`, `finished`, `failed`, `cancelled` or `interrupted`. Only a `finished` one has a `status`: `complete`, `missing` or `unchecked`. `counts` and `reason` are those of [`output_checked`](Run-Events). `counts` is `null` if nothing is known about any file. `earlier_check` is the newest one with counts, if that is another one. `can_check` is `available`, `output_missing`, or `null` if nothing was uploaded.
 
+## Contact names in captions
+
+Settings > Captions [writes the names of your contacts into the captions in Immich](Immich-Upload#contact-names-in-captions). It isn't a run, but it waits while a run uploads. It works without `--run-exports` and `--run-output`.
+
+| Request | What it does |
+|---------|--------------|
+| `GET /api/captions` | Whether it can be used, how many captions can be put back, and the current or last job |
+| `POST /api/captions` | Starts a job: `{"action": "preview", "match_names": false}`. The action is `preview`, `apply` or `undo` |
+| `POST /api/captions/cancel` | Stops the job. Captions that were changed stay |
+| `GET /api/captions/names` | Who gets a name, with an example, and who was left alone, from the last job that finished |
+
 ## API
 
 `upload_again` in a run is `null` if there is no reason to upload it again. Otherwise its `status` is `available` or `output_missing`, and `missing` says how many files a check found missing. `upload_of` is the ID of the original run, and `later_upload` the newest run that uploaded the same output.

@@ -110,6 +110,22 @@ def _set_up_runs(
     )
 
 
+def _set_up_captions(data: Path, login: bool) -> object:
+    """Return what writes names into captions, or why there is nothing."""
+    from viewer.api.routes.runs import RunsOff
+    from viewer.captions.jobs import CaptionJobs
+
+    if not login:
+        return RunsOff(
+            "LOGIN_OFF",
+            "This is off because the site has no password. Start memoria serve "
+            "without --no-login to use it.",
+        )
+    if sys.platform == "win32":
+        return RunsOff("NOT_SUPPORTED", "This is not available on Windows.")
+    return CaptionJobs(data, Path.cwd())
+
+
 def main(argv: list[str]) -> int:
     """Entry point of memoria serve."""
     args = _parser().parse_args(argv)
@@ -154,6 +170,7 @@ def main(argv: list[str]) -> int:
     from viewer.site import create_site
 
     app.state.runs = _set_up_runs(data, run_exports, run_output, not args.no_login)
+    app.state.captions = _set_up_captions(data, not args.no_login)
     authenticator = None if args.no_login else Authenticator(password_file)
     uvicorn.run(
         create_site(app, authenticator),

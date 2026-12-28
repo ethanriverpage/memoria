@@ -391,7 +391,11 @@ python standalone/test_immich_api.py --test setup-platform-tags
 
 ## Contact Names in Captions
 
-A caption names people the way the export did, which is often a phone number. If you have merged that number with a contact in the web interface, memoria can write the contact's name into the captions in Immich:
+A caption names people the way the export did, which is often a phone number. If you have merged that number with a contact in the web interface, memoria can write the contact's name into the captions in Immich.
+
+In the web interface, open **Settings > Captions**. **Preview** shows whose names would be written, with an example for each, and who was left alone. Then change them, or put the original captions back later. It goes on if you close the page or the site stops, and **Stop** keeps what was changed so far. This needs a password for the site, and doesn't work on Windows.
+
+The command line does the same:
 
 ```bash
 # Show what would change
@@ -425,7 +429,7 @@ It uses the contacts of `memoria serve`, so run it on the same computer, with th
 - Uploads from another computer don't know the original captions, so they can add lines with numbers again. The command removes those the next time.
 - A caption that you edited in Immich afterwards is left alone. Lines that you added at the end stay.
 
-The command only prints counts. The captions before and after are in `caption-changes.txt` in the data folder, together with the people it could not match.
+The command only prints counts. The captions before and after are in `caption-changes.txt` in the data folder, together with the people it could not match. Settings > Captions shows how the command is doing too. Only one can run at a time.
 
 ### How people are recognized
 

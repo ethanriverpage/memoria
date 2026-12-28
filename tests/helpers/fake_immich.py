@@ -268,7 +268,8 @@ class FakeImmich:
     def _albums(self, method: str, parts: list, data: dict) -> tuple:
         if method == "GET" and len(parts) == 1:
             return 200, [
-                {"id": i, "albumName": a["name"]} for i, a in self.albums.items()
+                {"id": i, "albumName": a["name"], "assetCount": len(a["assets"])}
+                for i, a in self.albums.items()
             ]
         if method == "POST":
             album_id = str(uuid.uuid4())

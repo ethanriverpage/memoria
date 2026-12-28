@@ -1,17 +1,23 @@
 """memoria captions: write the names of contacts into the captions in Immich."""
 
 import argparse
+import json
 import os
+import signal
 import sqlite3
 import sys
 from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 from typing import List
+from uuid import uuid4
 
 from common.config.env import load_dotenv_file
 from common.upload.caption_store import CaptionStore, OtherAccount
 from common.upload.immich_api import ImmichAPIClient, ImmichAPIError
 from common.upload.new_files import open_memory
+from viewer.captions import status as states
+from viewer.captions.status import AlreadyRunning, StatusWriter, only_one
 from viewer.private import make_private_file
 from viewer.serve import default_data_dir
 
@@ -39,11 +45,9 @@ def _parser() -> argparse.ArgumentParser:
     action.add_argument(
         "--undo", action="store_true", help="Put the original captions back"
     )
+    # So that the site knows which one it started
+    parser.add_argument("--status-id", help=argparse.SUPPRESS)
     return parser
-
-
-def _say_waiting() -> None:
-    print("Waiting for an upload to finish")
 
 
 def _write_report(path: Path, result) -> None:
@@ -60,6 +64,20 @@ def _write_report(path: Path, result) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _write_for_site(data: Path, result) -> None:
+    renames = [
+        {"text": text, "name": name, **asdict(rename)}
+        for (text, name), rename in result.renames.items()
+    ]
+    names = {
+        "renames": sorted(renames, key=lambda r: (-r["captions"], r["name"])),
+        "unclear": sorted(result.unclear),
+        "unknown": sorted(result.unknown),
+    }
+    make_private_file(data / states.NAMES_FILE)
+    (data / states.NAMES_FILE).write_text(json.dumps(names), encoding="utf-8")
+
+
 def main(argv: List[str]) -> int:
     """Entry point of memoria captions."""
     args = _parser().parse_args(argv)
@@ -74,9 +92,7 @@ def main(argv: List[str]) -> int:
         print("Set IMMICH_INSTANCE_URL and IMMICH_API_KEY.", file=sys.stderr)
         return 1
     try:
-        from viewer.captions.people import Directory
-        from viewer.captions.sync import sync, undo
-        from viewer.db import init_database
+        import viewer.captions.sync  # noqa: F401
     except ImportError:
         print(
             "This needs more packages: pip install -r requirements-viewer.txt",
@@ -84,7 +100,45 @@ def main(argv: List[str]) -> int:
         )
         return 1
 
-    immich = ImmichAPIClient(url, key, timeout=120)
+    if args.status_id:
+        # Ignored if the site was started in the background of a shell
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    action = "undo" if args.undo else "apply"
+    if not args.apply:
+        action = "preview_undo" if args.undo else "preview"
+    try:
+        with only_one(data):
+            status = StatusWriter(
+                data,
+                args.status_id or f"captions_{uuid4().hex[:12]}",
+                action,
+                args.match_names,
+            )
+            try:
+                return _run(args, data, ImmichAPIClient(url, key, timeout=120), status)
+            except KeyboardInterrupt:
+                status.finish(states.CANCELLED)
+                print("Stopped. Captions that were already changed can be undone.")
+                return 130
+    except AlreadyRunning:
+        print("memoria captions is already running.", file=sys.stderr)
+        return 1
+
+
+def _run(
+    args: argparse.Namespace, data: Path, immich: ImmichAPIClient, status: StatusWriter
+) -> int:
+    from viewer.captions.people import Directory
+    from viewer.captions.sync import sync, undo
+    from viewer.db import init_database
+
+    def on_wait() -> None:
+        print("Waiting for an upload to finish")
+        status.update(state=states.WAITING)
+
+    def on_progress(result, done: int, total: int) -> None:
+        status.update(done=done, total=total, changed=result.done)
+
     store = memory = None
     try:
         user_id = immich.get_user_id()
@@ -92,28 +146,44 @@ def main(argv: List[str]) -> int:
         store = CaptionStore(data / "captions.db", user_id)
         if args.apply:
             # Uploads have to know the original captions
-            memory = open_memory(immich, url)
+            memory = open_memory(immich, os.environ["IMMICH_INSTANCE_URL"])
             memory.set_caption_file(data / "captions.db")
         # An upload at the same time could change the same captions
-        with memory.exclusive(_say_waiting) if memory else nullcontext():
+        with memory.exclusive(on_wait) if memory else nullcontext():
+            status.update(state=states.RUNNING)
             if args.undo:
-                result = undo(immich, store, apply=args.apply)
+                result = undo(immich, store, args.apply, on_progress)
             else:
-                init_database(database)
+                init_database(data / "messages.db")
                 result = sync(
-                    immich, user_id, store, Directory(), args.match_names, args.apply
+                    immich,
+                    user_id,
+                    store,
+                    Directory(),
+                    args.match_names,
+                    args.apply,
+                    on_progress,
                 )
+        report = data / "caption-changes.txt"
+        _write_report(report, result)
+        _write_for_site(data, result)
     except OtherAccount:
+        status.finish(states.FAILED, "other_account")
         print(
             f"{data / 'captions.db'} belongs to another Immich account.",
             file=sys.stderr,
         )
         return 1
     except ImmichAPIError as e:
+        refused = e.status_code in (401, 403)
+        status.finish(
+            states.FAILED, "immich_refused" if refused else "immich_unavailable"
+        )
         print(f"Stopped, because Immich failed: {e}", file=sys.stderr)
         print("Captions that were already changed can be undone.", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error) as e:
+        status.finish(states.FAILED, "file_problem")
         print(f"Stopped, because a file can't be used: {e}", file=sys.stderr)
         return 1
     finally:
@@ -121,8 +191,19 @@ def main(argv: List[str]) -> int:
             if file:
                 file.close()
 
-    report = data / "caption-changes.txt"
-    _write_report(report, result)
+    status.finish(
+        states.FINISHED,
+        changed=result.done,
+        counts={
+            "captions": result.captions,
+            "changes": len(result.changes),
+            "edited": result.edited,
+            "unclear": len(result.unclear),
+            "unknown": len(result.unknown),
+            "gone": result.gone,
+            "failed": result.failed,
+        },
+    )
     # Only counts, since captions are private and output ends up in logs
     print(f"Captions checked: {result.captions}")
     if args.apply:

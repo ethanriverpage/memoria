@@ -1,0 +1,39 @@
+.section:focus {
+  outline: none;
+}
+
+.buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.error {
+  margin-top: 16px;
+}
+
+/* What was in the caption before the name */
+.old {
+  margin-left: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.more {
+  padding: 0 14px 12px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.more + button {
+  border-top: 1px solid var(--separator);
+}
+
+.example {
+  white-space: pre-wrap;
+}
+
+.people {
+  columns: 200px;
+}

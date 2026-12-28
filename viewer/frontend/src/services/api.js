@@ -764,3 +764,34 @@ export async function cancelRun(id) {
     `${API_BASE_URL}/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }
   ));
 }
+
+// ============================================================================
+// Contact names in the captions in Immich
+// ============================================================================
+
+/**
+ * @returns {Promise<{enabled: boolean, message: string|null, immich_configured: boolean,
+ *   renamed: number, job: Object|null}>} `job` is the current or last one, `renamed` the
+ *   number of captions that can be put back
+ */
+export async function getCaptions() {
+  return handleResponse(await fetch(`${API_BASE_URL}/captions`));
+}
+
+/** @param {'preview'|'apply'|'undo'} action */
+export async function startCaptions(action, matchNames = false) {
+  return handleResponse(await fetch(`${API_BASE_URL}/captions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, match_names: matchNames }),
+  }));
+}
+
+export async function cancelCaptions() {
+  return handleResponse(await fetch(`${API_BASE_URL}/captions/cancel`, { method: 'POST' }));
+}
+
+/** Who gets a name, and who was left alone: {renames, unclear, unknown}. */
+export async function getCaptionNames() {
+  return handleResponse(await fetch(`${API_BASE_URL}/captions/names`));
+}
