@@ -25,12 +25,31 @@ jobs:
             paths: >-
               tests --ignore=tests/test_integration --ignore=tests/test_processing
               --ignore=tests/viewer
-          - name: viewer
-            paths: tests/viewer
           - name: processing
             paths: tests/test_processing
-          - name: integration
-            paths: tests/test_integration
+          # The slow files have parts of their own, and the last part of each folder
+          # runs everything else. So new files always run
+          - name: viewer (runs)
+            paths: tests/viewer/runs/test_manager.py tests/viewer/captions
+          - name: viewer (real runs)
+            paths: tests/viewer/runs/test_real_runs.py
+          - name: viewer (rest)
+            paths: >-
+              tests/viewer --ignore=tests/viewer/runs/test_manager.py
+              --ignore=tests/viewer/captions
+              --ignore=tests/viewer/runs/test_real_runs.py
+          - name: integration (skip uploaded)
+            paths: tests/test_integration/test_skip_uploaded_cli.py
+          - name: integration (checks and events)
+            paths: >-
+              tests/test_integration/test_check_uploaded_cli.py
+              tests/test_integration/test_run_events_cli.py
+          - name: integration (rest)
+            paths: >-
+              tests/test_integration
+              --ignore=tests/test_integration/test_skip_uploaded_cli.py
+              --ignore=tests/test_integration/test_check_uploaded_cli.py
+              --ignore=tests/test_integration/test_run_events_cli.py
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
