@@ -63,12 +63,8 @@ function ContactInfoModal({ conversation, name, onClose, onContactUpdated }) {
         ) : (
           <div className={styles.dialogActions}>
             <Button variant="primary" onClick={showContact}>Show in Contacts</Button>
-            {!contact.is_me && (
-              <>
-                <Button onClick={() => setEditing(true)}>Edit name</Button>
-                <Button onClick={() => setMerging(true)}>Merge</Button>
-              </>
-            )}
+            <Button onClick={() => setEditing(true)}>Edit name</Button>
+            {!contact.is_me && <Button onClick={() => setMerging(true)}>Merge</Button>}
           </div>
         )}
         <IdentityGroups contact={contact} />

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { listContacts, mergeContacts } from '../../services/api';
+import { listContacts, mergeContacts, setContactAsMe } from '../../services/api';
 import { getContactName } from '../../utils/contacts';
 import { plural } from '../../utils/format';
 import Avatar from '../ui/Avatar';
@@ -14,6 +14,9 @@ const SEARCH_DELAY = 250;
 
 /**
  * Merge a contact into another one.
+ *
+ * For the user's own contact, the other one becomes the user. This way it can have the
+ * name and photo from Weaver.
  *
  * @param {Object} sourceContact - The contact that is removed
  * @param {function} onMerged - Called with the ID of the contact that is kept
@@ -52,7 +55,8 @@ function MergeModal({ sourceContact, onMerged, onClose }) {
     setMerging(true);
     setError(null);
     try {
-      await mergeContacts(sourceContact.id, target.id);
+      if (sourceContact.is_me) await setContactAsMe(target.id);
+      else await mergeContacts(sourceContact.id, target.id);
     } catch (err) {
       setError(`Couldn't merge. ${err.message}`);
       setMerging(false);
@@ -67,23 +71,32 @@ function MergeModal({ sourceContact, onMerged, onClose }) {
   };
 
   const sourceName = getContactName(sourceContact);
+  const texts = sourceContact.is_me ? {
+    title: 'Choose my contact',
+    action: 'This is me',
+    intro: 'Which contact is you?',
+    result: `${getContactName(target)} becomes your contact.`,
+  } : {
+    title: `Merge ${sourceName}`,
+    action: 'Merge',
+    intro: 'Choose the contact to keep.',
+    result: `${sourceName} becomes part of ${getContactName(target)}.`,
+  };
   return (
     <Dialog
-      title={`Merge ${sourceName}`}
+      title={texts.title}
       onClose={handleClose}
       footer={
         <>
           <Button onClick={handleClose} disabled={merging}>Cancel</Button>
           <Button variant="primary" onClick={handleMerge} busy={merging} disabled={!target}>
-            Merge
+            {texts.action}
           </Button>
         </>
       }
     >
       <p className={styles.explanation}>
-        {target
-          ? `${sourceName} becomes part of ${getContactName(target)}.`
-          : 'Choose the contact to keep.'}
+        {target ? texts.result : texts.intro}
       </p>
       <SearchField
         autoFocus
