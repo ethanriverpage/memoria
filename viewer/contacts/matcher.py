@@ -1775,8 +1775,19 @@ class ContactMatcher:
             ),
         )
 
-        # Sort by confidence descending
-        suggestions.sort(key=lambda s: s.confidence, reverse=True)
+        # Contacts with messages first, so that the limit drops empty ones
+        with get_connection() as conn:
+            with_messages = {
+                row["id"]
+                for row in conn.execute("SELECT id FROM contacts WHERE message_count > 0")
+            }
+        suggestions.sort(
+            key=lambda s: (
+                (s.contact_a_id in with_messages) + (s.contact_b_id in with_messages),
+                s.confidence,
+            ),
+            reverse=True,
+        )
 
         return suggestions[:limit]
 

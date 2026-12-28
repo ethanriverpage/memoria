@@ -662,11 +662,14 @@ def get_contact_suggested_matches(
     # Get all suggestions involving this contact
     with get_connection() as conn:
         rows = conn.execute(
-            """SELECT id, contact_a_id, contact_b_id, confidence, reason
-               FROM suggested_matches
-               WHERE status = 'pending'
-               AND (contact_a_id = ? OR contact_b_id = ?)
-               ORDER BY confidence DESC""",
+            """SELECT sm.id, sm.contact_a_id, sm.contact_b_id, sm.confidence, sm.reason
+               FROM suggested_matches sm
+               JOIN contacts a ON a.id = sm.contact_a_id
+               JOIN contacts b ON b.id = sm.contact_b_id
+               WHERE sm.status = 'pending'
+               AND (sm.contact_a_id = ? OR sm.contact_b_id = ?)
+               ORDER BY (a.message_count > 0) + (b.message_count > 0) DESC,
+                        sm.confidence DESC""",
             (contact_id, contact_id)
         ).fetchall()
     

@@ -325,12 +325,20 @@ class ContactService:
     # SUGGESTED MATCHES
 
     def get_suggested_matches(self, limit: int = 50) -> list[dict]:
-        """Get pending suggested matches with contact details."""
+        """
+        Get pending suggested matches with contact details.
+
+        Pairs where both contacts have messages come first, then pairs where one
+        does, then the rest. Within each, the most likely match comes first.
+        """
         with get_connection() as conn:
             rows = conn.execute(
-                """SELECT * FROM suggested_matches 
-                   WHERE status = 'pending'
-                   ORDER BY confidence DESC
+                """SELECT sm.* FROM suggested_matches sm
+                   JOIN contacts a ON a.id = sm.contact_a_id
+                   JOIN contacts b ON b.id = sm.contact_b_id
+                   WHERE sm.status = 'pending'
+                   ORDER BY (a.message_count > 0) + (b.message_count > 0) DESC,
+                            sm.confidence DESC
                    LIMIT ?""",
                 (limit,),
             ).fetchall()

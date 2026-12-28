@@ -121,6 +121,33 @@ def test_first_name_alone_is_suggested_and_full_name_is_merged(service):
     assert value("SELECT COUNT(*) FROM contacts WHERE id IN ('k1', 'k2', 'k3')") == 1
 
 
+def test_suggestions_with_messages_come_first(service):
+    with get_transaction() as conn:
+        conn.executescript(
+            """
+            INSERT INTO contacts (id, display_name, message_count) VALUES
+                ('none1', 'Sarah', 0), ('none2', 'sarah', 0),
+                ('one1', 'Priya', 4), ('one2', 'priya', 0),
+                ('both1', 'Joshua Blake', 1), ('both2', 'Josh Blake', 2);
+            """
+        )
+
+    def pairs(suggestions):
+        return [{s["contact_a"]["id"], s["contact_b"]["id"]} for s in suggestions]
+
+    service.generate_suggested_matches()
+    suggestions = service.get_suggested_matches()
+    expected = [{"both1", "both2"}, {"one1", "one2"}, {"none1", "none2"}]
+    assert pairs(suggestions) == expected
+    # Messages count for more than a likelier match
+    assert suggestions[0]["confidence"] < suggestions[1]["confidence"]
+
+    # The limits drop the pairs without messages
+    assert pairs(service.get_suggested_matches(limit=1)) == expected[:1]
+    [kept] = ContactMatcher().generate_suggestions(limit=1)
+    assert {kept.contact_a_id, kept.contact_b_id} == expected[0]
+
+
 def test_consolidate_keeps_deleted_users_apart(service):
     with get_transaction() as conn:
         conn.execute(
