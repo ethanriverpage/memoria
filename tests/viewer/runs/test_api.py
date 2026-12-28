@@ -51,6 +51,8 @@ REQUESTS = [
     ("GET", "/api/runs/run_0123456789ab"),
     ("POST", "/api/runs/run_0123456789ab/cancel"),
     ("POST", "/api/runs/run_0123456789ab/upload-again"),
+    ("POST", "/api/runs/run_0123456789ab/check"),
+    ("POST", "/api/runs/run_0123456789ab/check/cancel"),
     ("GET", "/api/runs/run_0123456789ab/events"),
     ("GET", "/api/runs/run_0123456789ab/problems"),
 ]

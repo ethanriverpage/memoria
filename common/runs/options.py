@@ -13,7 +13,10 @@ RUN_ID_VARIABLE = "MEMORIA_RUN_ID"
 
 
 def new_run_id() -> str:
-    """Return a unique ID for a run, or the one chosen by the program that started it."""
+    """Return a unique ID for a run, or the one chosen by the program that started it.
+
+    The site calls its checks check_... instead of run_...
+    """
     chosen = os.environ.get(RUN_ID_VARIABLE, "")
     if re.fullmatch(r"(run|check)_[0-9a-f]{12}", chosen):
         return chosen

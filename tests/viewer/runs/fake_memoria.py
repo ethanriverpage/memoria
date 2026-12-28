@@ -46,8 +46,46 @@ def upload_only(args) -> int:
     return failed
 
 
+COUNTS = ("found", "missing", "in_trash", "unsupported", "unreadable", "not_in_album")
+
+
+def check_uploaded(args) -> int:
+    """The file "check-mode" in the output says what to do, or how many are missing."""
+    assert not {"-o", "-v", "--skip-upload", "--skip-uploaded"} & set(args)
+    output = Path(args[1])
+    mode = output / "check-mode"
+    mode = mode.read_text() if mode.exists() else "0"
+    if mode == "no-events":
+        return 2
+    events = JsonlEvents(args[args.index("--events-file") + 1], os.environ["MEMORIA_RUN_ID"])
+    events.emit("run_started", mode="check_uploaded", exports=[], upload=False)
+    if mode == "crash":
+        os._exit(1)
+    who = {"export": None, "processor": None}
+    try:
+        while mode == "slow" and not (output / "continue").exists():
+            events.emit("progress", **who, step="Upload", action="Looking", done=1, total=3)
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        events.emit("run_finished", status="interrupted", reason=None)
+        return 130
+    result = {"output": output.name, "status": "complete", "reason": None}
+    if mode == "unavailable":
+        result |= {"status": "unchecked", "reason": "immich_unavailable"}
+    else:
+        missing = int(mode) if mode.isdigit() else 0
+        result |= dict.fromkeys(COUNTS, 0) | {"files": 3, "found": 3 - missing}
+        result |= {"missing": missing, "status": "missing" if missing else "complete"}
+    events.emit("output_checked", **result)
+    failed = result["status"] != "complete"
+    events.emit("run_finished", status="failed" if failed else "succeeded", reason=None)
+    return int(failed)
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args[0] == "--check-uploaded":
+        return check_uploaded(args)
     if args[0] == "--upload-only":
         return upload_only(args)
     export = Path(args[1] if args[0] == "--originals" else args[0])

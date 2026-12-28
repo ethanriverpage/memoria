@@ -15,18 +15,18 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any, Dict, List, Optional, Set, Tuple
+from typing import IO, Any, Dict, List, Optional, Set, Tuple, Union
 
 from common.config.env import read_dotenv_file
 from common.runs.options import RUN_ID_VARIABLE, new_run_id
 from common.runs.registry import REPO_ROOT
-from common.runs.uploads import list_upload_only_albums
+from common.runs.uploads import is_processed_output, list_upload_only_albums
 from viewer.runs import store as states
 from viewer.runs.exports import ExportError, ExportFolder
 from viewer.runs.problems import count_set_aside, summarize_problems
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
-from viewer.runs.store import Run, RunStore, now
+from viewer.runs.store import Check, Run, RunStore, now
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,43 @@ MESSAGES = {
     "export from the command line to see the details.",
 }
 
+
+CHECK_MESSAGES = {
+    "did_not_start": "The check could not start. Try again.",
+    "files_unreadable": "Some files or folders of the output can't be read. Make sure "
+    "that the site may read them, then check again.",
+    "immich_auth_failed": "Immich refused the key. Make sure that it is right and has "
+    "all permissions, then check again.",
+    "immich_not_configured": "Immich is not configured. Set IMMICH_INSTANCE_URL and "
+    "IMMICH_API_KEY where the site runs, then check again.",
+    "immich_unavailable": "Immich didn't answer for every file. Make sure that it is "
+    "running, then check again.",
+    "memory_unavailable": "The list of earlier uploads can't be read. Look at the file "
+    "at UPLOAD_DATABASE_PATH where the site runs, then check again.",
+    "nothing_to_check": "The output has no files that belong in Immich.",
+    "output_missing": "The output is no longer in the output folder.",
+    "output_unreadable": "The output can't be read. Make sure that its drive is "
+    "connected and that the site may read it, then check again.",
+    "site_was_stopped": "The check ended while the site was not running. Check again.",
+    "stopped_from_outside": "The check was stopped from outside the site. Check again.",
+    "stopped_unexpectedly": "The check stopped unexpectedly. Check again.",
+    "unexpected_error": "The check stopped because of an unexpected error. Use "
+    "--check-uploaded on the command line to see the details.",
+}
+
+_CHECK_COUNTS = (
+    "files",
+    "found",
+    "missing",
+    "in_trash",
+    "unsupported",
+    "unreadable",
+    "not_in_album",
+    "album_unknown",
+)
+
+# Files were sent to Immich, so there is something to check
+_UPLOADED = ("complete", "incomplete")
 
 # Results of an upload after which there is nothing to upload again
 _NOTHING_TO_UPLOAD = (
@@ -248,11 +285,14 @@ class RunManager:
         """
         # An upload can only start from output that was processed completely
         is_processed = run.state == states.SUCCEEDED or (run.upload_of and run.is_over)
-        if (
-            not is_processed
-            or run.upload_result not in ("incomplete", "not_attempted")
-            or run.upload_reason in _NOTHING_TO_UPLOAD
-        ):
+        if not is_processed:
+            return None
+        missing = self._count_missing(run)
+        has_failed = (
+            run.upload_result in ("incomplete", "not_attempted")
+            and run.upload_reason not in _NOTHING_TO_UPLOAD
+        )
+        if not has_failed and not missing:
             return None
         output = self._output / run.output
         if any(output.glob("*_consolidated")):
@@ -263,7 +303,102 @@ class RunManager:
         return {
             "status": "available" if albums else "output_missing",
             "albums": albums,
+            "missing": missing,
         }
+
+    def _count_missing(self, run: Run) -> int:
+        """Return how many files of an output are missing, as far as is known."""
+        with self._lock:
+            original = run.upload_of or run.id
+            check = self._db.last_check(original, with_counts=True)
+            if check is None or check.counts is None or check.started_at is None:
+                return 0
+            for other in self._db.runs_of(original):
+                # They have probably arrived since then. The next check will tell
+                if (
+                    other.upload_result == "complete"
+                    and (other.finished_at or "") > check.started_at
+                ):
+                    return 0
+            return check.counts["missing"]
+
+    def start_check(self, id: str) -> Dict[str, Any]:
+        """Check whether the output of a run is in Immich. Returns the run.
+
+        Raises:
+            RunError: If there is nothing to check, or Immich is not configured
+        """
+        self._require_immich()
+        with self._lock:
+            run = self._find(id)
+            can_check = self._can_check(run)
+            if can_check is None:
+                raise RunError(
+                    409, "NOTHING_TO_CHECK", "This run has not uploaded anything."
+                )
+            if can_check == "output_missing":
+                raise RunError(409, "OUTPUT_MISSING", CHECK_MESSAGES["output_missing"])
+            original = run.upload_of or run.id
+            if any(not r.is_over for r in self._db.runs_of(original)):
+                raise RunError(
+                    409,
+                    "ALREADY_UPLOADING",
+                    "This output is being uploaded. It will be checked after that.",
+                )
+            if not self._add_check(original):
+                raise RunError(
+                    409, "ALREADY_CHECKING", "This output is already being checked."
+                )
+        self._wake.set()
+        return self.get(id)
+
+    def cancel_check(self, id: str) -> Dict[str, Any]:
+        """Cancel the check of the output of a run. Returns the run.
+
+        Raises:
+            RunError: If there is no check that could be cancelled
+        """
+        with self._lock:
+            run = self._find(id)
+            check = self._db.last_check(run.upload_of or run.id)
+            if (
+                check is None
+                or check.is_over
+                or (
+                    check.state == states.RUNNING
+                    and not check.cancel_requested_at
+                    and self._follow(check).finished
+                )
+            ):
+                raise RunError(409, "CHECK_IS_OVER", "The check is already over.")
+            if not check.cancel_requested_at:
+                self._db.update_check(check.id, cancel_requested_at=now())
+            if check.state == states.QUEUED:
+                self._finish_check(check, states.CANCELLED)
+        self._wake.set()
+        return self.get(id)
+
+    def _add_check(self, original: str) -> bool:
+        """Queue a check, unless there is one already. Returns whether it did."""
+        last = self._db.last_check(original)
+        if last and not last.is_over:
+            return False
+        self._db.add_check(f"check_{new_run_id()[-12:]}", original)
+        return True
+
+    def _can_check(self, run: Run) -> Optional[str]:
+        """Return "available" or "output_missing", or None if nothing was uploaded."""
+        runs = self._db.runs_of(run.upload_of or run.id)
+        if not run.is_over or not any(r.upload_result in _UPLOADED for r in runs):
+            return None
+        return "available" if self._has_output(run) else "output_missing"
+
+    def _has_output(self, run: Run) -> bool:
+        output = self._output / run.output
+        try:
+            return output.is_dir() and is_processed_output(output)
+        except OSError:
+            return True  # It is there. The check says that it can't be read
 
     def _require_immich(self) -> None:
         if not self.immich_configured():
@@ -286,7 +421,16 @@ class RunManager:
             run = self._find(id)
             progress = run.progress or self._follow(run).to_dict()
             result = {**self._describe(run), "progress": progress}
-            later = self._db.last_upload_of(run.upload_of or run.id)
+            original = run.upload_of or run.id
+            check = self._db.last_check(original)
+            result["check"] = self._describe_check(check) if check else None
+            # Still worth knowing if the newest one was stopped or is under way
+            known = self._db.last_check(original, with_counts=True)
+            result["earlier_check"] = (
+                self._describe_check(known) if known and known != check else None
+            )
+            result["can_check"] = self._can_check(run)
+            later = self._db.last_upload_of(original)
             if later and later.number > run.number:
                 result["later_upload"] = self._describe(later)
             else:
@@ -376,6 +520,9 @@ class RunManager:
             "reason": run.reason,
             "message": MESSAGES.get(run.reason) if run.reason else None,
             "runs_ahead": ahead,
+            # Checks are short, so they go first
+            "waits_for_check": run.state == states.QUEUED
+            and bool(self._db.active_checks()),
             "cancelling": bool(run.cancel_requested_at) and not run.is_over,
             "created_at": run.created_at,
             "started_at": run.started_at,
@@ -385,6 +532,25 @@ class RunManager:
             and run.is_over
             and not run.upload_of
             and run.state != states.SUCCEEDED,
+        }
+
+    def _describe_check(self, check: Check) -> Dict[str, Any]:
+        """Return a check for the API."""
+        is_running = check.state == states.RUNNING
+        return {
+            "id": check.id,
+            "state": check.state,
+            "status": check.status,
+            "reason": check.reason,
+            "message": CHECK_MESSAGES.get(check.reason or ""),
+            "counts": check.counts,
+            "current": self._follow(check).current if is_running else None,
+            "waits_for_run": check.state == states.QUEUED
+            and any(r.state == states.RUNNING for r in self._db.active()),
+            "cancelling": bool(check.cancel_requested_at) and not check.is_over,
+            "created_at": check.created_at,
+            "started_at": check.started_at,
+            "finished_at": check.finished_at,
         }
 
     # Work in the background
@@ -405,18 +571,23 @@ class RunManager:
             self._wake.wait(self._poll_seconds)
 
     def check(self) -> None:
-        """Look at the current run, and start the next one if there is none."""
+        """Look at the current run or check, and start the next one if there is none."""
         with self._lock:
-            current = next(
-                (r for r in self._db.active() if r.state == states.RUNNING), None
-            )
+            current = self._current()
             if current:
-                self._check_run(current)
+                self._look_after(current)
             self._delete_temporary_files()
         while not self._stopping:
             with self._lock:
+                if self._current():
+                    return
+                check = next(iter(self._db.active_checks()), None)
+                if check:
+                    if self._launch_check(check):
+                        return
+                    continue
                 run = next(iter(self._db.active()), None)
-            if run is None or run.state == states.RUNNING:
+            if run is None:
                 return
             # Large exports take a while to look through: requests don't wait for it
             paths, problem = self._look_at_exports(run)
@@ -424,10 +595,17 @@ class RunManager:
                 run = self._find(run.id)
                 if run.state != states.QUEUED:  # Cancelled meanwhile
                     continue
+                if self._db.active_checks():  # Asked for meanwhile
+                    continue
                 if problem:
                     self._finish(run, states.FAILED, problem)
                 elif self._launch(run, paths):
                     return
+
+    def _current(self) -> Union[Run, Check, None]:
+        """Return the run or check that is running. There is only one at a time."""
+        active = [*self._db.active_checks(), *self._db.active()]
+        return next((i for i in active if i.state == states.RUNNING), None)
 
     def _look_at_exports(self, run: Run) -> Tuple[List[Path], Optional[str]]:
         """Return the folders of the exports, or the reason why they can't be used."""
@@ -470,39 +648,71 @@ class RunManager:
                     (chosen / path.name).symlink_to(path, target_is_directory=True)
                 source = ["--originals", str(chosen)]
 
-            self._forget()
-            # Stored first, so that a run is never started twice
-            self._db.update(run.id, state=states.RUNNING, started_at=now())
-            self._child = subprocess.Popen(
-                self._command(run, source, output),
-                cwd=folder,
-                env=self._environment(run),
-                stdin=subprocess.DEVNULL,
-                # The Immich command writes here too, and could show the key
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            self._start_process(run, self._command(run, source, output))
         except OSError:
             logger.exception("Can't start a run")
             self._finish(self._find(run.id), states.FAILED, "did_not_start")
             return False
-        self._seen_alive = True
-        self._db.update(run.id, pid=self._child.pid)
         return True
 
-    def _command(self, run: Run, source: List[str], output: Path) -> List[str]:
+    def _launch_check(self, check: Check) -> bool:
+        """Start a queued check. Returns whether it is running now."""
+        run = self._find(check.run_id)
+        if not self._has_output(run):
+            self._finish_check(check, states.FAILED, "output_missing")
+            return False
+        try:
+            (self._folder / check.id).mkdir(mode=0o700)
+            source = ["--check-uploaded", str(self._output / run.output)]
+            self._start_process(check, self._command(check, source))
+        except OSError:
+            logger.exception("Can't start a check")
+            self._finish_check(check, states.FAILED, "did_not_start")
+            return False
+        return True
+
+    def _start_process(self, item: Union[Run, Check], command: List[str]) -> None:
+        self._forget()
+        # Stored first, so that nothing is ever started twice
+        self._save(item, state=states.RUNNING, started_at=now())
+        self._child = subprocess.Popen(
+            command,
+            cwd=self._folder / item.id,
+            env=self._environment(item),
+            stdin=subprocess.DEVNULL,
+            # The Immich command writes here too, and could show the key
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self._seen_alive = True
+        self._save(item, pid=self._child.pid)
+
+    def _save(self, item: Union[Run, Check], **values: Any) -> None:
+        if isinstance(item, Check):
+            self._db.update_check(item.id, **values)
+        else:
+            self._db.update(item.id, **values)
+
+    def _command(
+        self,
+        item: Union[Run, Check],
+        source: List[str],
+        output: Optional[Path] = None,
+    ) -> List[str]:
         command = [sys.executable, str(REPO_ROOT / "memoria.py"), *source]
-        if not run.upload_of:
-            command += ["-o", str(output)]
-        command.append("-v")
-        command += ["--events-file", str(self._events_file(run))]
+        command += ["--events-file", str(self._events_file(item))]
         if self._env_file:
             command += ["--env-file", str(self._env_file)]
-        command.append("--skip-uploaded" if run.upload else "--skip-upload")
+        if isinstance(item, Check):
+            return command
+        if not item.upload_of:
+            command += ["-o", str(output)]
+        command.append("-v")
+        command.append("--skip-uploaded" if item.upload else "--skip-upload")
         return command
 
-    def _environment(self, run: Run) -> Dict[str, str]:
+    def _environment(self, run: Union[Run, Check]) -> Dict[str, str]:
         environment = {**os.environ, RUN_ID_VARIABLE: run.id}
         # --upload-only can't read the folders that parallel runs make
         environment["MEMORIA_PARALLEL"] = "false"
@@ -524,10 +734,10 @@ class RunManager:
         from_file = read_dotenv_file(self._env_file) if self._env_file else {}
         return {**from_file, **os.environ}
 
-    def _events_file(self, run: Run) -> Path:
+    def _events_file(self, run: Union[Run, Check]) -> Path:
         return self._folder / run.id / "events.jsonl"
 
-    def _follow(self, run: Run) -> RunProgress:
+    def _follow(self, run: Union[Run, Check]) -> RunProgress:
         """Return the progress of a run up to now."""
         progress = self._progress.setdefault(run.id, RunProgress())
         if run.started_at:
@@ -536,9 +746,9 @@ class RunManager:
             del self._progress[run.id]
         return progress
 
-    def _check_run(self, run: Run) -> None:
-        """See how the current run is doing."""
-        progress = self._follow(run)
+    def _look_after(self, run: Union[Run, Check]) -> None:
+        """See how the current run or check is doing."""
+        self._follow(run)
         if self._child is not None and self._child.poll() is None:
             if run.cancel_requested_at:
                 self._stop_group(run, signal.SIGINT)
@@ -557,6 +767,13 @@ class RunManager:
             return
 
         # Everything is written now
+        if isinstance(run, Check):
+            self._conclude_check(run)
+        else:
+            self._conclude(run)
+
+    def _conclude(self, run: Run) -> None:
+        """Judge a run whose processes are gone."""
         progress = self._follow(run)
         finished = progress.finished
         if run.cancel_requested_at:
@@ -584,7 +801,55 @@ class RunManager:
         else:
             self._finish(run, states.FAILED, "stopped_unexpectedly")
 
-    def _members(self, run: Run) -> List[Process]:
+    def _conclude_check(self, check: Check) -> None:
+        """Judge a check whose processes are gone."""
+        progress = self._follow(check)
+        finished = progress.finished
+        if check.cancel_requested_at:
+            self._finish_check(check, states.CANCELLED)
+        elif not finished:
+            if not self._seen_alive:
+                self._finish_check(check, states.INTERRUPTED, "site_was_stopped")
+            elif not progress.started:
+                self._finish_check(check, states.FAILED, "did_not_start")
+            else:
+                self._finish_check(check, states.INTERRUPTED, "stopped_unexpectedly")
+        elif finished.get("status") == "interrupted":
+            self._finish_check(check, states.INTERRUPTED, "stopped_from_outside")
+        elif progress.checked:
+            self._finish_check(
+                check, states.FINISHED, progress.checked.get("reason"), progress.checked
+            )
+        else:
+            reason = finished.get("reason") or "unexpected_error"
+            if reason == "input_not_found":
+                reason = "output_missing"
+            self._finish_check(check, states.FAILED, reason)
+
+    def _finish_check(
+        self,
+        check: Check,
+        state: str,
+        reason: Optional[str] = None,
+        event: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Store how a check ended. The run stays as it is."""
+        event = event or {}
+        counts = {key: event[key] for key in _CHECK_COUNTS if key in event}
+        self._db.update_check(
+            check.id,
+            state=state,
+            reason=reason,
+            finished_at=now(),
+            status=event.get("status"),
+            counts=counts or None,
+        )
+        if check.state == states.RUNNING:
+            self._forget()
+        # The log can have names of files, and nothing in there is needed again
+        shutil.rmtree(self._folder / check.id, ignore_errors=True)
+
+    def _members(self, run: Union[Run, Check]) -> List[Process]:
         """List the live processes of a run, and only those."""
         return [
             process
@@ -593,7 +858,7 @@ class RunManager:
             if run.pid is None or process.group == run.pid
         ]
 
-    def _stop_group(self, run: Run, first: signal.Signals) -> None:
+    def _stop_group(self, run: Union[Run, Check], first: signal.Signals) -> None:
         """Ask all processes of a run to stop, and force them after a while."""
         if self._stop_started is None:
             self._stop_started = time.monotonic()
@@ -630,6 +895,8 @@ class RunManager:
         )
         if run.state == states.RUNNING:
             self._forget()
+        if upload[0] in _UPLOADED and state != states.CANCELLED:
+            self._add_check(run.upload_of or run.id)
 
     def _count_older_runs(self) -> None:
         """Count the files that were set aside in runs from before this was stored."""

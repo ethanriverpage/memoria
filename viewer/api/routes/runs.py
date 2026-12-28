@@ -142,6 +142,18 @@ def upload_again(run_id: RunId, manager: Manager) -> Dict[str, Any]:
     return manager.upload_again(run_id)
 
 
+@router.post("/{run_id}/check", status_code=201)
+def start_check(run_id: RunId, manager: Manager) -> Dict[str, Any]:
+    """Check whether the output of a run is in Immich. Changes nothing there."""
+    return manager.start_check(run_id)
+
+
+@router.post("/{run_id}/check/cancel")
+def cancel_check(run_id: RunId, manager: Manager) -> Dict[str, Any]:
+    """Cancel the check of the output of a run."""
+    return manager.cancel_check(run_id)
+
+
 @router.get("/{run_id}/events")
 def get_events(
     run_id: RunId,

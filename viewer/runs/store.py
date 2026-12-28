@@ -16,6 +16,8 @@ SUCCEEDED = "succeeded"
 FAILED = "failed"
 CANCELLED = "cancelled"
 INTERRUPTED = "interrupted"
+# Only for checks: Immich was asked, whatever it said
+FINISHED = "finished"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -42,6 +44,24 @@ CREATE TABLE IF NOT EXISTS runs (
     progress TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_state ON runs (state);
+-- Checks whether the files of an output are in Immich. They never change a run.
+CREATE TABLE IF NOT EXISTS checks (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    run_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'queued', 'running', 'finished', 'failed', 'cancelled', 'interrupted'
+    )),
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    cancel_requested_at TEXT,
+    pid INTEGER,
+    reason TEXT,
+    status TEXT CHECK (status IN ('complete', 'missing', 'unchecked')),
+    counts TEXT
+);
+CREATE INDEX IF NOT EXISTS checks_run ON checks (run_id);
 """
 
 
@@ -66,6 +86,28 @@ class Run:
     events_end: Optional[int] = None  # Position in the events where the run ended
     progress: Optional[Dict[str, Any]] = None
     upload_of: Optional[str] = None  # ID of the run whose output is uploaded again
+
+    @property
+    def is_over(self) -> bool:
+        return self.state not in (QUEUED, RUNNING)
+
+
+@dataclass(frozen=True)
+class Check:
+    """A check as it is stored."""
+
+    number: int
+    id: str
+    run_id: str  # The run that made the output, also if that was uploaded again
+    state: str
+    created_at: str
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    cancel_requested_at: Optional[str] = None
+    pid: Optional[int] = None
+    reason: Optional[str] = None
+    status: Optional[str] = None  # Only if finished
+    counts: Optional[Dict[str, int]] = None  # None if nothing is known about any file
 
     @property
     def is_over(self) -> bool:
@@ -149,6 +191,63 @@ class RunStore:
         return self._select(
             "WHERE number < ? ORDER BY number DESC LIMIT ?", before, limit
         )
+
+    def runs_of(self, id: str) -> List[Run]:
+        """List the run that made an output, and those that uploaded it again."""
+        return self._select("WHERE id = ? OR upload_of = ? ORDER BY number", id, id)
+
+    def add_check(self, id: str, run_id: str) -> Check:
+        """Add a check to the end of the queue."""
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO checks (id, run_id, state, created_at) VALUES (?, ?, ?, ?)",
+                (id, run_id, QUEUED, now()),
+            )
+            return self._select_checks("WHERE id = ?", id)[0]
+
+    def update_check(self, id: str, **values: Any) -> None:
+        """Change columns of a check."""
+        if values.get("counts") is not None:
+            values["counts"] = json.dumps(values["counts"])
+        columns = ", ".join(f"{name} = ?" for name in values)
+        with self._lock:
+            self._db.execute(
+                f"UPDATE checks SET {columns} WHERE id = ?", (*values.values(), id)
+            )
+
+    def get_check(self, id: str) -> Optional[Check]:
+        checks = self._select_checks("WHERE id = ?", id)
+        return checks[0] if checks else None
+
+    def active_checks(self) -> List[Check]:
+        """List the checks that are not over, in the order they run."""
+        return self._select_checks(
+            "WHERE state IN (?, ?) ORDER BY state = ? DESC, number",
+            QUEUED,
+            RUNNING,
+            RUNNING,
+        )
+
+    def last_check(self, run_id: str, with_counts: bool = False) -> Optional[Check]:
+        """Return the newest check of an output.
+
+        Args:
+            run_id: The run that made the output.
+            with_counts: Only consider checks that found something out.
+        """
+        known = " AND counts IS NOT NULL" if with_counts else ""
+        checks = self._select_checks(
+            f"WHERE run_id = ?{known} ORDER BY number DESC LIMIT 1", run_id
+        )
+        return checks[0] if checks else None
+
+    def _select_checks(self, rest: str, *values: Any) -> List[Check]:
+        with self._lock:
+            rows = self._db.execute(f"SELECT * FROM checks {rest}", values).fetchall()
+        return [
+            Check(**{**row, "counts": json.loads(row["counts"] or "null")})
+            for row in map(dict, rows)
+        ]
 
     def without_set_aside(self) -> List[Run]:
         """List finished runs that don't say how many files were set aside."""

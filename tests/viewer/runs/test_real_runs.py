@@ -55,7 +55,7 @@ def make_real(folders, exports):
     yield make
     for manager in managers:
         manager.stop()
-    for path in (folders.data / "runs").glob("run_*"):
+    for path in (folders.data / "runs").glob("*_*"):
         for process in find_processes(path.name):
             os.kill(process.pid, signal.SIGKILL)
 
@@ -64,6 +64,17 @@ def make_real(folders, exports):
 def immich(tmp_path):
     with FakeImmich(tmp_path) as server:
         yield server
+
+
+def wait_until_checked(manager, run):
+    """Wait for the check that follows an upload."""
+
+    def is_over():
+        check = manager.get(run["id"])["check"]
+        return check and check["finished_at"]
+
+    wait_for(is_over, 60)
+    return manager.get(run["id"])
 
 
 def put_immich_in_path(tmp_path, monkeypatch, script):
@@ -99,7 +110,7 @@ def test_uploads_without_showing_the_key(
     while manager.get(run["id"])["state"] in ("queued", "running"):
         arguments += command_lines(run["id"])
         time.sleep(0.1)
-    run = manager.get(run["id"])
+    run = wait_until_checked(manager, run)
     assert (run["state"], run["upload_result"]) == ("succeeded", "complete")
     # What was set aside is not uploaded, and nothing else is missing
     files = run["progress"]["files"]
@@ -110,6 +121,14 @@ def test_uploads_without_showing_the_key(
     assert "iMessage/iph13p" in albums and "Google/alexrivera/photos" in albums
     # The page promises these before the run
     assert albums <= {a for name in NAMES for a in manager.exports.albums(name)}
+
+    # The check looked for the same files, and only read
+    counts = run["check"]["counts"]
+    assert run["check"]["status"] == "complete"
+    assert counts["files"] == uploaded
+    assert counts["found"] == uploaded - counts["unsupported"]
+    # Both phones were processed together, so their album isn't known
+    assert (counts["not_in_album"], counts["album_unknown"]) == (0, 76)
 
     assert immich.assets  # The key did reach Immich
     assert sum(u["new"] for u in run["progress"]["uploads"]) == len(immich.assets)
@@ -156,6 +175,12 @@ def test_upload_again_finishes_a_partial_upload(folders, make_real, immich, monk
 
     before = files()
     assert len(immich.assets) == 100
+    first = wait_until_checked(manager, first)
+    counts = first["check"]["counts"]
+    assert first["check"]["status"] == "missing"
+    # Files with the same photo count as one asset
+    assert counts["found"] >= 100 and counts["missing"] > 100
+    assert first["upload_again"]["missing"] == counts["missing"]
     again = wait_until_over(manager, manager.upload_again(first["id"]), 60)
     assert (again["state"], again["upload_result"]) == ("failed", "incomplete")
     assert len(immich.assets) == 100
@@ -163,6 +188,12 @@ def test_upload_again_finishes_a_partial_upload(folders, make_real, immich, monk
     again = wait_until_over(manager, manager.upload_again(again["id"]), 60)
     assert (again["state"], again["upload_result"]) == ("succeeded", "complete")
     assert again["files_set_aside"] == first["files_set_aside"] > 0
+    assert files() == before
+
+    again = wait_until_checked(manager, again)
+    assert again["check"]["status"] == "complete"
+    assert again["check"]["counts"]["not_in_album"] == 0
+    assert manager.get(first["id"])["upload_again"]["missing"] == 0
     assert files() == before
 
     # Everything arrived once, and in the same albums as the first time

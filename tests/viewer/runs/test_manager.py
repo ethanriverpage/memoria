@@ -229,6 +229,7 @@ class TestUploadAgain:
         assert failed["upload_again"] == {
             "status": "available",
             "albums": ["iMessage/x"],
+            "missing": 0,
         }
         # Neither the export nor more space are needed
         shutil.rmtree(folders.exports / "a")

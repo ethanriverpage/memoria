@@ -74,7 +74,7 @@ def make_manager(folders, monkeypatch):
     yield make
     for manager in managers:
         manager.stop()
-    for path in (folders.data / "runs").glob("run_*"):
+    for path in (folders.data / "runs").glob("*_*"):
         for process in find_processes(path.name):
             try:
                 os.kill(process.pid, signal.SIGKILL)
