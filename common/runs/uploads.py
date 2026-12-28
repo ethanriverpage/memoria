@@ -116,6 +116,8 @@ class Uploader:
                 "unsupported": found.unsupported,
             }
             self._assets = outcome.assets
+            if outcome.details_failed:
+                warn(self.events, "details_not_added", album=fields["album"])
             logger.info(
                 "  %s: %d new, %d already in Immich, %d in its trash",
                 fields["album"],

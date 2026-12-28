@@ -11,6 +11,7 @@ from common.upload.immich_api import ImmichAPIClient, ImmichAPIError
 from common.upload.media_hash import read_media
 from common.upload.memory import Confirmed
 from common.upload.new_files import checksums, in_batches, open_memory
+from common.upload.pictures import find_pictures
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ def remember_uploaded(
                     ]
                     new += memory.remember(confirmed, uploaded_now=False)
                     found += len(uploaded)
+                    find_pictures(memory, media, threads)
         finally:
             memory.close()
     except (ImmichAPIError, ValueError) as e:

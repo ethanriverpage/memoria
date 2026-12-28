@@ -24,8 +24,8 @@ Supported keys:
 - `--immich-concurrency` / `IMMICH_UPLOAD_CONCURRENCY` (default 4)
 - `IMMICH_SKIP_HASH` (boolean, default true) - Skip hash computation during upload
 - `IMMICH_IGNORE_PATTERNS` (comma-separated glob patterns) - Folders/files to exclude from upload
-- `--skip-uploaded` - Leave out photos and videos that Immich already has ([more](#skip-what-immich-already-has))
-- `UPLOAD_DATABASE_PATH` (default `~/.local/share/memoria/uploads.db`) - The list of uploads for `--skip-uploaded`
+- `--no-skip-uploaded` - Upload everything, also photos and videos that Immich already has ([more](#skip-what-immich-already-has))
+- `UPLOAD_DATABASE_PATH` (default `~/.local/share/memoria/uploads.db`) - The list of uploads, to recognize what Immich already has
 - `--immich-tag-platforms` / `--no-immich-tag-platforms` / `IMMICH_TAG_PLATFORMS` (boolean, default true when Immich enabled) - Apply platform tags to uploaded assets
 
 Example `.env`:
@@ -161,14 +161,14 @@ processed_output/
 
 ## Skip What Immich Already Has
 
-Backups of the same phone or account overlap. memoria writes dates and descriptions into each copy of a photo, so the copies differ as files, and Immich keeps them all. With `--skip-uploaded`, memoria remembers what was uploaded and uploads each photo and video only once:
+Backups of the same phone or account overlap. memoria writes dates and descriptions into each copy of a photo, so the copies differ as files, and Immich would keep them all. So memoria remembers what was uploaded, and uploads each photo and video only once. Use `--no-skip-uploaded` to upload everything instead.
 
-```bash
-./memoria.py /path/to/export -o /output --skip-uploaded
-./memoria.py --upload-only /path/to/processed/output --skip-uploaded
-```
+What is in Immich already is added to the album of this export and gets its platform tag. The file in Immich isn't replaced, but it gets what only the other copy knows:
 
-What is in Immich already is added to the album of this export and gets its platform tag. The copy in Immich isn't replaced or changed otherwise.
+- **Captions:** messages and sources that its description lacks are added at the end. Descriptions that memoria didn't write stay as they are. If you remove such a line in Immich, another upload of that copy adds it again.
+- **The exact time:** some exports leave out the seconds. If Immich has 12:30:00 and the other copy says 12:30:41, Immich gets the seconds.
+
+If Immich doesn't take these details, the upload still counts as complete, and memoria warns you.
 
 | The photo or video | What happens |
 |--------------------|--------------|
@@ -178,11 +178,11 @@ What is in Immich already is added to the album of this export and gets its plat
 | was in Immich, but is gone | It is uploaded again |
 | can't be looked up, because Immich doesn't answer | The upload of this album stops and counts as failed. Run it again later |
 
-Uploads without `--skip-uploaded` work as before and aren't remembered.
+Uploads with `--no-skip-uploaded` aren't remembered.
 
 ### Uploads from before
 
-Run this once for each processed output that you uploaded without `--skip-uploaded`, or for a folder that holds all of them:
+Run this once for each processed output that you uploaded with `--no-skip-uploaded` or an older version of memoria, or for a folder that holds all of them:
 
 ```bash
 ./memoria.py --remember-uploaded /path/to/processed/output
@@ -192,9 +192,11 @@ It finds the files that Immich has by their checksum, including those in `issues
 
 ### How files are recognized
 
-Two files are the same if their picture, film or sound data is exactly the same. Names, dates, places and descriptions don't count, and neither does a rotation that is only noted in the file. Pictures that merely look alike are never treated as the same.
+Two photos are the same if every pixel is the same at full size, even if a service saved them again in another way. Other files are the same if their picture, film or sound data is exactly the same. Names, dates, places and descriptions don't count, and neither does a rotation that is only noted in the file. Pictures that merely look alike are never treated as the same.
 
 - ExifTool 12.60 or newer reads the data. With an older version, photos and most videos are uploaded without being recognized or remembered, and memoria says so.
+- Pixels are compared for JPEG, PNG and WebP. Animations, 16-bit PNGs, damaged photos and the photos of Live Photos are compared by their data.
+- Each photo is decoded only once, and the result is remembered. The first upload of a large output takes longer because of this.
 - GIFs are compared by their decoded frames.
 - Other files, such as WebM, MKV and BMP, have to be the same file.
 
@@ -202,9 +204,38 @@ Two files are the same if their picture, film or sound data is exactly the same.
 
 The list is in `~/.local/share/memoria/uploads.db`, or where `UPLOAD_DATABASE_PATH` says. It is separate for each Immich server and account. It holds hashes, Immich asset IDs, the server address, the account ID and times, but no file names, contacts, messages or keys. Keep it: without it, use `--remember-uploaded` again.
 
-Only one upload with `--skip-uploaded` runs at a time on a computer. Others wait for it. Two computers don't know of each other.
+Only one upload runs at a time on a computer. Others wait for it. Two computers don't know of each other.
 
-The API key needs permission to read the user, to read and upload assets, to read and create albums, to add assets to albums, and to read, create and assign tags.
+The API key needs permission to read the user, to read, upload and update assets, to read and create albums, to add assets to albums, and to read, create and assign tags.
+
+---
+
+## Clean Up Copies
+
+This finds copies that are in Immich already, such as those from uploads before memoria recognized them:
+
+```bash
+./memoria.py --find-copies /path/to/processed/output
+```
+
+The path can also be a folder with several outputs, or one of their subfolders. memoria compares the files there that Immich has, shows how many extra copies there are, and changes nothing in Immich. To move them to the trash of Immich, repeat the command with the number that it showed:
+
+```bash
+./memoria.py --find-copies /path/to/processed/output --move-to-trash 120
+```
+
+If it finds another number by then, it moves nothing.
+
+A copy is only moved if it shows [exactly the same](#how-files-are-recognized) and is from the same minute. The one that stays is the one with a place, camera details or the more exact time. Before the others are moved, it gets their albums, tags, captions and seconds, and memoria checks that Immich saved them.
+
+These always stay:
+
+- Copies from another minute.
+- Live Photos.
+- Favorites, and archived, stacked, edited or rated photos.
+- Copies with a place, camera details, a rotation, colors or a description of your own that the other one lacks.
+
+You can restore copies from the trash until Immich deletes them, after 30 days by default. The added captions, albums and tags stay. If the trash is turned off in Immich, memoria moves nothing. The key also needs permission to delete assets.
 
 ---
 
@@ -423,7 +454,7 @@ This looks up every file that an upload of the output would send, and changes no
 
 | Result | Meaning |
 |--------|---------|
-| found | Immich has the file, or it has the same photo or video from another backup, as `--skip-uploaded` found. The hidden video of a Live Photo counts too |
+| found | Immich has the file, or it has the same photo or video from another backup. The hidden video of a Live Photo counts too |
 | missing | Immich said that it doesn't have it. Upload the output again |
 | in the trash | It is only in the trash of Immich, which deletes it after a while. Restore it there if you want to keep it |
 | of a type that Immich doesn't take | It was never uploaded, such as some voice messages |

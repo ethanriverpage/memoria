@@ -6,6 +6,7 @@ import multiprocessing
 import os
 import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
@@ -19,6 +20,7 @@ from common.config.runtime import (
 from common.dedup.config import is_dedup_enabled
 from common.output.logging import add_export_log_handler, remove_export_log_handler
 from common.runs.check import check_uploaded
+from common.runs.copies import clean_up_copies
 from common.runs.dedup import run_phased_dedup_processing
 from common.runs.events import EventSink, NullEvents, ProcessorEvents, warn
 from common.runs.exports import _process_export_worker, process_single_export
@@ -88,6 +90,9 @@ def execute_run(
             result = _compare(remember_uploaded, options.remember_uploaded, options, events)
         elif options.check_uploaded:
             result = _compare(check_uploaded, options.check_uploaded, options, events)
+        elif options.find_copies:
+            work = partial(clean_up_copies, expected=options.move_to_trash)
+            result = _compare(work, options.find_copies, options, events)
         elif options.processor and not is_known_processor(registry, options.processor):
             result = RunResult(reason="unknown_processor")
         else:
@@ -116,6 +121,8 @@ def _mode(options: RunOptions) -> str:
         return "remember_uploaded"
     if options.check_uploaded:
         return "check_uploaded"
+    if options.find_copies:
+        return "find_copies"
     return "upload_only" if options.upload_only else "process"
 
 
@@ -183,8 +190,8 @@ def _find_exports(options: RunOptions) -> Tuple[List[Path], Optional[str]]:
 
     if not options.input_dir:
         raise ValueError(
-            "Set one of input_dir, originals, upload_only, remember_uploaded and "
-            "check_uploaded"
+            "Set one of input_dir, originals, upload_only, remember_uploaded, "
+            "check_uploaded and find_copies"
         )
 
     input_path = Path(options.input_dir).resolve()

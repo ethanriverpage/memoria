@@ -27,9 +27,9 @@ def new_run_id() -> str:
 class RunOptions:
     """Everything that decides what a run does.
 
-    Set exactly one of input_dir, originals, upload_only, remember_uploaded and
-    check_uploaded. Options left at None are read from the environment, or else get the defaults of
-    the command line.
+    Set exactly one of input_dir, originals, upload_only, remember_uploaded,
+    check_uploaded and find_copies. Options left at None are read from the environment,
+    or else get the defaults of the command line.
 
     Attributes:
         input_dir: One export to process.
@@ -37,13 +37,15 @@ class RunOptions:
         upload_only: Processed output to upload, without processing anything.
         remember_uploaded: Processed output to compare with Immich, without uploading.
         check_uploaded: Processed output to look up in Immich, without changing anything.
+        find_copies: Processed output whose extra copies in Immich should be found.
+        move_to_trash: With find_copies, the number of copies to move to the trash.
         output: Base output folder.
         processor: Only run the processor with this name (case-insensitive).
         parallel: Process several exports at once. Needs originals.
         threads: Threads for work within one export.
         verbosity: 1 or more also writes a log file for each export.
         skip_upload: Don't upload to Immich.
-        skip_uploaded: Don't upload files whose media is in Immich already.
+        skip_uploaded: Don't upload photos and videos that are in Immich already.
         immich_url: Immich server URL.
         immich_key: Immich API key. Left out of the repr, so it can't be logged.
         immich_concurrency: Number of uploads at once.
@@ -57,13 +59,15 @@ class RunOptions:
     upload_only: Optional[str] = None
     remember_uploaded: Optional[str] = None
     check_uploaded: Optional[str] = None
+    find_copies: Optional[str] = None
+    move_to_trash: Optional[int] = None
     output: Optional[str] = None
     processor: Optional[str] = None
     parallel: bool = False
     threads: Optional[int] = None
     verbosity: int = 0
     skip_upload: bool = False
-    skip_uploaded: bool = False
+    skip_uploaded: bool = True
     immich_url: Optional[str] = None
     immich_key: Optional[str] = field(default=None, repr=False)
     immich_concurrency: Optional[int] = None
@@ -81,7 +85,7 @@ class RunResult:
         failed: Number of units that failed. Decides whether the run is ok.
         unit: What succeeded and failed count: "export", "processor" (when removing
             duplicates across processors), "upload" (upload_only) or "file"
-            (remember_uploaded and check_uploaded).
+            (remember_uploaded, check_uploaded and find_copies).
         results: (name, status) of each unit.
         uploads_succeeded: Number of albums uploaded.
         uploads_failed: Number of albums that could not be uploaded completely.

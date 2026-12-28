@@ -11,11 +11,12 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from common.files.types import VIDEO_EXTENSIONS
 from common.output.progress import progress_bar
@@ -23,12 +24,18 @@ from common.upload.immich_api import (
     CHECK_BATCH_SIZE,
     ExistingAsset,
     ImmichAPIClient,
+    ImmichAPIError,
 )
+from common.upload.details import Details, find_improvements, is_ready, read_details
 from common.upload.media_hash import PHASE_UPLOAD, Media, read_media
 from common.upload.memory import Confirmed, UploadMemory, database_path, server_name
+from common.upload.pictures import find_pictures
 from common.upload.platform_tagging import immich_checksum
 
 logger = logging.getLogger(__name__)
+
+# How long to wait in all for Immich to read the files that it just got
+_DETAILS_TIMEOUT = 60
 
 
 @dataclass
@@ -59,16 +66,19 @@ class UploadOutcome:
         returncode: 0 if every file is in Immich and in the album.
         counts: What became of the files.
         assets: Asset of each file, for tagging.
+        details_failed: Assets that may lack a caption or the exact time from another
+            copy, as Immich didn't take it.
     """
 
     returncode: int
     counts: UploadCounts
     assets: Dict[Path, str] = field(default_factory=dict)
+    details_failed: int = 0
 
 
 @dataclass
 class _Group:
-    """Files with the same media, and the asset that Immich has for it."""
+    """Files that show the same, and the asset that Immich has for it."""
 
     files: List[Path]
     media: Media
@@ -159,41 +169,47 @@ class NewFileUploader:
     def _look_up(
         self, memory: UploadMemory, files: Sequence[Path], media: Dict[Path, Media]
     ) -> List[_Group]:
-        """Group files by media, and find out which of it Immich has."""
-        by_hash: Dict[str, _Group] = {}
+        """Group files by what they show, and find out which of it Immich has."""
+        pictures = find_pictures(memory, media, self._threads)
+        by_content: Dict[str, _Group] = {}
         unknown: List[Path] = []
         for path in files:
             media_hash = media[path].hash
             if media_hash is None:
                 unknown.append(path)
-            elif media_hash in by_hash:
-                by_hash[media_hash].files.append(path)
-            else:
-                by_hash[media_hash] = _Group([path], media[path])
+                continue
+            content = pictures.get(media_hash, media_hash)
+            group = by_content.setdefault(content, _Group([], media[path]))
+            group.files.append(path)
 
-        remembered = memory.find(by_hash)
+        hashes = {
+            content: list(dict.fromkeys(media[path].hash or "" for path in group.files))
+            for content, group in by_content.items()
+        }
+        remembered = memory.find((h for some in hashes.values() for h in some), pictures)
         existing = self._client.find_by_checksum(
             [entry.sha1 for entries in remembered.values() for entry in entries]
         )
         confirmed: List[Confirmed] = []
-        for media_hash, entries in remembered.items():
-            for sha1, asset_id in entries:
+        for content, group in by_content.items():
+            entries = [e for h in hashes[content] for e in remembered.get(h, [])]
+            for sha1, asset_id, media_hash in dict.fromkeys(entries):
                 asset = existing.get(sha1)
                 if asset and asset.id != asset_id:
                     confirmed.append(Confirmed(media_hash, sha1, asset.id))
-            by_hash[media_hash].asset = best_asset(existing.get(e.sha1) for e in entries)
+            group.asset = best_asset(existing.get(e.sha1) for e in entries)
 
         # Uploaded before there was a memory, or not at all
-        missing = [group for group in by_hash.values() if group.asset is None]
+        missing = [group for group in by_content.values() if group.asset is None]
         rest = [path for group in missing for path in group.files] + unknown
         sha1s = checksums(rest, self._threads)
         existing = self._client.find_by_checksum(list(sha1s.values()))
         for group in missing:
-            own = [sha1s[path] for path in group.files if path in sha1s]
+            own = {sha1s[path]: path for path in group.files if path in sha1s}
             group.asset = best_asset(existing.get(sha1) for sha1 in own)
             confirmed += [
-                Confirmed(group.media.hash or "", sha1, existing[sha1].id)
-                for sha1 in dict.fromkeys(own)
+                Confirmed(media[path].hash or "", sha1, existing[sha1].id)
+                for sha1, path in own.items()
                 if sha1 in existing
             ]
         memory.remember(confirmed, uploaded_now=False)
@@ -205,7 +221,7 @@ class NewFileUploader:
             group = by_sha1.setdefault(sha1 or path, _Group([], media[path]))
             group.files.append(path)
             group.asset = existing.get(sha1) if sha1 else None
-        return [*by_hash.values(), *by_sha1.values()]
+        return [*by_content.values(), *by_sha1.values()]
 
     def _bring_in(
         self,
@@ -231,6 +247,9 @@ class NewFileUploader:
             else:
                 new.append(group)
 
+        # Files that aren't uploaded can still say more than what is in Immich
+        copies = [(group, group.files) for group in present]
+        copies += [(group, group.files[1:]) for group in new if len(group.files) > 1]
         returncode = self._send(memory, new, root, send, kwargs) if new else 0
         for group in new:
             if group.asset:
@@ -249,7 +268,57 @@ class NewFileUploader:
         if counts.failed:
             logger.error("%d file(s) did not arrive in Immich", counts.failed)
             returncode = returncode or 1
-        return UploadOutcome(returncode, counts, assets)
+        visible = {id(group) for group in shown}
+        details_failed = self._add_details(
+            [(g.asset.id, files) for g, files in copies if g.asset and id(g) in visible]
+        )
+        return UploadOutcome(returncode, counts, assets, details_failed)
+
+    def _add_details(self, copies: Sequence[Tuple[str, List[Path]]]) -> int:
+        """Give assets the captions and the exact time that only other copies have.
+
+        Args:
+            copies: Asset IDs, each with files that weren't uploaded because of it.
+
+        Returns:
+            Number of assets for which this didn't work. Their photos are in Immich, so
+            the upload is complete without it.
+        """
+        details = read_details([path for _, files in copies for path in files])
+        deadline = time.monotonic() + _DETAILS_TIMEOUT
+
+        def add(copy: Tuple[str, List[Path]]) -> bool:
+            asset_id, files = copy
+            known: List[Details] = [details[p] for p in files if p in details]
+            if not any(known_one.description or known_one.taken for known_one in known):
+                return True
+            try:
+                asset = self._client.get_asset(asset_id)
+                while "exifInfo" in asset and not is_ready(asset):
+                    # What is changed now could be lost when Immich reads the file
+                    if time.monotonic() > deadline:
+                        return False
+                    time.sleep(1)
+                    asset = self._client.get_asset(asset_id)
+                if "exifInfo" not in asset:
+                    return True
+                changes = find_improvements(asset, known)
+                if changes:
+                    self._client.update_asset(asset_id, changes)
+                return True
+            except ImmichAPIError as e:
+                logger.debug("Could not add details to %s: %s", asset_id, e.status_code)
+                return False
+
+        with ThreadPoolExecutor(4) as executor:
+            failed = sum(not done for done in executor.map(add, copies))
+        if failed:
+            logger.warning(
+                "%d photo(s) or video(s) may lack a caption or the exact time from "
+                "another copy. Upload again later to add them.",
+                failed,
+            )
+        return failed
 
     def _without_hidden_videos(self, groups: Sequence[_Group]) -> List[_Group]:
         """Leave out the videos that Immich shows as part of a Live Photo.

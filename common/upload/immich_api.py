@@ -232,6 +232,24 @@ class ImmichAPIClient:
         """Replace the description of an asset. Its file stays the same."""
         self._request("PUT", f"/assets/{asset_id}", json={"description": description})
 
+    def update_asset(self, asset_id: str, changes: Dict[str, Any]) -> None:
+        """Change details of an asset, such as its description."""
+        self._request("PUT", f"/assets/{asset_id}", json=changes)
+
+    def has_trash(self) -> bool:
+        """Whether deleted assets go to a trash. If not, they would be gone at once."""
+        features = self._request_json("GET", "/server/features")
+        return isinstance(features, dict) and features.get("trash") is True
+
+    def trash_assets(self, asset_ids: Sequence[str]) -> None:
+        """Move assets to the trash. Check has_trash() first."""
+        self._request(
+            "DELETE",
+            "/assets",
+            json={"ids": list(asset_ids), "force": False},
+            timeout=max(self.timeout, 120),
+        )
+
     # -------------------------------------------------------------------------
     # Tags
     # -------------------------------------------------------------------------
@@ -488,11 +506,27 @@ class ImmichAPIClient:
         album = self.find_album_by_name(album_name)
         if album is None:
             album = self._request_json("POST", "/albums", json={"albumName": album_name})
+        self.add_to_album_id(album["id"], asset_ids)
+
+    def find_albums_of(self, asset_id: str) -> List[str]:
+        """Return the IDs of the albums that an asset is in."""
+        albums = self._request_json("GET", f"/albums?assetId={asset_id}")
+        try:
+            return [album["id"] for album in albums]
+        except (KeyError, TypeError) as e:
+            raise ImmichAPIError("GET /albums is incomplete") from e
+
+    def add_to_album_id(self, album_id: str, asset_ids: Sequence[str]) -> None:
+        """Add assets to an album.
+
+        Raises:
+            ImmichAPIError: If an asset could not be added.
+        """
         failed = 0
         for start in range(0, len(asset_ids), CHECK_BATCH_SIZE):
             results = self._request_json(
                 "PUT",
-                f"/albums/{album['id']}/assets",
+                f"/albums/{album_id}/assets",
                 json={"ids": list(asset_ids[start : start + CHECK_BATCH_SIZE])},
                 timeout=max(self.timeout, 120),
             )

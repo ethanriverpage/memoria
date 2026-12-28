@@ -28,6 +28,8 @@ WARNINGS = {
     "catalog_failed": "Could not list the files of an export, so its duplicates "
     "may be kept.",
     "consolidation_failed": "Could not process these exports together.",
+    "details_not_added": "Some photos may lack a caption or the exact time from another "
+    "copy.",
     "export_failed": "An export stopped with an error.",
     "immich_auth_failed": "Immich refused the connection, so nothing is uploaded.",
     "immich_cli_missing": "The Immich command line tool is not installed, so nothing "

@@ -79,8 +79,11 @@ Examples:
   # Upload previously processed export (scans Platform/Username/Service structure)
   %(prog)s --upload-only /path/to/processed/output
   
-  # Upload only what Immich doesn't have yet, also from another backup
-  %(prog)s /path/to/export -o /path/to/output --skip-uploaded
+  # Upload everything, even photos that Immich has from another backup
+  %(prog)s /path/to/export -o /path/to/output --no-skip-uploaded
+
+  # See how many extra copies Immich has of the same photos
+  %(prog)s --find-copies /path/to/output
 
   # Check that everything arrived in Immich
   %(prog)s --check-uploaded /path/to/output
@@ -160,9 +163,11 @@ Examples:
     )
     parser.add_argument(
         "--skip-uploaded",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="Don't upload photos and videos that Immich already has, also if another "
-        "backup had them with other details. They are added to the album instead",
+        "backup had them with other details. They are added to the album instead. This "
+        "is the default",
     )
     parser.add_argument(
         "--remember-uploaded",
@@ -175,6 +180,20 @@ Examples:
         metavar="PATH",
         help="Check that everything in processed output, or in a folder of them, is in "
         "Immich. Changes nothing. Add -v to list the files that are missing",
+    )
+    parser.add_argument(
+        "--find-copies",
+        metavar="PATH",
+        help="Count the extra copies that Immich has of the same photos and videos in "
+        "processed output, or in a folder of them. Changes nothing without "
+        "--move-to-trash",
+    )
+    parser.add_argument(
+        "--move-to-trash",
+        metavar="NUMBER",
+        type=int,
+        help="With --find-copies: move the copies to the trash of Immich. Takes the "
+        "number that --find-copies showed, and does nothing if it is another one now",
     )
     parser.add_argument(
         "--immich-url",
@@ -236,19 +255,28 @@ Examples:
             return 1
 
     # These only compare processed output with Immich
-    compares = args.remember_uploaded or args.check_uploaded
+    comparing = {
+        "--remember-uploaded": args.remember_uploaded,
+        "--check-uploaded": args.check_uploaded,
+        "--find-copies": args.find_copies,
+    }
+    chosen = [option for option, path in comparing.items() if path]
+    compares = bool(chosen)
     if compares and (
         args.input_dir
         or args.originals
         or args.upload_only
         or args.skip_upload
-        or (args.remember_uploaded and args.check_uploaded)
+        or len(chosen) > 1
     ):
-        option = "--remember-uploaded" if args.remember_uploaded else "--check-uploaded"
         parser.error(
-            f"{option} only takes a folder with processed output. It can't be combined "
+            f"{chosen[0]} only takes a folder with processed output. It can't be combined "
             "with other folders or --skip-upload"
         )
+    if args.move_to_trash is not None and not args.find_copies:
+        parser.error("--move-to-trash needs --find-copies")
+    if args.move_to_trash is not None and args.move_to_trash < 1:
+        parser.error("--move-to-trash needs the number that --find-copies showed")
 
     # Load .env early (CLI > env > .env precedence is enforced later when reading values)
     load_dotenv_file(args.env_file)
@@ -331,6 +359,8 @@ Examples:
         upload_only=args.upload_only,
         remember_uploaded=args.remember_uploaded,
         check_uploaded=args.check_uploaded,
+        find_copies=args.find_copies,
+        move_to_trash=args.move_to_trash,
         output=args.output,
         processor=args.processor,
         parallel=parallel_enabled,
@@ -356,6 +386,8 @@ Examples:
         console.print(
             "Stopped. What was found until now is remembered."
             if args.remember_uploaded
+            else "Stopped. Copies that were moved already are in the trash of Immich."
+            if args.move_to_trash
             else "Stopped. The check isn't finished, so it says nothing."
         )
         return 130

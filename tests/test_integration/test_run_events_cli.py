@@ -103,7 +103,7 @@ def test_multiple_exports(tmp_path, originals, dedup, parallel):
 
 def test_upload_events(tmp_path, originals):
     code, events, raw, output = run(
-        tmp_path, "--originals", str(originals), upload=True
+        tmp_path, "--originals", str(originals), "--no-skip-uploaded", upload=True
     )
     assert code == 0, output[-3000:]
     check_common(events)
@@ -116,7 +116,12 @@ def test_upload_events(tmp_path, originals):
     assert all(e["files"] > 0 for e in finished)
 
     code, events, raw, output = run(
-        tmp_path, "--originals", str(originals), upload=True, CONSOLIDATE_EXPORTS="no"
+        tmp_path,
+        "--originals",
+        str(originals),
+        "--no-skip-uploaded",
+        upload=True,
+        CONSOLIDATE_EXPORTS="no",
     )
     last = events[-1]
     # A failed upload doesn't change the exit code, but the events tell
@@ -131,6 +136,7 @@ def test_upload_events_from_the_upload_thread(tmp_path, originals):
         "--originals",
         str(originals),
         "--parallel",
+        "--no-skip-uploaded",
         upload=True,
         MEMORIA_PROCESSES="3",
     )

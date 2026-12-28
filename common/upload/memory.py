@@ -11,7 +11,17 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -40,6 +50,13 @@ CREATE TABLE IF NOT EXISTS attempts (
     sha1 TEXT NOT NULL,
     PRIMARY KEY (account, media_hash, server, sha1)
 ) WITHOUT ROWID;
+-- What the photos show. Different media can be the same picture. Files with the same
+-- media hash always have the same picture hash, so this is the same for all accounts.
+CREATE TABLE IF NOT EXISTS pictures (
+    media_hash TEXT NOT NULL PRIMARY KEY,
+    picture_hash TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS pictures_by_picture ON pictures (picture_hash);
 """
 
 # SQLite allows 999 variables in older versions
@@ -52,10 +69,12 @@ class Remembered(NamedTuple):
     Attributes:
         sha1: Checksum of the uploaded file, in base64 like in Immich.
         asset_id: None if the upload was never confirmed.
+        media_hash: Media hash of the uploaded file.
     """
 
     sha1: str
     asset_id: Optional[str]
+    media_hash: str
 
 
 class Confirmed(NamedTuple):
@@ -140,16 +159,45 @@ class UploadMemory:
         """Close the database."""
         self._db.close()
 
-    def find(self, media_hashes: Iterable[str]) -> Dict[str, List[Remembered]]:
+    def find(
+        self,
+        media_hashes: Iterable[str],
+        pictures: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, List[Remembered]]:
         """Look up media, also under other addresses of the same server.
 
         User IDs are unique across servers, so entries of another address are usually
         about the same server. Ask Immich before relying on any of them.
 
+        Args:
+            media_hashes: What to look up.
+            pictures: Picture hashes by media hash. Files with the same picture are
+                found as well.
+
         Returns:
-            What is known for each hash. Hashes without an entry are missing.
+            What is known for each hash, the same media first. Hashes without an entry
+            are missing.
         """
         wanted = sorted(set(media_hashes))
+        pictures = pictures or {}
+        same_picture: Dict[str, List[str]] = {}
+        shown = {pictures[h] for h in wanted if h in pictures}
+        for media_hash, picture in self._select_pictures("picture_hash", shown):
+            same_picture.setdefault(picture, []).append(media_hash)
+        others = {
+            h: [o for o in same_picture.get(pictures.get(h, ""), []) if o != h]
+            for h in wanted
+        }
+        rows = self._find_exactly({*wanted, *(o for some in others.values() for o in some)})
+        found: Dict[str, List[Remembered]] = {}
+        for media_hash in wanted:
+            entries = [e for h in (media_hash, *others[media_hash]) for e in rows.get(h, [])]
+            if entries:
+                found[media_hash] = entries
+        return found
+
+    def _find_exactly(self, media_hashes: Iterable[str]) -> Dict[str, List[Remembered]]:
+        wanted = sorted(media_hashes)
         found: Dict[str, List[Remembered]] = {}
         for start in range(0, len(wanted), _CHUNK):
             chunk = wanted[start : start + _CHUNK]
@@ -165,8 +213,39 @@ class UploadMemory:
             for media_hash, sha1, asset_id, _ in sorted(
                 rows, key=lambda row: (row[3] != self._server, row[2] is None, row[1])
             ):
-                found.setdefault(media_hash, []).append(Remembered(sha1, asset_id))
+                entry = Remembered(sha1, asset_id, media_hash)
+                found.setdefault(media_hash, []).append(entry)
         return found
+
+    def find_pictures(self, media_hashes: Iterable[str]) -> Dict[str, str]:
+        """Return the known picture hashes by media hash."""
+        return dict(self._select_pictures("media_hash", media_hashes))
+
+    def _select_pictures(
+        self, column: str, values: Iterable[str]
+    ) -> Iterator[Tuple[str, str]]:
+        """List (media hash, picture hash) where a column has one of the values."""
+        # A database of an earlier version can be open for reading only
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pictures'"
+        ).fetchone():
+            return
+        wanted = sorted(set(values))
+        for start in range(0, len(wanted), _CHUNK):
+            chunk = wanted[start : start + _CHUNK]
+            marks = ",".join("?" * len(chunk))
+            yield from self._db.execute(
+                "SELECT media_hash, picture_hash FROM pictures"
+                f" WHERE {column} IN ({marks}) ORDER BY media_hash",
+                chunk,
+            ).fetchall()
+
+    def remember_pictures(self, pictures: Mapping[str, str]) -> None:
+        """Store picture hashes by media hash."""
+        with self._db:
+            self._db.executemany(
+                "INSERT OR REPLACE INTO pictures VALUES (?, ?)", list(pictures.items())
+            )
 
     def start_uploading(self, files: Iterable[Tuple[str, str]]) -> None:
         """Note (media hash, SHA-1) of files before they are uploaded."""
