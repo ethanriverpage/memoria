@@ -77,6 +77,7 @@ def execute(tmp_path, exports, monkeypatch):
                 output=str(tmp_path / "out") if output else None,
                 immich_url="http://127.0.0.1:9",
                 immich_key=KEY,
+                skip_uploaded=False,  # There is no server that could be asked
                 **options,
             ),
             events,
@@ -170,6 +171,7 @@ def test_parallel(tmp_path, exports):
         "--originals",
         str(exports),
         "--parallel",
+        "--no-skip-uploaded",
         upload=True,
         MEMORIA_PROCESSES="2",
     )

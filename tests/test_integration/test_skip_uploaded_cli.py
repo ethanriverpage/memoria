@@ -150,7 +150,7 @@ def test_remember_then_upload_another_backup(tmp_path, immich, memoria):
     """The first backup was uploaded before memoria could remember."""
     copy_sample_exports(tmp_path / "in", (PHONE, MAC))
     first, second = tmp_path / "first", tmp_path / "second"
-    events = memoria(tmp_path / "in" / PHONE, "-o", first)
+    events = memoria(tmp_path / "in" / PHONE, "-o", first, "--no-skip-uploaded")
     assert "new" not in [e for e in events if e["type"] == "upload_finished"][0]
     assert len(immich.commands) == 1
     (by_hand,) = (first / "iMessage/iph13p/messages/issues").rglob("*.MOV")
@@ -231,7 +231,8 @@ def test_interrupted_remember_uploaded(tmp_path, immich, start, memoria, number)
 
 
 def test_the_command_is_the_same_without_the_option(tmp_path, immich, memoria, two_outputs):
-    memoria("--upload-only", two_outputs[0], IMMICH_TAG_PLATFORMS="false")
+    options = ("--upload-only", two_outputs[0], "--no-skip-uploaded")
+    memoria(*options, IMMICH_TAG_PLATFORMS="false")
     folder = str(two_outputs[0] / "iMessage/a/messages")
     assert immich.commands == [
         ["upload", "-A", "iMessage/a", "-c", "4", "--skip-hash", "--recursive"]
@@ -255,7 +256,7 @@ def test_ignored_folders_without_the_option(immich, memoria, two_outputs, patter
     ):
         picture(folder / name, 90 + i)
     extra = {"IMMICH_IGNORE_PATTERNS": patterns} if patterns else {}
-    memoria("--upload-only", two_outputs[0], **extra)
+    memoria("--upload-only", two_outputs[0], "--no-skip-uploaded", **extra)
     assert immich.commands[0].count("--ignore") == 1
     assert "set-aside.jpg" not in immich.names()
     assert ("unmatched.jpg" in immich.names()) == (patterns == "**/issues/**")

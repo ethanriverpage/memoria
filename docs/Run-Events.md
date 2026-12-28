@@ -29,14 +29,15 @@ Ignore types and fields that you don't know. They may be added without a new ver
 
 | Type | Fields |
 |------|--------|
-| `run_started` | `mode` (`process`, `upload_only`, `remember_uploaded` or `check_uploaded`), `exports`, `parallel`, `dedup`, `upload` (whether uploading was asked for), `processor` (the `--processor` filter or `null`) |
+| `run_started` | `mode` (`process`, `upload_only`, `remember_uploaded`, `check_uploaded` or `find_copies`), `exports`, `parallel`, `dedup`, `upload` (whether uploading was asked for), `processor` (the `--processor` filter or `null`) |
 | `export_started` | `export` |
 | `processor_started` | `export`, `processor` |
 | `progress` | `export`, `processor`, `step`, `action`, `done`, `total` |
 | `processor_finished` | `export`, `processor`, `status`, `files` |
 | `upload_started` | `album`, `processor`, `files` |
-| `upload_finished` | `album`, `processor`, `files`, `status`, and with `--skip-uploaded` also `new`, `already_uploaded`, `in_trash` and `unsupported` |
+| `upload_finished` | `album`, `processor`, `files`, `status`, and unless `--no-skip-uploaded` is used also `new`, `already_uploaded`, `in_trash` and `unsupported` |
 | `output_checked` | `output`, `status`, `reason`, and unless nothing could be compared also `files`, `found`, `missing`, `in_trash`, `unsupported`, `unreadable`, `not_in_album` and `album_unknown` |
+| `copies_found` | `files`, `in_immich`, `extra`, `moved`, `left` |
 | `warning` | `code`, `message`, and `export`, `exports`, `processor` or `album` if it is about one |
 | `run_finished` | `status`, `reason`, `unit`, `succeeded`, `failed`, `uploads_succeeded`, `uploads_failed` |
 
@@ -46,19 +47,20 @@ Ignore types and fields that you don't know. They may be added without a new ver
 - `progress` with `export: null` and `processor: null` is about the whole run, while memoria compares files between exports or with Immich.
 - `files` in `processor_finished` has `succeeded`, `failed` and `total`. It is `null` if the processor stopped before it handled any files, or had none to handle.
 - `files` in the upload events is the number of files offered to Immich. It includes files that Immich already had, and is `null` if they could not be counted.
-- With `--skip-uploaded`, comparing the files comes before `upload_started`. `upload_finished` then says what became of them:
+- Unless `--no-skip-uploaded` is used, comparing the files comes before `upload_started`. `upload_finished` then says what became of them:
   - `new`: uploaded, and Immich confirmed it.
   - `already_uploaded`: Immich had the photo or video already, or it is in another file of the same upload.
   - `in_trash`: it is in the trash of Immich, so it was left there.
   - `unsupported`: Immich doesn't take this type of file, such as voice messages.
-  - If the upload failed, the rest of `files` didn't arrive. The counts are missing if it stopped before anything was uploaded or counted, and always without `--skip-uploaded`.
+  - If the upload failed, the rest of `files` didn't arrive. The counts are missing if it stopped before anything was uploaded or counted, and always with `--no-skip-uploaded`.
 - `output_checked` is the result of `--check-uploaded` for one processed output. `output` is the name of its folder.
   - `status` is `missing` if Immich said that it doesn't have a file, `unchecked` if nothing is known to be missing but not everything could be checked, and otherwise `complete`.
   - `reason` says why something could not be checked: `files_unreadable`, `immich_auth_failed`, `immich_unavailable` (also for a partial answer), `memory_unavailable` (the list of earlier uploads), `nothing_to_check` or `output_unreadable`. Without the counts, nothing is known about any file.
   - Every file counts once in `found`, `missing`, `in_trash`, `unsupported` or `unreadable`. `not_in_album` are files in `found` that are not in the album of the export, and `album_unknown` those whose album could not be checked, because several exports were processed together.
   - It is missing if the check was stopped. A check without it is not finished.
+- `copies_found` is the result of `--find-copies`. `extra` is the number of copies that can be moved to the trash, and `moved` how many were. `left` counts copies that stay, by reason: `other_time`, `live_photo`, `marked`, `other_details` and `not_ready`.
 - An album is also `succeeded` if every file was in Immich already.
-- `unit` says what `succeeded` and `failed` count: `export`, `processor` (with cross-processor deduplication), `upload` (with `--upload-only`) or `file` (files that Immich has, with `--remember-uploaded` and `--check-uploaded`. With the latter, `failed` counts files that are missing or could not be checked).
+- `unit` says what `succeeded` and `failed` count: `export`, `processor` (with cross-processor deduplication), `upload` (with `--upload-only`) or `file` (files that Immich has, with `--remember-uploaded` and `--check-uploaded`. With the latter, `failed` counts files that are missing or could not be checked. With `--find-copies`, these are the copies).
 - A failed upload doesn't make a run fail, except with `--upload-only`. Check `uploads_failed`.
 - `run_finished` ends everything that is still open. It is missing if memoria was killed.
 
@@ -70,6 +72,7 @@ There are no events if the command itself is wrong, for example because of an un
 |------|---------|
 | `catalog_failed` | The files of an export could not be listed, so its duplicates may be kept |
 | `consolidation_failed` | Several exports could not be processed together. They are processed one by one instead |
+| `details_not_added` | Everything was uploaded, but some photos may lack a caption or the exact time from another copy |
 | `export_failed` | An export stopped with an error |
 | `immich_auth_failed` | Immich refused the connection |
 | `immich_cli_missing` | The Immich command line tool is not installed |
@@ -80,11 +83,11 @@ There are no events if the command itself is wrong, for example because of an un
 | `preprocessing_failed` | The export could not be prepared |
 | `processor_not_in_export` | The processor chosen with `--processor` doesn't match the export |
 | `tagging_failed` | Files were uploaded, but not tagged with their platform |
-| `upload_check_failed` | With `--skip-uploaded`: Immich didn't say which files it has, or didn't take them into the album. The album is not complete |
-| `upload_memory_failed` | With `--skip-uploaded`: the list of earlier uploads could not be used. The album is not complete |
+| `upload_check_failed` | Immich didn't say which files it has, or didn't take them into the album. The album is not complete |
+| `upload_memory_failed` | the list of earlier uploads could not be used. The album is not complete |
 | `upload_not_attempted` | Files were processed, but no upload was tried for them |
 | `uploads_unfinished` | Uploads were still running an hour after processing, and were stopped |
 
 ## Reasons
 
-`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload`, `unexpected_error`, or with `--check-uploaded` one of the reasons of `output_checked`.
+`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload`, `copies_changed` (`--find-copies` found another number than `--move-to-trash` says), `unexpected_error`, or with `--check-uploaded` one of the reasons of `output_checked`.

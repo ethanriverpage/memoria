@@ -214,10 +214,11 @@ def _hash_media(path: Path, tags: Dict[str, Any]) -> Optional[str]:
     layout = _describe_format(path, start, tags)
     if layout is None:
         return _hash_file(path)
-    return _combine("data", data_hash, layout)
+    return combine("data", data_hash, layout)
 
 
-def _combine(kind: str, *parts: Any) -> str:
+def combine(kind: str, *parts: Any) -> str:
+    """Make one hash of several parts."""
     # The kind keeps hashes of different things apart
     text = json.dumps([kind, *parts], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
@@ -246,7 +247,7 @@ def _hash_file(path: Path) -> Optional[str]:
     with path.open("rb") as f:
         while chunk := f.read(1024 * 1024):
             digest.update(chunk)
-    return None if digest.hexdigest() == _NO_DATA else _combine("file", digest.hexdigest())
+    return None if digest.hexdigest() == _NO_DATA else combine("file", digest.hexdigest())
 
 
 def _hash_frames(path: Path) -> str:
@@ -259,7 +260,7 @@ def _hash_frames(path: Path) -> str:
         for frame in ImageSequence.Iterator(image):
             digest.update(frame.convert("RGBA").tobytes())
             durations.append(frame.info.get("duration", 0))
-        return _combine("frames", digest.hexdigest(), image.size, durations)
+        return combine("frames", digest.hexdigest(), image.size, durations)
 
 
 def _describe_format(
@@ -271,7 +272,7 @@ def _describe_format(
         Parts for the media hash, or None if ImageDataHash can't be trusted for it.
     """
     if start.startswith(b"\xff\xd8"):
-        return _describe_jpeg(path)
+        return describe_jpeg(path)
     if start.startswith(b"\x89PNG"):
         return _describe_png(path)
 
@@ -299,7 +300,7 @@ def _describe_format(
     return found
 
 
-def _describe_jpeg(path: Path) -> Dict[str, Any]:
+def describe_jpeg(path: Path) -> Dict[str, Any]:
     """Find the tables of a JPEG, and what follows the picture.
 
     The end can be the video of a motion photo or a second picture with more light.

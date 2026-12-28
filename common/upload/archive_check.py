@@ -11,6 +11,7 @@ from common.upload.immich_api import ExistingAsset, ImmichAPIClient
 from common.upload.media_hash import Media, read_media
 from common.upload.memory import UploadMemory, database_path, server_name
 from common.upload.new_files import best_asset, checksums, in_batches
+from common.upload.pictures import find_pictures
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ class ArchiveChecker:
     def _add_remembered(
         self, assets: Dict[Path, ExistingAsset], media: Dict[Path, Media]
     ) -> bool:
-        """Find assets with the same media in the list of uploads.
+        """Find assets with the same media or picture in the list of uploads.
 
         Returns:
             Whether there is a list.
@@ -148,7 +149,8 @@ class ArchiveChecker:
             database_path(), server_name(self._url), account
         )
         try:
-            remembered = memory.find(m.hash for m in media.values() if m.hash)
+            pictures = find_pictures(memory, media, self._threads, store=False)
+            remembered = memory.find((m.hash for m in media.values() if m.hash), pictures)
         finally:
             memory.close()
         existing = self._client.find_by_checksum(

@@ -83,6 +83,8 @@ class FakeImmich:
         self.requests: list = []
         self.user = user or str(uuid.uuid4())
         self.live_photos = live_photos
+        self.reads_details = False  # Read descriptions and dates, as Immich does
+        self.trash = True
         self.fail = lambda method, path: None  # Returns a status to answer with
         self.uploads_left = None  # Further uploads fail
         self.new_albums = False  # Leave the assets out of albums, as Immich 3 does
@@ -179,6 +181,8 @@ class FakeImmich:
                 "livePhotoVideoId": None,
                 "content_id": _content_id(name, data) if self.live_photos else None,
             }
+            if self.reads_details:
+                asset.update(_details(name, data))
             self.assets[asset["id"]] = asset
             self._by_checksum[sha1] = asset["id"]
             self._pair(asset)
@@ -201,7 +205,8 @@ class FakeImmich:
 
     def answer(self, method: str, path: str, body: bytes, headers) -> tuple:
         parts = path.strip("/").split("/")
-        data = json.loads(body) if body and path != "/assets" else {}
+        is_file = (method, path) == ("POST", "/assets")
+        data = json.loads(body) if body and not is_file else {}
         with self.lock:
             if (method, path) == ("GET", "/users/me"):
                 return 200, {"id": self.user}
@@ -217,6 +222,16 @@ class FakeImmich:
                 return 200, {
                     "results": [_check(a["id"], by_sum.get(a["checksum"])) for a in data["assets"]]
                 }
+            if (method, path) == ("GET", "/server/features"):
+                return 200, {"trash": self.trash}
+            if (method, path) == ("DELETE", "/assets"):
+                assert data["force"] is False
+                for i in data["ids"]:
+                    self.assets[i]["isTrashed"] = True
+                return 204, {}
+            if method == "PUT" and parts[0] == "assets":
+                self._update(self.assets[parts[1]], data)
+                return 200, self.assets[parts[1]]
             if method == "GET" and parts[0] == "assets":
                 asset = self.assets.get(parts[1])
                 return (200, asset) if asset else (400, {"message": "Not found"})
@@ -227,11 +242,22 @@ class FakeImmich:
                 more = str(data["page"] + 1) if end < len(assets) else None
                 items = [self.assets[i] for i in sorted(assets)[start:end]]
                 return 200, {"assets": {"items": items, "nextPage": more}}
+            if method == "GET" and path.startswith("/albums?assetId="):
+                asset_id = path.partition("=")[2]
+                return 200, [
+                    {"id": i} for i, a in self.albums.items() if asset_id in a["assets"]
+                ]
             if parts[0] == "albums":
                 return self._albums(method, parts, data)
             if parts[0] == "tags":
                 return self._tags(method, parts, data)
         return 404, {}
+
+    @staticmethod
+    def _update(asset: dict, data: dict) -> None:
+        asset["exifInfo"].update(data)
+        if "dateTimeOriginal" in data:
+            asset["localDateTime"] = data["dateTimeOriginal"][:19] + ".000Z"
 
     def _albums(self, method: str, parts: list, data: dict) -> tuple:
         if method == "GET" and len(parts) == 1:
@@ -296,6 +322,30 @@ def _content_id(name: str, data: bytes):
             check=False,
         )
     return done.stdout.strip() or None
+
+
+def _details(name: str, data: bytes) -> dict:
+    with tempfile.NamedTemporaryFile(suffix=Path(name).suffix) as f:
+        f.write(data)
+        f.flush()
+        tags = ["-ImageDescription", "-Description", "-DateTimeOriginal", "-CreateDate"]
+        tags += ["-ImageWidth", "-GPSLatitude", "-Orientation"]
+        done = subprocess.run(
+            ["exiftool", "-j", "-n", *tags, f.name], capture_output=True, check=False
+        )
+    found = json.loads(done.stdout)[0]
+    taken = found.get("DateTimeOriginal") or found.get("CreateDate") or "2000:01:01 00:00:00"
+    time = taken[:10].replace(":", "-") + "T" + taken[11:19]
+    return {
+        "localDateTime": time + ".000Z",
+        "exifInfo": {
+            "exifImageWidth": found.get("ImageWidth"),
+            "description": found.get("ImageDescription") or found.get("Description") or "",
+            "dateTimeOriginal": time + "+00:00",
+            "latitude": found.get("GPSLatitude"),
+            "orientation": found.get("Orientation"),
+        },
+    }
 
 
 def _handler(immich: FakeImmich):

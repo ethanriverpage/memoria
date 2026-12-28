@@ -161,11 +161,11 @@ Skip processing and only upload previously processed files.
 
 See [Immich Upload](Immich-Upload#upload-only-mode) for details.
 
-**`--skip-uploaded`**
-Don't upload photos and videos that Immich already has, even if they came from another backup with other details. They join the album instead.
+**`--no-skip-uploaded`**
+Upload everything. By default, photos and videos that Immich already has aren't uploaded again, even if they came from another backup with other details. They join the album instead.
 
 **`--remember-uploaded PROCESSED_DIR`**
-Find out which files of processed output are in Immich already, so that `--skip-uploaded` recognizes them. Uploads nothing.
+Find out which files of processed output are in Immich already, so that later uploads recognize them. Uploads nothing.
 
 See [Skip What Immich Already Has](Immich-Upload#skip-what-immich-already-has) for details.
 
@@ -173,6 +173,11 @@ See [Skip What Immich Already Has](Immich-Upload#skip-what-immich-already-has) f
 Check that every file of processed output, or of a folder of them, is in Immich. Changes nothing. The exit code is 0 only if nothing is missing and everything could be checked. Add `-v` to list the missing files.
 
 See [Checking That Everything Arrived](Immich-Upload#checking-that-everything-arrived) for details.
+
+**`--find-copies PROCESSED_DIR`**
+Count the extra copies that Immich has of the same photos and videos. Changes nothing in Immich, unless you add `--move-to-trash NUMBER` with the number it showed.
+
+See [Clean Up Copies](Immich-Upload#clean-up-copies) for details.
 
 **`--immich-url URL`**
 Immich server URL (alternative to environment variable).
@@ -468,7 +473,7 @@ DEDUP_USE_PERCEPTUAL=false
 | `IMMICH_INSTANCE_URL` | - | Your Immich server URL |
 | `IMMICH_API_KEY` | - | Your Immich API key |
 | `IMMICH_UPLOAD_CONCURRENCY` | `4` | Number of concurrent uploads |
-| `UPLOAD_DATABASE_PATH` | `~/.local/share/memoria/uploads.db` | List of uploads for `--skip-uploaded` |
+| `UPLOAD_DATABASE_PATH` | `~/.local/share/memoria/uploads.db` | List of uploads, to recognize what Immich already has |
 | `IMMICH_IGNORE_PATTERNS` | `**/issues/**` | Comma-separated glob patterns to exclude |
 
 **Processing Configuration**

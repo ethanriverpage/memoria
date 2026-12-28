@@ -29,12 +29,12 @@ def test_remembers_confirmed_files(path):
     assert memory.remember([Confirmed("m1", "s1", "asset1")], uploaded_now=False) == 0
     memory.close()
     memory = UploadMemory(path, "http://a", "user")
-    assert memory.find(["m1", "m2"]) == {"m1": [Remembered("s1", "asset1")]}
+    assert memory.find(["m1", "m2"]) == {"m1": [Remembered("s1", "asset1", "m1")]}
     row = memory._db.execute("SELECT uploaded_at, remembered_at FROM uploads").fetchone()
     assert all(row)
     # A new asset for the same file replaces the old one
     memory.remember([Confirmed("m1", "s1", "asset2")], uploaded_now=False)
-    assert memory.find(["m1"]) == {"m1": [Remembered("s1", "asset2")]}
+    assert memory.find(["m1"]) == {"m1": [Remembered("s1", "asset2", "m1")]}
     # Another file with the same media is a second entry
     memory.remember([Confirmed("m1", "s2", "asset3")], uploaded_now=False)
     assert len(memory.find(["m1"])["m1"]) == 2
@@ -44,9 +44,9 @@ def test_attempts_are_not_uploads(path):
     memory = UploadMemory(path, "http://a", "user")
     memory.start_uploading([("m1", "s1"), ("m2", "s2")])
     assert memory._db.execute("SELECT * FROM uploads").fetchall() == []
-    assert memory.find(["m1"]) == {"m1": [Remembered("s1", None)]}
+    assert memory.find(["m1"]) == {"m1": [Remembered("s1", None, "m1")]}
     memory.remember([Confirmed("m1", "s1", "asset")], uploaded_now=True)
-    assert memory.find(["m1"]) == {"m1": [Remembered("s1", "asset")]}
+    assert memory.find(["m1"]) == {"m1": [Remembered("s1", "asset", "m1")]}
     assert len(memory._db.execute("SELECT * FROM attempts").fetchall()) == 1
 
 
@@ -57,10 +57,10 @@ def test_accounts_and_servers_are_separate(path):
     assert UploadMemory(path, "http://a", "user2").find(["m1"]) == {}
     # The same account under another address: known, but with its own entries
     other = UploadMemory(path, "http://b", "user1")
-    assert other.find(["m1"]) == {"m1": [Remembered("s1", "asset")]}
+    assert other.find(["m1"]) == {"m1": [Remembered("s1", "asset", "m1")]}
     other.remember([Confirmed("m1", "s1", "asset-b")], uploaded_now=True)
     first = UploadMemory(path, "http://a", "user1").find(["m1"])["m1"]
-    assert first == [Remembered("s1", "asset"), Remembered("s1", "asset-b")]
+    assert first == [Remembered("s1", "asset", "m1"), Remembered("s1", "asset-b", "m1")]
     assert other.find(["m1"])["m1"][0].asset_id == "asset-b"
 
 
