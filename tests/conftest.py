@@ -46,6 +46,13 @@ def redirect_logs_to_temp(tmp_path_factory) -> Generator[Path, None, None]:
     set_logs_dir(None)
 
 
+@pytest.fixture(autouse=True)
+def separate_upload_database(tmp_path_factory, monkeypatch) -> None:
+    """Keep tests away from the user's own list of uploads."""
+    folder = tmp_path_factory.mktemp("upload_memory")
+    monkeypatch.setenv("UPLOAD_DATABASE_PATH", str(folder / "uploads.db"))
+
+
 @pytest.fixture(scope="session")
 def project_root() -> Path:
     """Return the project root directory."""
