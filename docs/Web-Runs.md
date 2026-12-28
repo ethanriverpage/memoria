@@ -7,7 +7,7 @@
 ./memoria.py serve --run-exports /path/to/exports --run-output /path/to/output
 ```
 
-- `--run-exports` is a folder with one folder per export. Hidden folders, and links to places outside it, are not shown.
+- `--run-exports` is a folder with one folder per export. Hidden folders, and links to places outside it, are not shown. Settings > Import reads the messages from [the same folder](#messages-and-contacts).
 - `--run-output` is an existing, separate folder. Every run gets its own folder in it, named after the time it was asked for.
 
 Runs are off if one of these is missing, or with `--no-login`.
@@ -20,6 +20,36 @@ Runs are off if one of these is missing, or with `--no-login`.
 - If a run was processed but not uploaded, **Upload again** sends its output to Immich without processing it again or making another copy. That is a new run, which links to the original one. It needs the output, so "Run again" is what is left if you deleted it.
 - After every upload, the page checks whether everything in the output really is in Immich, and shows the result in the run. **Check archive** does it again at any time. If files are missing, **Upload again** sends them, even if the upload itself had succeeded. See [the archive check](#the-archive-check).
 - A run shows its current step while it works, and then how it went. Open it from the list at any time, also on another device.
+
+## Messages and contacts
+
+Settings > Import reads messages into the site, where you can browse and search them. It uses the exports as you downloaded them, not the output of runs, and never writes to them.
+
+- It uses the folder from `--exports`, or else the one from `--run-exports`, or else `import` in the data folder. It works without `--run-output`, and with `--no-login`.
+- Every export is a folder of its own there, as for runs. Exports that are sorted into folders by platform, such as `imessage/imessage-mac-20251202/`, are found too.
+- It can read iMessage, Instagram, Snapchat and Google Chat. Folders without such messages are not listed, such as a Snapchat export that only has Memories.
+- `contacts.vcf` in an export is imported with it, before its messages. One next to the exports is listed separately. If files have different names for the same number, the last export in the list wins. Importing a file again adds nothing twice.
+- If an iMessage database has changes in a `chat.db-wal` file, it is copied into the temporary folder of the system while it is read. Set `TMPDIR` if there is not enough space.
+- Photos and videos stay in the exports, and the site shows them from there. So keep the exports, and tell the site if you move them.
+
+### Moving exports
+
+If you move exports that were imported already, the site still looks for their files in the old place. `update-paths` changes that:
+
+1. Stop `memoria serve`.
+2. Move or copy the exports to their new place.
+3. See what would change. It gets the old folder and the new one, and `--data` if you use that for the site:
+
+   ```bash
+   ./memoria.py update-paths /old/import/imessage/NAME /exports/NAME
+   ```
+
+4. Do it again with `--apply`. If you sorted exports by platform before and put them next to each other now, repeat this for each of them.
+5. Start `memoria serve` with the new folder.
+
+A path only changes if there is a file at the new path that has the same size. The command says how many paths it changed, and for how many there was nothing or another file. All changes are made together or not at all, and it never moves or deletes files. With `--apply`, it refuses to work while the site is running.
+
+You can import a moved export again, which adds only messages that are not there yet.
 
 ## How runs work
 

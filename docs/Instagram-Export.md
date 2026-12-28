@@ -96,6 +96,8 @@ instagram-jane_doe-20251007/
 
 **Note**: Use the actual Instagram username, not your display name.
 
+[The web interface](Web-Runs#messages-and-contacts) imports messages from the same folder.
+
 ## Instagram Messages
 
 ### Export Structure
