@@ -217,11 +217,12 @@ class GoogleVoiceProcessor(ProcessorBase):
 # ============================================================================
 
 
-def _conversation_label(conversation_name: str) -> str:
+def _conversation_label(conversation: Dict[str, Any]) -> str:
     """Return how a conversation is named in descriptions."""
-    if "Group:" in conversation_name:
-        return conversation_name.replace("Group: ", "")
-    return f"DM with {conversation_name}"
+    name = conversation.get("conversation_name", "unknown")
+    if conversation.get("conversation_type") == "group":
+        return name
+    return f"DM with {name}"
 
 
 def _build_metadata_requests(
@@ -258,9 +259,7 @@ def _build_metadata_requests(
                     processor=PLATFORM_GOOGLE,
                     username=export_username,
                     service=SERVICE_VOICE,
-                    conversation=_conversation_label(
-                        occurrence.conversation.get("conversation_name", "unknown")
-                    ),
+                    conversation=_conversation_label(occurrence.conversation),
                 )
                 for occurrence in occurrences
             ]

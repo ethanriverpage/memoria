@@ -22,6 +22,12 @@ CHAT = 'Source: Google/x/chat\n  - Ann in "One": "Hi"'
         ),
         (CHAT, "Source: iMessage/mac", CHAT + "\nSource: iMessage/mac"),
         (CHAT + "\nSource: iMessage/mac", "Source: iMessage/mac", None),
+        # Groups used to be written like a person
+        (
+            'Source: iMessage/a\n  - Ann in "DM with Trip": "Hi"',
+            'Source: iMessage/a\n  - Ann in "Trip": "Hi"',
+            None,
+        ),
         # Written by the user or by a camera
         ("Our holiday", CHAT, "Our holiday"),
         (CHAT, "Our holiday", CHAT),

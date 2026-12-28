@@ -516,6 +516,48 @@ class TestImazingPreprocessorNormalization:
         assert export_info.get("service") is None
 
 
+@pytest.mark.parametrize(
+    "name, session, senders, expected",
+    [
+        ("Lake Trip", "Lake Trip", ["Ann", "Bo"], "group"),
+        ("Lake_Trip", "Lake/Trip", ["Ann", "Bo"], "group"),
+        ("Ann & Bo", "Ann & Bo", ["Ann"], "group"),
+        ("Ann", "Ann", ["Ann"], "dm"),
+        # Written from a number and an email address
+        ("+14045550123", "+14045550123", ["+14045550123", "ann@example.com"], "dm"),
+    ],
+)
+def test_named_groups(
+    imazing_export_dir, imazing_output_dir, name, session, senders, expected
+):
+    """Groups with a name are recognized by who writes in them."""
+    from processors.imessage.preprocess_imazing import ImazingPreprocessor
+
+    create_imazing_media_file(
+        imazing_export_dir, "2021-01-15 21 30 00", name, "photo.jpg"
+    )
+    with open(imazing_export_dir / "Messages - all.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["Chat Session", "Message Date", "Type", "Sender ID", "Sender Name"]
+            + ["Text", "Attachment"]
+        )
+        # The one with the photo comes first, before the others are known
+        for index, sender in enumerate(senders):
+            photo = "" if index else "photo.jpg"
+            writer.writerow(
+                [session, "2021-01-15 21:30:00", "Incoming", sender, "", "", photo]
+            )
+    preprocessor = ImazingPreprocessor(
+        imazing_export_dir, imazing_output_dir, owner_name="Test iPhone"
+    )
+    assert preprocessor.run()
+    metadata = json.loads((imazing_output_dir / "metadata.json").read_text())
+    [conversation] = metadata["conversations"].values()
+    assert conversation["type"] == expected
+    assert conversation["messages"][0]["conversation_type"] == expected
+
+
 class TestImazingDescriptionBuilder:
     """Tests for description building functionality."""
 
