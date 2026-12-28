@@ -1,0 +1,322 @@
+"""Upload only the files whose media isn't in Immich yet.
+
+Overlapping backups contain the same photos with different details. This finds out
+which media Immich has, uploads the rest, and adds what was there already to the album.
+
+Immich has the last word: remembered uploads are looked up in Immich before a file is
+skipped, and files only count as uploaded once Immich confirms that it has them.
+"""
+
+import logging
+import os
+import shutil
+import tempfile
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
+
+from common.files.types import VIDEO_EXTENSIONS
+from common.upload.immich_api import ExistingAsset, ImmichAPIClient
+from common.upload.media_hash import Media, read_media
+from common.upload.memory import Confirmed, UploadMemory, database_path, server_name
+from common.upload.platform_tagging import immich_checksum
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class UploadCounts:
+    """What became of the files of an album.
+
+    Attributes:
+        new: Files that were uploaded and confirmed.
+        already_uploaded: Files whose media was in Immich already, or is in another
+            file of the same upload.
+        in_trash: Files whose media is in the trash of Immich.
+        unsupported: Files of a type that Immich doesn't take.
+        failed: Files that didn't arrive in Immich.
+    """
+
+    new: int = 0
+    already_uploaded: int = 0
+    in_trash: int = 0
+    unsupported: int = 0
+    failed: int = 0
+
+
+@dataclass
+class UploadOutcome:
+    """How the upload of an album went.
+
+    Attributes:
+        returncode: 0 if every file is in Immich and in the album.
+        counts: What became of the files.
+        assets: Asset of each file, for tagging.
+    """
+
+    returncode: int
+    counts: UploadCounts
+    assets: Dict[Path, str] = field(default_factory=dict)
+
+
+@dataclass
+class _Group:
+    """Files with the same media, and the asset that Immich has for it."""
+
+    files: List[Path]
+    media: Media
+    asset: Optional[ExistingAsset] = None
+
+    @property
+    def is_video(self) -> bool:
+        return self.files[0].suffix.lower() in VIDEO_EXTENSIONS
+
+    def is_half(self, *, video: bool) -> bool:
+        """Whether this is the video, or the photo, of a Live Photo."""
+        return self.media.content_id is not None and self.is_video == video
+
+
+def checksums(files: Sequence[Path], threads: int) -> Dict[Path, str]:
+    """Return the SHA-1 of files in base64. Files that can't be read are missing."""
+    with ThreadPoolExecutor(max(1, min(threads, 8))) as executor:
+        found = zip(files, executor.map(immich_checksum, files))
+        return {path: sha1 for path, sha1 in found if sha1}
+
+
+def open_memory(client: ImmichAPIClient, url: str) -> UploadMemory:
+    """Open the memory for the account that the client uses."""
+    return UploadMemory(database_path(), server_name(url), client.get_user_id())
+
+
+class NewFileUploader:
+    """Uploads albums without the files that Immich already has."""
+
+    def __init__(self, url: str, key: str, threads: int = 4):
+        self._url = url
+        self._threads = threads
+        self._client = ImmichAPIClient(url, key)
+
+    def upload(
+        self,
+        files: Sequence[Path],
+        root: Path,
+        album: str,
+        send: Callable[..., int],
+        on_start: Callable[[], None],
+        **kwargs: Any,
+    ) -> UploadOutcome:
+        """Upload the new files of a folder, and put all of them into an album.
+
+        Args:
+            files: Files to have in Immich.
+            root: Folder that they are in. Nothing in it is changed.
+            album: Album name.
+            send: common.upload.immich.upload(), or something like it.
+            on_start: Called once it is known what to upload.
+            **kwargs: Passed on to send.
+
+        Raises:
+            ImmichAPIError: If Immich can't say what it has. Nothing is guessed.
+            OSError, sqlite3.Error: If the memory can't be used.
+        """
+        extensions = set(self._client.get_media_extensions())
+        supported = [p for p in files if p.suffix.lower() in extensions]
+        counts = UploadCounts(unsupported=len(files) - len(supported))
+        if not supported:
+            on_start()
+            return UploadOutcome(0, counts)
+
+        media = read_media(supported, self._threads)
+        memory = open_memory(self._client, self._url)
+        try:
+            with memory.exclusive():
+                groups = self._look_up(memory, supported, media)
+                on_start()
+                return self._bring_in(
+                    memory, groups, counts, root, album, send, kwargs
+                )
+        finally:
+            memory.close()
+
+    def _look_up(
+        self, memory: UploadMemory, files: Sequence[Path], media: Dict[Path, Media]
+    ) -> List[_Group]:
+        """Group files by media, and find out which of it Immich has."""
+        by_hash: Dict[str, _Group] = {}
+        unknown: List[Path] = []
+        for path in files:
+            media_hash = media[path].hash
+            if media_hash is None:
+                unknown.append(path)
+            elif media_hash in by_hash:
+                by_hash[media_hash].files.append(path)
+            else:
+                by_hash[media_hash] = _Group([path], media[path])
+
+        remembered = memory.find(by_hash)
+        existing = self._client.find_by_checksum(
+            [entry.sha1 for entries in remembered.values() for entry in entries]
+        )
+        confirmed: List[Confirmed] = []
+        for media_hash, entries in remembered.items():
+            for sha1, asset_id in entries:
+                asset = existing.get(sha1)
+                if asset and asset.id != asset_id:
+                    confirmed.append(Confirmed(media_hash, sha1, asset.id))
+            by_hash[media_hash].asset = _best(existing.get(e.sha1) for e in entries)
+
+        # Uploaded before there was a memory, or not at all
+        missing = [group for group in by_hash.values() if group.asset is None]
+        rest = [path for group in missing for path in group.files] + unknown
+        sha1s = checksums(rest, self._threads)
+        existing = self._client.find_by_checksum(list(sha1s.values()))
+        for group in missing:
+            own = [sha1s[path] for path in group.files if path in sha1s]
+            group.asset = _best(existing.get(sha1) for sha1 in own)
+            confirmed += [
+                Confirmed(group.media.hash or "", sha1, existing[sha1].id)
+                for sha1 in dict.fromkeys(own)
+                if sha1 in existing
+            ]
+        memory.remember(confirmed, uploaded_now=False)
+
+        # Only the same file is the same media here
+        by_sha1: Dict[Any, _Group] = {}
+        for path in unknown:
+            sha1 = sha1s.get(path)
+            group = by_sha1.setdefault(sha1 or path, _Group([], media[path]))
+            group.files.append(path)
+            group.asset = existing.get(sha1) if sha1 else None
+        return [*by_hash.values(), *by_sha1.values()]
+
+    def _bring_in(
+        self,
+        memory: UploadMemory,
+        groups: List[_Group],
+        counts: UploadCounts,
+        root: Path,
+        album: str,
+        send: Callable[..., int],
+        kwargs: Dict[str, Any],
+    ) -> UploadOutcome:
+        thrown_away = _thrown_away_live_photos(groups)
+        present: List[_Group] = []
+        new: List[_Group] = []
+        for group in groups:
+            if (group.asset and group.asset.is_trashed) or (
+                group.is_half(video=True) and group.media.content_id in thrown_away
+            ):
+                counts.in_trash += len(group.files)
+            elif group.asset:
+                counts.already_uploaded += len(group.files)
+                present.append(group)
+            else:
+                new.append(group)
+
+        returncode = self._send(memory, new, root, send, kwargs) if new else 0
+        for group in new:
+            if group.asset:
+                counts.new += 1
+                counts.already_uploaded += len(group.files) - 1
+                present.append(group)
+            else:
+                counts.failed += len(group.files)
+
+        shown = self._without_hidden_videos(present)
+        assets = {
+            path: group.asset.id for group in shown if group.asset for path in group.files
+        }
+        # The command line tool could do this, but it would add hidden videos as well
+        self._client.add_to_album(album, list(dict.fromkeys(assets.values())))
+        if counts.failed:
+            logger.error("%d file(s) did not arrive in Immich", counts.failed)
+            returncode = returncode or 1
+        return UploadOutcome(returncode, counts, assets)
+
+    def _without_hidden_videos(self, groups: Sequence[_Group]) -> List[_Group]:
+        """Leave out the videos that Immich shows as part of a Live Photo.
+
+        In an album or with a tag of their own, they would show up a second time.
+        """
+        photos = {g.media.content_id for g in groups if g.is_half(video=False)}
+
+        def is_shown(group: _Group) -> bool:
+            if not group.is_half(video=True):
+                return True
+            if group.media.content_id in photos:
+                return False
+            # Its photo can be from another folder
+            asset = self._client.get_asset(group.asset.id if group.asset else "")
+            return asset.get("visibility") != "hidden" and asset.get("isVisible", True)
+
+        with ThreadPoolExecutor(4) as executor:
+            shown = executor.map(is_shown, groups)
+            return [group for group, visible in zip(groups, shown) if visible]
+
+    def _send(
+        self,
+        memory: UploadMemory,
+        groups: List[_Group],
+        root: Path,
+        send: Callable[..., int],
+        kwargs: Dict[str, Any],
+    ) -> int:
+        """Upload one file of each group, and set the asset of those that arrived."""
+        chosen = {group.files[0]: group for group in groups}
+        sha1s = checksums(list(chosen), self._threads)
+        memory.start_uploading(
+            (group.media.hash, sha1s[path])
+            for path, group in chosen.items()
+            if group.media.hash and path in sha1s
+        )
+        with tempfile.TemporaryDirectory(prefix="memoria-upload-") as folder:
+            for path in chosen:
+                name = path.relative_to(root) if path != root else Path(path.name)
+                link = Path(folder) / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                _link(path.resolve(), link)
+            # The files were chosen already
+            returncode = send(path=folder, album=None, ignore_patterns=[], **kwargs)
+
+        existing = self._client.find_by_checksum(list(sha1s.values()))
+        confirmed = []
+        for path, group in chosen.items():
+            sha1 = sha1s.get(path)
+            group.asset = existing.get(sha1) if sha1 else None
+            if group.asset and sha1 and group.media.hash:
+                confirmed.append(Confirmed(group.media.hash, sha1, group.asset.id))
+        memory.remember(confirmed, uploaded_now=True)
+        return returncode
+
+
+def _best(assets: Any) -> Optional[ExistingAsset]:
+    """Choose the asset that counts: one in the trash only if there is no other."""
+    found = [asset for asset in assets if asset]
+    return min(found, key=lambda asset: asset.is_trashed) if found else None
+
+
+def _thrown_away_live_photos(groups: Sequence[_Group]) -> Set[Optional[str]]:
+    """Find Live Photos whose photo is only in the trash.
+
+    Immich would hide their video behind the photo in the trash.
+    """
+    photos: Dict[Optional[str], List[bool]] = defaultdict(list)
+    for group in groups:
+        if group.is_half(video=False):
+            photos[group.media.content_id].append(
+                group.asset is not None and group.asset.is_trashed
+            )
+    return {content_id for content_id, trashed in photos.items() if all(trashed)}
+
+
+def _link(target: Path, link: Path) -> None:
+    """Make a file available in another folder, without a copy if possible."""
+    for make in (os.symlink, os.link, shutil.copy2):
+        try:
+            make(target, link)
+            return
+        except OSError as e:
+            error = e
+    raise error

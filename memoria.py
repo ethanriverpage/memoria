@@ -74,6 +74,9 @@ Examples:
   # Upload previously processed export (scans Platform/Username/Service structure)
   %(prog)s --upload-only /path/to/processed/output
   
+  # Upload only what Immich doesn't have yet, also from another backup
+  %(prog)s /path/to/export -o /path/to/output --skip-uploaded
+
   # Process multiple exports sequentially
   %(prog)s --originals /path/to/originals_folder -o /path/to/output
   
@@ -148,6 +151,18 @@ Examples:
         "Scans Platform/Username/Service directory structure to determine album names.",
     )
     parser.add_argument(
+        "--skip-uploaded",
+        action="store_true",
+        help="Don't upload photos and videos that Immich already has, also if another "
+        "backup had them with other details. They are added to the album instead",
+    )
+    parser.add_argument(
+        "--remember-uploaded",
+        metavar="PATH",
+        help="Find out which files of processed output are in Immich already, so that "
+        "--skip-uploaded recognizes them. Uploads and changes nothing in Immich",
+    )
+    parser.add_argument(
         "--immich-url",
         help="Immich server URL (overrides env/.env IMMICH_INSTANCE_URL)",
     )
@@ -206,12 +221,20 @@ Examples:
             )
             return 1
 
+    if args.remember_uploaded and (
+        args.input_dir or args.originals or args.upload_only or args.skip_upload
+    ):
+        parser.error(
+            "--remember-uploaded only takes a folder with processed output. It can't be "
+            "combined with input_dir, --originals, --upload-only or --skip-upload"
+        )
+
     # Load .env early (CLI > env > .env precedence is enforced later when reading values)
     load_dotenv_file(args.env_file)
 
     # Resolve parallel enabled: CLI > env > default false
     # Skip parallel for --upload-only mode (it doesn't do any processing)
-    if args.upload_only:
+    if args.upload_only or args.remember_uploaded:
         parallel_enabled = False
     else:
         parallel_enabled = args.parallel
@@ -272,7 +295,9 @@ Examples:
         return 0
 
     # Require input_dir or --originals if not listing processors or uploading
-    if not args.input_dir and not args.originals and not args.upload_only:
+    if not (
+        args.input_dir or args.originals or args.upload_only or args.remember_uploaded
+    ):
         parser.error("either input_dir or --originals is required")
         return 1
 
@@ -285,12 +310,14 @@ Examples:
         input_dir=args.input_dir,
         originals=args.originals,
         upload_only=args.upload_only,
+        remember_uploaded=args.remember_uploaded,
         output=args.output,
         processor=args.processor,
         parallel=parallel_enabled,
         threads=args.threads,
         verbosity=args.verbosity,
         skip_upload=args.skip_upload,
+        skip_uploaded=args.skip_uploaded,
         immich_url=args.immich_url,
         immich_key=args.immich_key,
         immich_concurrency=args.immich_concurrency,

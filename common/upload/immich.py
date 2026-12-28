@@ -46,7 +46,7 @@ def verify_auth(url: Optional[str], key: Optional[str]) -> bool:
 
 def upload(
     path: str,
-    album: str,
+    album: Optional[str],
     url: Optional[str],
     key: Optional[str],
     skip_hash: bool = True,
@@ -59,7 +59,7 @@ def upload(
 
     Args:
         path: Path to upload
-        album: Album name in Immich
+        album: Album name in Immich, or None for no album
         url: Immich server URL
         key: Immich API key
         skip_hash: Skip hash checking for faster uploads
@@ -88,8 +88,7 @@ def upload(
     cmd = [
         "immich",
         "upload",
-        "-A",
-        album,
+        *(["-A", album] if album is not None else []),
         "-c",
         str(concurrency),
     ]
@@ -107,7 +106,7 @@ def upload(
     cmd.append(path)
 
     # Ensure album string is not empty and path exists
-    if not album.strip():
+    if album is not None and not album.strip():
         raise ValueError("Album name must not be empty")
     if not Path(path).exists():
         raise FileNotFoundError(f"Upload path does not exist: {path}")

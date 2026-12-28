@@ -24,6 +24,8 @@ Supported keys:
 - `--immich-concurrency` / `IMMICH_UPLOAD_CONCURRENCY` (default 4)
 - `IMMICH_SKIP_HASH` (boolean, default true) - Skip hash computation during upload
 - `IMMICH_IGNORE_PATTERNS` (comma-separated glob patterns) - Folders/files to exclude from upload
+- `--skip-uploaded` - Leave out photos and videos that Immich already has ([more](#skip-what-immich-already-has))
+- `UPLOAD_DATABASE_PATH` (default `~/.local/share/memoria/uploads.db`) - The list of uploads for `--skip-uploaded`
 - `--immich-tag-platforms` / `--no-immich-tag-platforms` / `IMMICH_TAG_PLATFORMS` (boolean, default true when Immich enabled) - Apply platform tags to uploaded assets
 
 Example `.env`:
@@ -154,6 +156,55 @@ processed_output/
 
 - Set `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY` in environment or `.env`
 - Or provide `--immich-url` and `--immich-key` arguments
+
+---
+
+## Skip What Immich Already Has
+
+Backups of the same phone or account overlap. memoria writes dates and descriptions into each copy of a photo, so the copies differ as files, and Immich keeps them all. With `--skip-uploaded`, memoria remembers what was uploaded and uploads each photo and video only once:
+
+```bash
+./memoria.py /path/to/export -o /output --skip-uploaded
+./memoria.py --upload-only /path/to/processed/output --skip-uploaded
+```
+
+What is in Immich already is added to the album of this export and gets its platform tag. The copy in Immich isn't replaced or changed otherwise.
+
+| The photo or video | What happens |
+|--------------------|--------------|
+| is not in Immich | It is uploaded, and remembered once Immich confirms it |
+| is in Immich | It isn't uploaded, but joins the album |
+| is in the trash of Immich | It isn't uploaded or restored. For a Live Photo, this goes by the photo |
+| was in Immich, but is gone | It is uploaded again |
+| can't be looked up, because Immich doesn't answer | The upload of this album stops and counts as failed. Run it again later |
+
+Uploads without `--skip-uploaded` work as before and aren't remembered.
+
+### Uploads from before
+
+Run this once for each processed output that you uploaded without `--skip-uploaded`, or for a folder that holds all of them:
+
+```bash
+./memoria.py --remember-uploaded /path/to/processed/output
+```
+
+It finds the files that Immich has by their checksum, including those in `issues` folders that you uploaded by hand. It changes nothing in Immich, and you can stop and repeat it.
+
+### How files are recognized
+
+Two files are the same if their picture, film or sound data is exactly the same. Names, dates, places and descriptions don't count, and neither does a rotation that is only noted in the file. Pictures that merely look alike are never treated as the same.
+
+- ExifTool 12.60 or newer reads the data. With an older version, photos and most videos are uploaded without being recognized or remembered, and memoria says so.
+- GIFs are compared by their decoded frames.
+- Other files, such as WebM, MKV and BMP, have to be the same file.
+
+### The list of uploads
+
+The list is in `~/.local/share/memoria/uploads.db`, or where `UPLOAD_DATABASE_PATH` says. It is separate for each Immich server and account. It holds hashes, Immich asset IDs, the server address, the account ID and times, but no file names, contacts, messages or keys. Keep it: without it, use `--remember-uploaded` again.
+
+Only one upload with `--skip-uploaded` runs at a time on a computer. Others wait for it. Two computers don't know of each other.
+
+The API key needs permission to read the user, to read and upload assets, to read and create albums, to add assets to albums, and to read, create and assign tags.
 
 ---
 

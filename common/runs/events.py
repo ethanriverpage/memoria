@@ -40,6 +40,10 @@ WARNINGS = {
     "processor_not_in_export": "The chosen processor does not match this export.",
     "tagging_failed": "Files were uploaded, but could not be tagged with their "
     "platform.",
+    "upload_check_failed": "Immich could not say which files it already has, so this "
+    "album is not complete.",
+    "upload_memory_failed": "The list of earlier uploads could not be used, so this "
+    "album is not complete.",
     "upload_not_attempted": "Files were processed, but not uploaded.",
     "uploads_unfinished": "Uploads were still running after an hour and were stopped.",
 }

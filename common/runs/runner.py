@@ -23,6 +23,7 @@ from common.runs.events import EventSink, NullEvents, ProcessorEvents, warn
 from common.runs.exports import _process_export_worker, process_single_export
 from common.runs.options import RunOptions, RunResult
 from common.runs.registry import is_known_processor, load_all_processors
+from common.runs.remember import remember_uploaded
 from common.runs.uploads import (
     Uploader,
     upload_and_tag,
@@ -31,6 +32,7 @@ from common.runs.uploads import (
     warn_not_uploaded,
 )
 from common.upload.immich import verify_auth
+from common.upload.new_files import NewFileUploader
 from common.upload.platform_tagging import apply_platform_tags_for_upload_target
 from common.upload.targets import build_upload_targets
 from processors.registry import ProcessorRegistry
@@ -64,11 +66,11 @@ def execute_run(
     exports, reason = _find_exports(options)
     events.emit(
         "run_started",
-        mode="upload_only" if options.upload_only else "process",
+        mode=_mode(options),
         exports=[d.name for d in exports],
         parallel=options.parallel,
-        dedup=not options.upload_only and is_dedup_enabled(),
-        upload=not options.skip_upload,
+        dedup=_mode(options) == "process" and is_dedup_enabled(),
+        upload=not options.skip_upload and not options.remember_uploaded,
         processor=options.processor,
     )
 
@@ -81,6 +83,8 @@ def execute_run(
 
         if reason:
             result = RunResult(reason=reason)
+        elif options.remember_uploaded:
+            result = _remember_uploaded(options, events)
         elif options.processor and not is_known_processor(registry, options.processor):
             result = RunResult(reason="unknown_processor")
         else:
@@ -104,14 +108,38 @@ def execute_run(
         )
 
 
+def _mode(options: RunOptions) -> str:
+    if options.remember_uploaded:
+        return "remember_uploaded"
+    return "upload_only" if options.upload_only else "process"
+
+
+def _remember_uploaded(options: RunOptions, events: EventSink) -> RunResult:
+    """Learn which files of processed output are in Immich already."""
+    url = options.immich_url or os.environ.get("IMMICH_INSTANCE_URL")
+    key = options.immich_key or os.environ.get("IMMICH_API_KEY")
+    if not url or not key:
+        logger.error("--remember-uploaded needs the Immich URL and API key")
+        warn(events, "immich_not_configured")
+        return RunResult(unit="file", reason="immich_unavailable")
+    threads = options.threads or parse_int_env(os.environ.get("MEMORIA_THREADS"))
+    return remember_uploaded(
+        Path(options.remember_uploaded or "").resolve(),
+        url,
+        key,
+        threads or default_thread_count(),
+        events,
+    )
+
+
 def _find_exports(options: RunOptions) -> Tuple[List[Path], Optional[str]]:
     """List the exports to process.
 
     Returns:
         Tuple of (exports, reason). reason is a short code if the run can't start.
-        There are no exports in upload-only mode, which checks its own folder.
+        There are no exports for processed output, which is checked later.
     """
-    if options.upload_only:
+    if options.upload_only or options.remember_uploaded:
         return [], None
 
     if options.originals:
@@ -147,7 +175,9 @@ def _find_exports(options: RunOptions) -> Tuple[List[Path], Optional[str]]:
         return subdirs, None
 
     if not options.input_dir:
-        raise ValueError("Set one of input_dir, originals and upload_only")
+        raise ValueError(
+            "Set one of input_dir, originals, upload_only and remember_uploaded"
+        )
 
     input_path = Path(options.input_dir).resolve()
 
@@ -258,6 +288,10 @@ def _run(
         else:
             immich_tag_platforms = immich_enabled
 
+    if immich_enabled and options.skip_uploaded:
+        assert immich_url is not None and immich_key is not None
+        uploader.new_files = NewFileUploader(immich_url, immich_key, threads)
+
     # Handle upload-only mode
     if options.upload_only:
         if not immich_enabled:
@@ -340,6 +374,7 @@ def _run(
                                     dedup_manifest_path=manifest_path_str,
                                     immich_url=immich_url,
                                     immich_key=immich_key,
+                                    **uploader.tagging_options(),
                                 )
                                 if tag_results:
                                     for platform, count in tag_results.items():

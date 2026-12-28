@@ -2,16 +2,19 @@
 
 import logging
 import os
+import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
 from queue import Empty as QueueEmpty
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from common.output.logging import get_logs_dir
-from common.runs.events import EventSink, NullEvents, warn
+from common.runs.events import EventSink, NullEvents, report_activity, warn
 from common.runs.options import RunResult
 from common.upload.immich import upload as immich_upload
+from common.upload.immich_api import ImmichAPIError
+from common.upload.new_files import NewFileUploader
 from common.upload.platform_tagging import apply_platform_tags_for_upload_target
 
 logger = logging.getLogger(__name__)
@@ -35,6 +38,9 @@ class Uploader:
         self.events: EventSink = events or NullEvents()
         self.succeeded = 0
         self.failed = 0
+        # Set to leave out what Immich already has
+        self.new_files: Optional[NewFileUploader] = None
+        self._assets: Optional[Dict[Path, str]] = None
 
     def upload(
         self, *, path: str, album: str, processor: Optional[str] = None, **kwargs: Any
@@ -50,7 +56,10 @@ class Uploader:
         Returns:
             Exit code of the Immich command line tool, 0 for success.
         """
+        self._assets = None
         fields = {"album": album, "processor": processor}
+        if self.new_files:
+            return self._upload_new_files(self.new_files, path, fields, kwargs)
         if self.events.enabled:
             fields["files"] = self._count_files(path)
         self.events.emit("upload_started", **fields)
@@ -67,6 +76,79 @@ class Uploader:
             self.events.emit(
                 "upload_finished", **fields, status="succeeded" if ok else "failed"
             )
+
+    def _upload_new_files(
+        self,
+        new_files: NewFileUploader,
+        path: str,
+        fields: Dict[str, Any],
+        kwargs: Dict[str, Any],
+    ) -> int:
+        """Upload what Immich doesn't have yet. Returns 0 if everything is there now."""
+        started = False
+
+        def start() -> None:
+            nonlocal started
+            started = True
+            self.events.emit("upload_started", **fields)
+
+        ok = False
+        counts: Dict[str, int] = {}
+        try:
+            files = _collect_upload_files(Path(path), _ignore_patterns())
+            fields["files"] = len(files)
+            with report_activity(self.events, export=None, processor=None):
+                outcome = new_files.upload(
+                    files,
+                    Path(path),
+                    fields["album"],
+                    send=immich_upload,
+                    on_start=start,
+                    **kwargs,
+                )
+            ok = outcome.returncode == 0
+            found = outcome.counts
+            counts = {
+                "new": found.new,
+                "already_uploaded": found.already_uploaded,
+                "in_trash": found.in_trash,
+                "unsupported": found.unsupported,
+            }
+            self._assets = outcome.assets
+            logger.info(
+                "  %s: %d new, %d already in Immich, %d in its trash",
+                fields["album"],
+                found.new,
+                found.already_uploaded,
+                found.in_trash,
+            )
+            return outcome.returncode
+        except (ImmichAPIError, ValueError) as e:
+            logger.error("  Immich can't say what it has, so this stops here: %s", e)
+            warn(self.events, "upload_check_failed", album=fields["album"])
+            return 1
+        except (OSError, sqlite3.Error) as e:
+            logger.error("  Could not remember or prepare uploads: %s", e)
+            warn(self.events, "upload_memory_failed", album=fields["album"])
+            return 1
+        finally:
+            if not started:
+                fields.setdefault("files", None)
+                self.events.emit("upload_started", **fields)
+            if ok:
+                self.succeeded += 1
+            else:
+                self.failed += 1
+            self.events.emit(
+                "upload_finished",
+                **fields,
+                status="succeeded" if ok else "failed",
+                **counts,
+            )
+
+    def tagging_options(self) -> Dict[str, Any]:
+        """Return what tagging has to know about the last upload."""
+        return {} if self._assets is None else {"assets": self._assets}
 
     @staticmethod
     def _count_files(path: str) -> Optional[int]:
@@ -133,6 +215,7 @@ def upload_and_tag(
             dedup_manifest_path=None,
             immich_url=url,
             immich_key=key,
+            **uploader.tagging_options(),
         )
         for platform, count in (tagged or {}).items():
             logger.info("    Tagged %d assets with %s", count, platform)
@@ -223,6 +306,7 @@ def upload_worker_thread(
                                     dedup_manifest_path=manifest_path,
                                     immich_url=immich_url,
                                     immich_key=immich_key,
+                                    **uploader.tagging_options(),
                                 )
                                 if tag_results:
                                     for platform, count in tag_results.items():
@@ -544,6 +628,7 @@ def upload_only_mode(
                                 immich_url=immich_url,
                                 immich_key=immich_key,
                                 ignore_patterns=ignore_patterns,
+                                **uploader.tagging_options(),
                             )
                             if tag_results:
                                 for platform, count in tag_results.items():

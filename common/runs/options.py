@@ -24,19 +24,22 @@ def new_run_id() -> str:
 class RunOptions:
     """Everything that decides what a run does.
 
-    Set exactly one of input_dir, originals and upload_only. Options left at None
-    are read from the environment, or else get the defaults of the command line.
+    Set exactly one of input_dir, originals, upload_only and remember_uploaded.
+    Options left at None are read from the environment, or else get the defaults of
+    the command line.
 
     Attributes:
         input_dir: One export to process.
         originals: Folder whose subfolders are exports to process.
         upload_only: Processed output to upload, without processing anything.
+        remember_uploaded: Processed output to compare with Immich, without uploading.
         output: Base output folder.
         processor: Only run the processor with this name (case-insensitive).
         parallel: Process several exports at once. Needs originals.
         threads: Threads for work within one export.
         verbosity: 1 or more also writes a log file for each export.
         skip_upload: Don't upload to Immich.
+        skip_uploaded: Don't upload files whose media is in Immich already.
         immich_url: Immich server URL.
         immich_key: Immich API key. Left out of the repr, so it can't be logged.
         immich_concurrency: Number of uploads at once.
@@ -48,12 +51,14 @@ class RunOptions:
     input_dir: Optional[str] = None
     originals: Optional[str] = None
     upload_only: Optional[str] = None
+    remember_uploaded: Optional[str] = None
     output: Optional[str] = None
     processor: Optional[str] = None
     parallel: bool = False
     threads: Optional[int] = None
     verbosity: int = 0
     skip_upload: bool = False
+    skip_uploaded: bool = False
     immich_url: Optional[str] = None
     immich_key: Optional[str] = field(default=None, repr=False)
     immich_concurrency: Optional[int] = None
@@ -70,7 +75,8 @@ class RunResult:
         succeeded: Number of units that succeeded.
         failed: Number of units that failed. Decides whether the run is ok.
         unit: What succeeded and failed count: "export", "processor" (when removing
-            duplicates across processors) or "upload" (upload_only).
+            duplicates across processors), "upload" (upload_only) or "file"
+            (remember_uploaded).
         results: (name, status) of each unit.
         uploads_succeeded: Number of albums uploaded.
         uploads_failed: Number of albums that could not be uploaded completely.

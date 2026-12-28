@@ -29,23 +29,30 @@ Ignore types and fields that you don't know. They may be added without a new ver
 
 | Type | Fields |
 |------|--------|
-| `run_started` | `mode` (`process` or `upload_only`), `exports`, `parallel`, `dedup`, `upload` (whether uploading was asked for), `processor` (the `--processor` filter or `null`) |
+| `run_started` | `mode` (`process`, `upload_only` or `remember_uploaded`), `exports`, `parallel`, `dedup`, `upload` (whether uploading was asked for), `processor` (the `--processor` filter or `null`) |
 | `export_started` | `export` |
 | `processor_started` | `export`, `processor` |
 | `progress` | `export`, `processor`, `step`, `action`, `done`, `total` |
 | `processor_finished` | `export`, `processor`, `status`, `files` |
 | `upload_started` | `album`, `processor`, `files` |
-| `upload_finished` | `album`, `processor`, `files`, `status` |
+| `upload_finished` | `album`, `processor`, `files`, `status`, and with `--skip-uploaded` also `new`, `already_uploaded`, `in_trash` and `unsupported` |
 | `warning` | `code`, `message`, and `export`, `exports`, `processor` or `album` if it is about one |
 | `run_finished` | `status`, `reason`, `unit`, `succeeded`, `failed`, `uploads_succeeded`, `uploads_failed` |
 
 - `status` is `succeeded` or `failed`. A processor or run can also be `interrupted`.
 - Exports that are processed together have no `export_started`. Their `processor_started` has `export: null` and a list in `exports`.
 - `progress` counts items within one `action`, such as "Copying files". The next action starts at 0 again. `total` is `null` if it isn't known. There are about two of these per second for each processor.
-- `progress` with `export: null` and `processor: null` is about the whole run, while memoria compares files between exports.
+- `progress` with `export: null` and `processor: null` is about the whole run, while memoria compares files between exports or with Immich.
 - `files` in `processor_finished` has `succeeded`, `failed` and `total`. It is `null` if the processor stopped before it handled any files, or had none to handle.
 - `files` in the upload events is the number of files offered to Immich. It includes files that Immich already had, and is `null` if they could not be counted.
-- `unit` says what `succeeded` and `failed` count: `export`, `processor` (with cross-processor deduplication) or `upload` (with `--upload-only`).
+- With `--skip-uploaded`, comparing the files comes before `upload_started`. `upload_finished` then says what became of them:
+  - `new`: uploaded, and Immich confirmed it.
+  - `already_uploaded`: Immich had the photo or video already, or it is in another file of the same upload.
+  - `in_trash`: it is in the trash of Immich, so it was left there.
+  - `unsupported`: Immich doesn't take this type of file, such as voice messages.
+  - If the upload failed, the rest of `files` didn't arrive. The counts are missing if it stopped before anything was uploaded or counted, and always without `--skip-uploaded`.
+- An album is also `succeeded` if every file was in Immich already.
+- `unit` says what `succeeded` and `failed` count: `export`, `processor` (with cross-processor deduplication), `upload` (with `--upload-only`) or `file` (files that Immich has, with `--remember-uploaded`).
 - A failed upload doesn't make a run fail, except with `--upload-only`. Check `uploads_failed`.
 - `run_finished` ends everything that is still open. It is missing if memoria was killed.
 
@@ -67,9 +74,11 @@ There are no events if the command itself is wrong, for example because of an un
 | `preprocessing_failed` | The export could not be prepared |
 | `processor_not_in_export` | The processor chosen with `--processor` doesn't match the export |
 | `tagging_failed` | Files were uploaded, but not tagged with their platform |
+| `upload_check_failed` | With `--skip-uploaded`: Immich didn't say which files it has, or didn't take them into the album. The album is not complete |
+| `upload_memory_failed` | With `--skip-uploaded`: the list of earlier uploads could not be used. The album is not complete |
 | `upload_not_attempted` | Files were processed, but no upload was tried for them |
 | `uploads_unfinished` | Uploads were still running an hour after processing, and were stopped |
 
 ## Reasons
 
-`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `nothing_to_upload` or `unexpected_error`.
+`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload` or `unexpected_error`.

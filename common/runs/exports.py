@@ -363,6 +363,7 @@ def process_single_export(
                                                         dedup_manifest_path=dedup_manifest_path,
                                                         immich_url=immich_url,
                                                         immich_key=immich_key,
+                                                        **uploader.tagging_options(),
                                                     )
                                                 )
                                                 if tag_results:

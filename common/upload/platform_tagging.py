@@ -239,7 +239,7 @@ def _build_local_file_key(file_path: Path) -> tuple:
         return (file_path.name.lower(), 0)
 
 
-def _immich_checksum(file_path: Path) -> Optional[str]:
+def immich_checksum(file_path: Path) -> Optional[str]:
     """Return a file's SHA-1 in the base64 form Immich reports."""
     digest = hashlib.sha1()
     try:
@@ -318,7 +318,7 @@ def match_local_files_to_assets(
 
     for file_path in local_files:
         if checksum_lookup:
-            asset_id = checksum_lookup.get(_immich_checksum(file_path))
+            asset_id = checksum_lookup.get(immich_checksum(file_path))
             if asset_id:
                 matched[file_path] = asset_id
                 continue
@@ -383,20 +383,20 @@ def build_platform_to_asset_ids(
 
     # Match local files to Immich assets
     file_to_asset_id = match_local_files_to_assets(local_files, immich_assets)
+    return _group_by_platform(file_to_asset_id, album_name, dedup_manifest)
 
-    # Group by platform
-    platform_to_asset_ids: Dict[str, List[str]] = {}
 
+def _group_by_platform(
+    file_to_asset_id: Dict[Path, str],
+    album_name: str,
+    dedup_manifest: Optional[Dict[str, Any]],
+) -> Dict[str, List[str]]:
+    """Return the assets of each platform. An asset is listed once per platform."""
+    grouped: Dict[str, Dict[str, None]] = {}
     for file_path, asset_id in file_to_asset_id.items():
-        platforms = platforms_for_file(file_path, dedup_manifest, album_name)
-
-        for platform in platforms:
-            if platform not in platform_to_asset_ids:
-                platform_to_asset_ids[platform] = []
-            if asset_id not in platform_to_asset_ids[platform]:
-                platform_to_asset_ids[platform].append(asset_id)
-
-    return platform_to_asset_ids
+        for platform in platforms_for_file(file_path, dedup_manifest, album_name):
+            grouped.setdefault(platform, {})[asset_id] = None
+    return {platform: list(asset_ids) for platform, asset_ids in grouped.items()}
 
 
 # =============================================================================
@@ -411,6 +411,7 @@ def apply_platform_tags(
     dedup_manifest: Optional[Dict[str, Any]] = None,
     ignore_patterns: Optional[List[str]] = None,
     platform_colors: Optional[Dict[str, str]] = None,
+    assets: Optional[Dict[Path, str]] = None,
 ) -> Dict[str, int]:
     """Apply platform tags to uploaded assets in Immich.
 
@@ -427,6 +428,7 @@ def apply_platform_tags(
         dedup_manifest: Dedup manifest dict, or None
         ignore_patterns: Glob patterns to ignore
         platform_colors: Platform to color mapping (uses defaults if None)
+        assets: Asset ID of each file, if known. Otherwise they are looked up
 
     Returns:
         Dict mapping platform name to count of assets tagged
@@ -439,20 +441,23 @@ def apply_platform_tags(
     # Ensure platform tags exist
     platform_to_tag_id = client.ensure_platform_tags(platform_colors)
 
-    # Get album assets from Immich
-    immich_assets = client.get_album_assets(album_name)
-    if not immich_assets:
-        logger.warning("No assets found in album %s for tagging", album_name)
-        return {}
+    if assets is not None:
+        platform_to_asset_ids = _group_by_platform(assets, album_name, dedup_manifest)
+    else:
+        # Get album assets from Immich
+        immich_assets = client.get_album_assets(album_name)
+        if not immich_assets:
+            logger.warning("No assets found in album %s for tagging", album_name)
+            return {}
 
-    # Build platform -> asset IDs mapping
-    platform_to_asset_ids = build_platform_to_asset_ids(
-        upload_path=upload_path,
-        album_name=album_name,
-        immich_assets=immich_assets,
-        dedup_manifest=dedup_manifest,
-        ignore_patterns=ignore_patterns,
-    )
+        # Build platform -> asset IDs mapping
+        platform_to_asset_ids = build_platform_to_asset_ids(
+            upload_path=upload_path,
+            album_name=album_name,
+            immich_assets=immich_assets,
+            dedup_manifest=dedup_manifest,
+            ignore_patterns=ignore_patterns,
+        )
 
     if not platform_to_asset_ids:
         logger.info("No assets to tag for %s", album_name)
@@ -488,6 +493,7 @@ def apply_platform_tags_for_upload_target(
     immich_url: str,
     immich_key: str,
     ignore_patterns: Optional[List[str]] = None,
+    assets: Optional[Dict[Path, str]] = None,
 ) -> Dict[str, int]:
     """Apply platform tags for a single upload target.
 
@@ -501,6 +507,7 @@ def apply_platform_tags_for_upload_target(
         immich_url: Immich server URL
         immich_key: Immich API key
         ignore_patterns: Glob patterns to ignore
+        assets: Asset ID of each file, if known. Otherwise they are looked up
 
     Returns:
         Dict mapping platform name to count of assets tagged
@@ -534,5 +541,6 @@ def apply_platform_tags_for_upload_target(
         album_name=album_name,
         dedup_manifest=dedup_manifest,
         ignore_patterns=ignore_patterns,
+        assets=assets,
     )
 
