@@ -22,6 +22,7 @@ from viewer.db.models import ImportLog
 from viewer.locks import Locked, database_job
 from viewer.pipeline.coordinator import ImportCoordinator
 from viewer.pipeline.history import ImportHistoryManager
+from viewer.pipeline.instagram_import import REPAIR_NEEDED
 from viewer.private import make_private_file
 from viewer.runs import store as states
 
@@ -111,7 +112,8 @@ def add_messages(
     state = end_state(log.status)
     reason = None
     if state == states.FAILED:
-        reason = "import_failed"
+        needs_repair = REPAIR_NEEDED in (log.error_message or "")
+        reason = "repair_needed" if needs_repair else "import_failed"
     elif (
         state == states.SUCCEEDED and not log.export_paths and not _has_contacts(paths)
     ):

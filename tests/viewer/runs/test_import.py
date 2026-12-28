@@ -136,7 +136,9 @@ class TestSteps:
         manager = make()
         run = wait_until_over(manager, importing(manager, name))
         assert run["state"] == "failed"
-        assert "memoria.py repair-instagram" in run["messages"]["error"]
+        assert "memoria.py repair-instagram" in run["messages"]["message"]
+        assert run["message"] == run["messages"]["message"]
+        assert run["messages"]["error"] is None
         assert count() == 0
 
     def test_processing_fails_after_the_import(self, make, mac, folders):
