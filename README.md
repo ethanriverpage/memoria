@@ -330,7 +330,7 @@ Before processing, export your data from the platforms:
 - **[Parallel Processing](../../wiki/Parallel-Processing)** - Process multiple exports in parallel
 - **[Deduplication](../../wiki/Deduplication)** - Within-processor and cross-processor deduplication
 - **[Logging](../../wiki/Logging)** - Logging configuration and verbose mode
-- **[Standalone Tools](../../wiki/Standalone-Tools)** - Standalone utility scripts for analysis and comparison
+- **[Standalone Tools](standalone/)** - Standalone utility scripts for analysis and comparison
 
 </details>
 
