@@ -19,6 +19,7 @@ const MERGE_TYPES = {
   'auto:phone': 'Same phone number',
   'auto:email': 'Same email address',
   'auto:name': 'Same name',
+  'auto:weaver': 'Same person in Weaver',
   manual: 'Merged by hand',
   suggestion: 'Accepted suggestion',
 };

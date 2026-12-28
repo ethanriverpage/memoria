@@ -6,6 +6,7 @@ sent to it. A token with the `read` scope is enough.
 
 import json
 import logging
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Optional
@@ -16,6 +17,7 @@ import requests
 from viewer.db import get_connection, get_transaction
 from viewer.exceptions import MessagesArchiveException
 from .matcher import ContactMatcher, SuggestedMatchCandidate
+from .merger import MERGE_TYPE_AUTO_WEAVER, TRIGGERED_BY_IMPORT, ContactMerger
 from .vcard_importer import VCardImporter
 
 logger = logging.getLogger(__name__)
@@ -142,17 +144,73 @@ def import_vcards(content: str) -> dict:
     """
     Import the contacts of a Weaver export.
 
-    A card whose phones and emails belong to different contacts here is not merged,
-    since people can share a number. The contacts are suggested as duplicates instead.
+    Weaver decides who is one person: contacts here that are on the same card are
+    merged, unless the user said that they are not the same.
+
+    A contact that is on several cards, such as a landline that people share, is only
+    suggested as a duplicate. Merging it would join the people on those cards.
 
     Returns:
-        The stats of the vCard import, with `matches_suggested`
+        The stats of the vCard import, with `contacts_merged` and `matches_suggested`
     """
     stats = VCardImporter().import_text(content)
-    suggestions = [
-        SuggestedMatchCandidate(first, other, SAME_CARD_CONFIDENCE, SAME_CARD_REASON)
-        for first, *others in stats.pop("split_cards")
-        for other in others
-    ]
+    cards = stats.pop("card_contacts")
+    card_counts = Counter(contact_id for card in cards for contact_id in card)
+    separate = _load_rejected_pairs()
+    me = _get_me()
+
+    stats["contacts_merged"] = 0
+    suggestions = []
+    for card in cards:
+        own = [contact_id for contact_id in card if card_counts[contact_id] == 1]
+        # Start with "Me", which can't be merged into anyone else
+        own.sort(key=lambda contact_id: contact_id != me)
+        merged = own[:1]
+        undecided = [contact_id for contact_id in card if card_counts[contact_id] > 1]
+        for contact_id in own[1:]:
+            if any(frozenset((contact_id, other)) in separate for other in merged):
+                continue
+            if _merge(contact_id, merged[0]):
+                merged.append(contact_id)
+                stats["contacts_merged"] += 1
+            else:
+                undecided.append(contact_id)
+
+        first, *others = [*merged[:1], *undecided]
+        suggestions += [
+            SuggestedMatchCandidate(first, other, SAME_CARD_CONFIDENCE, SAME_CARD_REASON)
+            for other in others
+        ]
     stats["matches_suggested"] = ContactMatcher().save_suggestions(suggestions)
     return stats
+
+
+def _merge(source_id: str, target_id: str) -> bool:
+    try:
+        ContactMerger().merge(
+            source_id,
+            target_id,
+            merge_type=MERGE_TYPE_AUTO_WEAVER,
+            reason=SAME_CARD_REASON,
+            triggered_by=TRIGGERED_BY_IMPORT,
+        )
+    except Exception:
+        logger.exception("Couldn't merge two contacts of a Weaver card")
+        return False
+    return True
+
+
+def _load_rejected_pairs() -> set[frozenset[str]]:
+    """Contacts that the user said are not the same, or split apart."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT contact_a_id, contact_b_id FROM suggested_matches
+               WHERE status = 'rejected'"""
+        )
+        return {frozenset((row["contact_a_id"], row["contact_b_id"])) for row in rows}
+
+
+def _get_me() -> Optional[str]:
+    with get_connection() as conn:
+        row = conn.execute("SELECT id FROM contacts WHERE is_me = 1").fetchone()
+        return row["id"] if row else None

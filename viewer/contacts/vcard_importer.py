@@ -51,8 +51,8 @@ class VCardImporter:
         Import contacts from the content of a vCard file.
         
         Returns:
-            Dict with import stats, and in `split_cards` the contact IDs of each card
-            whose phones and emails belong to more than one contact
+            Dict with import stats, and in `card_contacts` the IDs of the contacts
+            that each card's phones and emails belong to
         """
         stats = {
             "contacts_created": 0,
@@ -61,7 +61,7 @@ class VCardImporter:
             "photos_imported": 0,
             "skipped_no_identifiers": 0,
             "errors": 0,
-            "split_cards": [],
+            "card_contacts": [],
         }
         
         vcards, skipped = self._parse_vcards(content)
@@ -79,8 +79,7 @@ class VCardImporter:
                 stats['identities_added'] += result['identities_added']
                 if result['photo_imported']:
                     stats['photos_imported'] += 1
-                if len(result['contact_ids']) > 1:
-                    stats['split_cards'].append(result['contact_ids'])
+                stats['card_contacts'].append(result['contact_ids'])
             except Exception as e:
                 logger.warning(f"Failed to import vCard: {e}")
                 stats['errors'] += 1

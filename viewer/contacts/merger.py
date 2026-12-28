@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 MERGE_TYPE_AUTO_PHONE = "auto:phone"
 MERGE_TYPE_AUTO_EMAIL = "auto:email"
 MERGE_TYPE_AUTO_NAME = "auto:name"
+MERGE_TYPE_AUTO_WEAVER = "auto:weaver"
 MERGE_TYPE_MANUAL = "manual"
 MERGE_TYPE_SUGGESTION = "suggestion"
 
@@ -203,6 +204,8 @@ class ContactMerger:
                 )
                 logger.debug(f"Preserved higher-priority photo from source contact {source_id}")
             
+            self._move_rejections(conn, source_id, target_id)
+            
             # Delete source contact
             conn.execute("DELETE FROM contacts WHERE id = ?", (source_id,))
             
@@ -217,6 +220,27 @@ class ContactMerger:
             logger.info(f"Merged contact {source_id} into {target_id} (type={merge_type}, triggered_by={triggered_by})")
         
         return target_id
+    
+    @staticmethod
+    def _move_rejections(conn, source_id: str, target_id: str) -> None:
+        """Keep that the source is not the same as others, now for the target."""
+        ids = {"source": source_id, "target": target_id}
+        conn.execute(
+            """DELETE FROM suggested_matches
+               WHERE :target IN (contact_a_id, contact_b_id)
+               AND (CASE contact_a_id WHEN :target THEN contact_b_id ELSE contact_a_id END) IN (
+                   SELECT CASE contact_a_id WHEN :source THEN contact_b_id ELSE contact_a_id END
+                   FROM suggested_matches
+                   WHERE status = 'rejected' AND :source IN (contact_a_id, contact_b_id)
+               )""",
+            ids,
+        )
+        for side, other in (("contact_a_id", "contact_b_id"), ("contact_b_id", "contact_a_id")):
+            conn.execute(
+                f"""UPDATE suggested_matches SET {side} = :target
+                    WHERE status = 'rejected' AND {side} = :source AND {other} != :target""",
+                ids,
+            )
     
     def unmerge(
         self,

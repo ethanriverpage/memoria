@@ -7,7 +7,7 @@ import pytest
 
 import viewer.db.connection as connection
 from viewer.contacts.weaver import normalize_url
-from viewer.db import close_pool, get_transaction, init_database, init_pool
+from viewer.db import close_pool, get_connection, get_transaction, init_database, init_pool
 
 TOKEN = "wvr_pat_test"
 CARDS = """BEGIN:VCARD
@@ -106,23 +106,136 @@ def test_updates_and_adds_contacts(client, connected):
     assert client.get("/api/contacts?search=Sam Lee").json()["total"] == 1
 
 
-def test_one_card_for_two_contacts_is_suggested_not_merged(client, connected):
-    assert client.post("/api/weaver/sync").json()["matches_suggested"] == 1
-
-    [suggestion] = _suggestions(client)
-    assert {suggestion["contact_a"]["id"], suggestion["contact_b"]["id"]} == {"phone", "mail"}
+def _sync(client):
+    return client.post("/api/weaver/sync").json()
 
 
-def test_updating_again_changes_nothing_and_respects_a_rejection(client, connected):
-    client.post("/api/weaver/sync")
-    [suggestion] = _suggestions(client)
-    client.post(f"/api/contacts/suggested-matches/{suggestion['id']}/reject")
+def _add(*contacts, rejected=(), pending=()):
+    """Add contacts with an ID, identity type and identity value, and suggestions."""
+    with get_transaction() as conn:
+        for id, kind, value in contacts:
+            conn.execute("INSERT INTO contacts (id, display_name) VALUES (?, ?)", (id, value))
+            conn.execute(
+                """INSERT INTO contact_identities
+                   (id, contact_id, platform, identity_type, identity_value)
+                   VALUES (?, ?, 'imessage', ?, ?)""",
+                (f"i-{id}", id, kind, value),
+            )
+        for status, pairs in (("rejected", rejected), ("pending", pending)):
+            for a, b in pairs:
+                conn.execute(
+                    """INSERT INTO suggested_matches
+                       (id, contact_a_id, contact_b_id, confidence, status)
+                       VALUES (?, ?, ?, 0.95, ?)""",
+                    (f"{a}-{b}", a, b, status),
+                )
 
-    result = client.post("/api/weaver/sync").json()
 
-    assert result["contacts_created"] == result["identities_added"] == 0
-    assert result["matches_suggested"] == 0
+def _owner(value):
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT contact_id FROM contact_identities WHERE identity_value = ?", (value,)
+        ).fetchall()
+    [row] = rows
+    return row["contact_id"]
+
+
+def _card(name, *lines):
+    return "\n".join(["BEGIN:VCARD", "VERSION:4.0", f"FN:{name}", *lines, "END:VCARD", ""])
+
+
+def _reply(weaver, *cards):
+    weaver.reply = (200, {"Content-Type": "text/vcard"}, "".join(cards))
+
+
+def test_contacts_on_one_card_are_merged(client, connected):
+    _add(pending=[("mail", "phone")])
+
+    result = _sync(client)
+
+    assert (result["contacts_merged"], result["matches_suggested"]) == (1, 0)
+    assert _owner("alex@example.com") == _owner("+14045550101") == "phone"
+    assert client.get("/api/contacts/phone").json()["display_name"] == "Alex Rivera"
     assert _suggestions(client) == []
+    [merge] = client.get("/api/merge-history").json()["items"]
+    assert (merge["merge_type"], merge["reason"]) == ("auto:weaver", "Same person in Weaver")
+
+
+def test_updating_again_changes_nothing(client, connected):
+    _sync(client)
+    result = _sync(client)
+
+    for count in ("contacts_created", "identities_added", "contacts_merged", "matches_suggested"):
+        assert result[count] == 0
+
+
+def test_respects_a_rejection(client, connected):
+    _add(rejected=[("mail", "phone")])
+
+    result = _sync(client)
+
+    assert (result["contacts_merged"], result["matches_suggested"]) == (0, 0)
+    assert _owner("alex@example.com") == "mail"
+
+
+def test_a_contact_split_from_another_stays_separate(client, connected):
+    _sync(client)
+    client.post("/api/contacts/phone/unmerge", json={"identity_id": "i2"})
+    separate = _owner("alex@example.com")
+    assert separate != "phone"
+
+    assert _sync(client)["contacts_merged"] == 0
+    assert _owner("alex@example.com") == separate
+
+
+@pytest.mark.parametrize("rejected", [("other", "mail"), ("mail", "other")])
+@pytest.mark.parametrize("pending", [[], [("phone", "other")], [("other", "phone")]])
+def test_a_rejection_outlives_merges(client, connected, rejected, pending):
+    _add(("other", "email", "other@example.com"), rejected=[rejected], pending=pending)
+    _reply(
+        connected,
+        _card("Alex", "TEL:+14045550101", "EMAIL:alex@example.com", "EMAIL:other@example.com"),
+    )
+
+    _sync(client)
+    # Now "mail" is gone, and only what the merge kept of the rejection is left
+    _sync(client)
+
+    assert _owner("alex@example.com") == "phone"
+    assert _owner("other@example.com") == "other"
+
+
+def test_people_who_share_a_number_are_not_joined(client, connected):
+    _add(("home", "phone", "+14045550199"), ("dad", "email", "dad@example.com"))
+    _reply(
+        connected,
+        _card("Mom", "TEL:+14045550199", "TEL:+14045550101", "EMAIL:alex@example.com"),
+        _card("Dad", "TEL:+14045550199", "EMAIL:dad@example.com"),
+    )
+
+    result = _sync(client)
+
+    assert (result["contacts_merged"], result["matches_suggested"]) == (1, 2)
+    owners = [_owner(v) for v in ("+14045550101", "alex@example.com", "+14045550199", "dad@example.com")]
+    assert owners == ["phone", "phone", "home", "dad"]
+
+
+def test_me_stays_me(client, connected):
+    with get_transaction() as conn:
+        conn.execute("UPDATE contacts SET is_me = 1 WHERE id = 'mail'")
+
+    assert _sync(client)["contacts_merged"] == 1
+    assert _owner("+14045550101") == "mail"
+
+
+def test_a_failed_merge_is_suggested(client, connected, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError
+
+    monkeypatch.setattr("viewer.contacts.weaver.ContactMerger.merge", fail)
+    result = _sync(client)
+
+    assert (result["contacts_merged"], result["matches_suggested"]) == (0, 1)
 
 
 def test_keeps_a_name_set_by_the_user(client, connected):

@@ -111,7 +111,10 @@ function ContactsInterface({
     setBusy(true);
     setNotice(null);
     try {
-      setNotice(describeWeaverUpdate(await syncFromWeaver()));
+      const result = await syncFromWeaver();
+      setNotice(describeWeaverUpdate(result));
+      // The open contact may be one that is gone
+      if (result.contacts_merged) onContactChange(null);
       onDataChange();
     } catch (err) {
       setNotice({ tone: 'error', text: `Couldn't update from Weaver. ${err.message}` });

@@ -347,6 +347,7 @@ def import_weaver(ctx):
     table.add_row("Contacts matched", f"{response['contacts_updated']:,}")
     table.add_row("Identities added", f"{response['identities_added']:,}")
     table.add_row("Photos imported", f"{response['photos_imported']:,}")
+    table.add_row("Contacts merged", f"{response['contacts_merged']:,}")
     table.add_row("Possible duplicates", f"{response['matches_suggested']:,}")
     if response["errors"]:
         table.add_row("[red]Errors[/red]", f"[red]{response['errors']:,}[/red]")

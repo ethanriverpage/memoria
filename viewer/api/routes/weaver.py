@@ -42,6 +42,7 @@ class WeaverSyncResponse(BaseModel):
     contacts_updated: int
     identities_added: int
     photos_imported: int
+    contacts_merged: int
     matches_suggested: int
     skipped_no_identifiers: int
     errors: int
