@@ -228,6 +228,41 @@ def test_me_stays_me(client, connected):
     assert _owner("+14045550101") == "mail"
 
 
+def _set_old_me():
+    with get_transaction() as conn:
+        conn.execute("INSERT INTO contacts (id, display_name, is_me) VALUES ('me', 'old_name (Me)', 1)")
+        conn.execute(
+            """INSERT INTO contact_identities
+               (id, contact_id, platform, identity_type, identity_value)
+               VALUES ('i-me', 'me', 'instagram', 'username', 'old_name')"""
+        )
+
+
+def test_me_can_be_a_contact_from_weaver(client, connected):
+    _set_old_me()
+    _sync(client)
+
+    me = client.post("/api/contacts/phone/set-as-me").json()
+
+    assert (me["is_me"], me["display_name"]) == (True, "Alex Rivera")
+    assert _owner("old_name") == "phone"
+    assert client.get("/api/contacts/me").status_code == 404
+    _sync(client)
+    assert client.get("/api/contacts/phone").json()["display_name"] == "Alex Rivera"
+
+
+def test_me_can_be_renamed(client, connected):
+    _set_old_me()
+
+    client.patch("/api/contacts/me", json={"display_name": "Alex R."})
+    assert client.get("/api/contacts/me").json()["display_name"] == "Alex R."
+
+    # The name that the user entered counts more than the one from Weaver
+    _sync(client)
+    client.post("/api/contacts/phone/set-as-me")
+    assert client.get("/api/contacts/phone").json()["display_name"] == "Alex R."
+
+
 def test_a_failed_merge_is_suggested(client, connected, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError

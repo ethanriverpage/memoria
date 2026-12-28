@@ -187,9 +187,13 @@ function ContactDetail({
       </div>
       {!editing && (
         <div className={styles.actions}>
-          {!contact.is_me && <Button onClick={() => setEditing(true)}>Edit name</Button>}
+          <Button onClick={() => setEditing(true)}>Edit name</Button>
           <Menu icon="more" label="More actions">
-            {!contact.is_me && (
+            {contact.is_me ? (
+              <MenuItem icon="person" onSelect={() => setMerging(true)}>
+                Choose my contact
+              </MenuItem>
+            ) : (
               <>
                 <MenuItem icon="merge" onSelect={() => setMerging(true)}>
                   Merge with another contact
