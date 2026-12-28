@@ -4,11 +4,11 @@ import argparse
 import os
 import sqlite3
 import sys
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
-from typing import List
+from typing import Iterator, List
 
-from viewer.locks import SITE_LOCK, Locked, file_lock
+from viewer.locks import SITE_LOCK, Locked, database_job, file_lock
 from viewer.pipeline.moving import PathCounts, change_prefix
 from viewer.serve import default_data_dir
 
@@ -53,6 +53,12 @@ def _print_counts(name: str, counts: PathCounts, apply: bool) -> None:
         print(f"  Left alone, another size at the new path: {counts.different}")
 
 
+@contextmanager
+def _reserve(data: Path, database: Path) -> Iterator[None]:
+    with file_lock(data / SITE_LOCK), database_job(database, "update-paths"):
+        yield
+
+
 def main(argv: List[str]) -> int:
     """Entry point of memoria update-paths."""
     args = _parser().parse_args(argv)
@@ -67,15 +73,19 @@ def main(argv: List[str]) -> int:
         return 1
 
     try:
-        # The site holds this lock as long as it runs, also during imports
-        with file_lock(data / SITE_LOCK) if args.apply else nullcontext():
+        # The site has the first lock as long as it runs. An import can go on after that
+        with _reserve(data, database) if args.apply else nullcontext():
             with closing(sqlite3.connect(database, isolation_level=None)) as db:
                 db.execute("BEGIN IMMEDIATE" if args.apply else "BEGIN")
                 counts = change_prefix(db, old, new, args.apply)
                 db.execute("COMMIT" if args.apply else "ROLLBACK")
-    except Locked:
+    except Locked as e:
         print(
-            "memoria serve is running with this data folder. Stop it first.",
+            (
+                "Messages are still being added. Wait until that is done."
+                if e.job
+                else "memoria serve is running with this data folder. Stop it first."
+            ),
             file=sys.stderr,
         )
         return 1
