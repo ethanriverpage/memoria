@@ -238,7 +238,7 @@ def clear_data(
 def import_vcard(
     coordinator: ImportCoordinator = Depends(get_import_coordinator),
 ):
-    """Import contacts from vCard file (./import/contacts.vcf)."""
+    """Import contacts.vcf from the folder with the exports."""
     from viewer.contacts.vcard_importer import VCardImporter
     
     vcf_path = coordinator.import_root / "contacts.vcf"
