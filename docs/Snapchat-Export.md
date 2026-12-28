@@ -5,13 +5,14 @@ This guide covers processing Snapchat exports including Memories and Messages.
 ## Table of Contents
 
 1. [Overview](#overview)
-2. [Preparing Your Snapchat Export](#preparing-your-snapchat-export)
-3. [Snapchat Memories](#snapchat-memories)
-4. [Snapchat Messages](#snapchat-messages)
-5. [Unmatched and Orphaned Media](#unmatched-and-orphaned-media)
-6. [Ambiguous Overlay Matching](#ambiguous-overlay-matching)
-7. [Overlay Embedding](#overlay-embedding)
-8. [Processing Your Export](#processing-your-export)
+2. [Requesting Your Snapchat Data](#requesting-your-snapchat-data)
+3. [Preparing Your Snapchat Export](#preparing-your-snapchat-export)
+4. [Snapchat Memories](#snapchat-memories)
+5. [Snapchat Messages](#snapchat-messages)
+6. [Unmatched and Orphaned Media](#unmatched-and-orphaned-media)
+7. [Ambiguous Overlay Matching](#ambiguous-overlay-matching)
+8. [Overlay Embedding](#overlay-embedding)
+9. [Processing Your Export](#processing-your-export)
 
 ## Overview
 
@@ -24,17 +25,32 @@ Snapchat provides data export through "My Data". Memoria can process:
 
 ## Important Limitations
 
-> **Manual memory download required:**
+> **Memories need to be organized by hand:**
 >
-> Snapchat provides a large HTML file with links to download each memory individually. Memoria does not yet automate this download process. You must:
+> Memoria can't read Snapchat's Memories export as it arrives. You need to:
 >
-> 1. Open the HTML file in your browser
-> 2. Download all memories (can be hundreds or thousands)
-> 3. Organize them into the expected structure (`media/`, `overlays/`, `metadata.json`)
+> 1. Get the photos and videos, either from the export itself or through its `index.html` page, which can download all of them at once
+> 2. Arrange them into the structure Memoria expects (`media/`, `overlays/`, `metadata.json`)
 >
-> This is tedious for large memory collections. Automation is planned but not yet implemented. Consider whether the manual effort is worth it for your use case before starting.
+> This can be a lot of work for a large collection. Automation is planned but not yet implemented.
 >
 > See the [Snapchat Memories](#snapchat-memories) section below for required structure details.
+
+---
+
+## Requesting Your Snapchat Data
+
+1. Sign in at [accounts.snapchat.com](https://accounts.snapchat.com) and open **My Data**, or use **Settings** > **My Data** in the app
+2. Under **Select data to include**, turn on:
+   - **Export your Memories** (for Memories)
+   - **Export Chat Media** (for photos and videos from chats)
+   - **Export JSON Files** (required for messages)
+3. Choose a date range, or turn it off to include everything
+4. Confirm your email address and submit the request
+
+Don't use **Request Only Memories** if you also want your messages.
+
+Snapchat aims to have the data ready within 7 days, though large exports can take longer. Download the ZIP on a computer, from the email or from **See exports**, soon after it's ready. See [Snapchat's instructions](https://help.snapchat.com/hc/en-us/articles/7012305371156-How-do-I-download-my-data-from-Snapchat) if the page looks different.
 
 ---
 
@@ -59,7 +75,7 @@ After downloading your Snapchat data export from "My Data":
 
 ### Export Structure
 
-Snapchat memories have the following structure:
+Memoria expects Snapchat Memories in this structure:
 
 ```
 snapchat-username-YYYYMMDD/
@@ -75,7 +91,7 @@ snapchat-username-YYYYMMDD/
     └── metadata.json
 ```
 
-**Important Note**: Snapchat does not provide memories directly in this structure. Instead, the export contains an HTML file with links to download your memories. You must manually download all memories and organize them into the structure shown above. There are plans to implement automatic downloading and organization of memories from the HTML file, but this is not yet available. Proceed at your own risk when manually organizing your export.
+**Important Note**: Snapchat doesn't provide Memories in this structure, so you need to arrange the files and write `metadata.json` yourself (see [Metadata Structure](#metadata-structure)). Keep the original ZIP in case you need to start over.
 
 ### What Gets Processed
 
@@ -168,14 +184,14 @@ Snapchat messages exports from "My Data" have the following structure:
 ```
 snapchat-username-YYYYMMDD/
 └── messages/
+    ├── chat_media/
+    │   ├── photo_media-id-123.jpg
+    │   ├── video_media-id-456.mp4
+    │   ├── overlay_uuid-abc.png
+    │   └── ...
     └── json/
         ├── chat_history.json
-        ├── snap_history.json
-        └── chat_media/
-            ├── photo_media-id-123.jpg
-            ├── video_media-id-456.mp4
-            ├── overlay_uuid-abc.png
-            └── ...
+        └── snap_history.json
 ```
 
 The raw export contains media files with various naming patterns (media IDs, UUIDs, or hashes) in the `chat_media/` directory. Memoria's preprocessor automatically organizes these files and matches them with message metadata.
@@ -195,7 +211,7 @@ The raw export contains media files with various naming patterns (media IDs, UUI
 - `json/` directory containing:
   - `chat_history.json`: Chat messages with metadata
   - `snap_history.json`: Snap-specific messages
-  - `chat_media/`: Directory with all media files and overlays
+- `chat_media/` directory next to `json/`, with all media files and overlays
 - Can be in `messages/` subdirectory OR at root level
 
 ### Raw Export Format
@@ -553,7 +569,7 @@ For details on overlay embedding performance, see the [Overlay Embedding](#overl
 
 ## Tips
 
-1. **Request Complete Data**: When submitting your data request to Snapchat, select all available options (Memories, Chat History) to get a complete export.
+1. **Request Complete Data**: Turn on **Export your Memories**, **Export Chat Media** and **Export JSON Files** when you [request your data](#requesting-your-snapchat-data). All three are off by default.
 
 2. **Overlay Quality**: Snapchat provides overlays at the resolution they were created, which generally matches the media resolution.
 
@@ -579,7 +595,7 @@ For details on overlay embedding performance, see the [Overlay Embedding](#overl
    - MKV files with dual tracks are slightly larger than original videos
    - The output directory will contain all processed media files
 
-8. **Memories Download**: The Snapchat "My Data" export for memories contains an HTML file with download links rather than the actual media files. You'll need to manually download the memories and organize them into the expected structure. See the Export Structure section for details.
+8. **Memories Layout**: Snapchat's Memories export has to be rearranged before Memoria can read it. See the [Export Structure](#export-structure) section for details.
 
 ## Troubleshooting
 

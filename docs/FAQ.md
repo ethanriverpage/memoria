@@ -183,7 +183,9 @@ Memoria automatically detects which format you have.
 
 ### Do I need to export in JSON or HTML format?
 
-JSON format is recommended for best metadata extraction, but Memoria can work with both formats.
+HTML. Memoria reads Instagram's messages, posts and account details from the HTML files, and doesn't detect a JSON export. If you already have a JSON export, request a new one in HTML.
+
+This only applies to exports from Instagram itself. JSON files saved by Instaloader work fine.
 
 ### Are Instagram Stories included?
 
@@ -191,18 +193,13 @@ Only if they were saved to your archive. Regular 24-hour stories that disappeare
 
 ### My old Instagram export has .json.xz files. What should I do?
 
-Old Instagram exports sometimes include compressed JSON metadata files with the `.json.xz` extension. You must extract these files before processing:
-
-- **Linux/macOS**: Run `xz -d *.json.xz` in your export directory
-- **Windows**: Use 7-Zip to extract the files
-
-This is a current limitation that will be addressed in a future update to automatically handle compressed files.
+Nothing. These are compressed metadata files saved by Instaloader, and Memoria reads them automatically.
 
 ## Snapchat
 
 ### Can Memoria automatically download my Snapchat memories?
 
-Not yet. Snapchat provides a large HTML file with links to download each memory individually. You must manually download all memories and organize them into the expected `media/` and `overlays/` structure before Memoria can process them.
+Not yet. Snapchat's `index.html` page can download all of your Memories at once, but you still need to organize them into the structure Memoria expects (`media/`, `overlays/` and `metadata.json`).
 
 Automation is planned but not yet implemented.
 

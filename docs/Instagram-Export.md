@@ -7,7 +7,7 @@ This guide covers processing Instagram exports including messages, posts, and le
 1. [Overview](#overview)
 2. [Downloading Your Instagram Data](#downloading-your-instagram-data)
 3. [Instagram Messages](#instagram-messages)
-4. [Instagram Public Media (New Format)](#instagram-public-media-new-format)
+4. [Instagram Public Media](#instagram-public-media)
 5. [Instaloader (Scrape Data)](#instaloader-scrape-data)
 6. [Processing Your Export](#processing-your-export)
 
@@ -64,16 +64,18 @@ For detailed technical comparison, see [Technical Reference: Export Format Compa
 
 ### Step 1: Request Your Export
 
-1. Open Instagram app or web
-2. Go to **Settings** > **Account Center** > **Your Information and Permissions**
-3. Select **Download Your Information**
-4. Choose **Request a Download**
+1. Open Instagram (app or web)
+2. Go to **Settings** > **Accounts Center** > **Your information and permissions**
+3. Select **Export your information** > **Create export**
+4. Choose the account, then **Export to device**
 5. Select options:
-   - **Account**: Choose the account to export
+   - **Information**: Everything, or at least messages, media and personal information
    - **Date range**: All time (or custom range)
-   - **Format**: JSON (recommended) or HTML
-   - **Media quality**: High (recommended)
-6. Click **Create Files**
+   - **Format**: **HTML** (required)
+   - **Media quality**: High, if offered
+6. Start the export
+
+> **Choose HTML, not JSON.** Memoria reads Instagram's messages, posts and account details from the HTML files. It doesn't detect a JSON export.
 
 ### Step 2: Download and Extract
 
@@ -447,7 +449,7 @@ See [Immich Upload](Immich-Upload) for configuration options.
 
 ## Tips
 
-1. **Export Format**: Request JSON format when downloading - it provides richer metadata than HTML.
+1. **Export Format**: Request HTML. Memoria can't read Instagram's JSON exports.
 
 2. **Media Quality**: Choose "High" quality to preserve original resolution.
 
