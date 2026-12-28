@@ -91,19 +91,18 @@ snapchat-username-20251122/
 - Run processing overnight for very large exports
 - Consider processing in batches if time-constrained
 
-## Snapchat Memories Require Manual Download
+## Snapchat Memories Must Be Organized by Hand
 
-**Gotcha**: Snapchat provides an HTML file with links to download memories. Memoria doesn't automate this download.
+**Gotcha**: Memoria can't read Snapchat's Memories export as it arrives.
 
-**Why it matters**: If you have 1,000 memories, you need to manually click and download each one before Memoria can process them.
+**Why it matters**: You need to arrange the files and write a `metadata.json` file before Memoria can process them.
 
-**The reason**: Automation of the download process is planned but not yet implemented.
+**The reason**: Snapchat's layout differs from the one Memoria expects. Automation is planned but not yet implemented.
 
 **What to do**:
 
-- Be prepared for tedious manual work
-- Consider whether the effort is worth it for your use case
-- Organize downloaded files into the expected `media/` and `overlays/` structure
+- Download all your Memories at once from the export's `index.html` page if they aren't already in the ZIP
+- Organize the files into the expected `media/` and `overlays/` structure
 - See [Snapchat Export](Snapchat-Export) for structure requirements
 
 ## iMessage Exports Require Database Access

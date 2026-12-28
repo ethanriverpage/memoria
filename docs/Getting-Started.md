@@ -74,10 +74,10 @@ ffmpeg -version  # Should display version info
 Each platform has its own export process:
 
 - **Apple iMessage**: Copy from Mac (`~/Library/Messages/`) or extract from iPhone backup
-- **Discord**: Use User Settings > Privacy & Safety > Request My Data
+- **Discord**: Use User Settings > Data & Privacy > Request Data
 - **Google**: Use [Google Takeout](https://takeout.google.com)
-- **Instagram**: Download from Settings > Account Center > Your Information and Permissions > Download Your Information
-- **Snapchat**: Use Settings > My Data > Submit Request
+- **Instagram**: Use Settings > Accounts Center > Your information and permissions > Export your information. Choose **HTML**, not JSON
+- **Snapchat**: Use Settings > My Data, or [accounts.snapchat.com](https://accounts.snapchat.com). Turn on **Export JSON Files** along with your Memories and chat media
 
 See the platform-specific guides for detailed export instructions:
 

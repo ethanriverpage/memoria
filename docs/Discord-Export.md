@@ -45,19 +45,20 @@ Memoria can process Discord data exports obtained via Discord's "Request My Data
 
 1. Open Discord (app or web)
 2. Go to **User Settings** (gear icon)
-3. Navigate to **Privacy & Safety**
-4. Scroll to **Data & Privacy**
-5. Click **Request My Data**
-6. Select what to include:
+3. Open **Data & Privacy**
+4. Under **Request your data**, click **Request Data**
+5. Select what to include:
    - **Messages** (required for media extraction)
    - **Servers** (optional, for server context)
-7. Click **Submit Request**
+6. Click **Request My Data**
+
+Your account needs a verified email address. See [Discord's instructions](https://support.discord.com/hc/en-us/articles/360004027692-Requesting-a-Copy-of-your-Data) if the menus look different.
 
 ### Step 2: Wait for Export
 
 - Discord will email you when your data package is ready
-- This can take several hours or days depending on account size
-- You'll receive a download link in the email
+- This can take up to 30 days, and you can't make another request until it's done
+- The download link in the email works for 30 days
 
 ### Step 3: Download and Extract
 
@@ -334,7 +335,7 @@ This section describes the Discord data package schema relevant to media extract
 
 ### Export Source
 
-Discord data is obtained via the "Request My Data" feature in User Settings > Privacy & Safety. The export is delivered as a ZIP file containing JSON files organized by category.
+Discord data is obtained from User Settings > Data & Privacy > Request Data. The export is delivered as a ZIP file containing JSON files organized by category.
 
 **Note:** Discord exports only include messages sent by the requesting user. Received messages from other users are NOT included.
 
