@@ -153,6 +153,11 @@
   margin-top: 14px;
 }
 
+.message {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
 .srOnly {
   position: absolute;
   width: 1px;

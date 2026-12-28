@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cancelRun, getRunProblems } from '../../services/api';
+import { flushSync } from 'react-dom';
+import { getRunProblems } from '../../services/api';
 import { useLoad } from '../../hooks/useLoad';
 import { useRun } from '../../hooks/useRuns';
 import { formatDateShort, formatMessageTime } from '../../utils/dateFormat';
@@ -9,12 +10,12 @@ import {
   isActive, isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
-import { ConfirmDialog } from '../ui/Dialog';
 import { Group, Row } from '../ui/Group';
 import { BackButton } from '../ui/ListDetail';
 import Notice from '../ui/Notice';
 import ProgressCard from '../ui/ProgressCard';
 import { ErrorState, ListSkeleton } from '../ui/StateView';
+import CancelRunDialog from './CancelRunDialog';
 import { StatusIcon } from './RunStatus';
 import styles from '../../styles/Runs.module.css';
 
@@ -206,11 +207,13 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
   const [cancelling, setCancelling] = useState(false);
   const headingRef = useRef(null);
 
-  const isLoaded = Boolean(run);
+  const phase = run && (isActive(run) ? 'active' : 'over');
   useEffect(() => {
-    // The button that opened this page can be gone
-    if (isLoaded && document.activeElement === document.body) headingRef.current.focus();
-  }, [isLoaded]);
+    // The button that had the focus can be gone: the one that opened this page, or Cancel
+    if (phase && document.activeElement === document.body) {
+      headingRef.current.focus({ preventScroll: true });
+    }
+  }, [phase]);
 
   const state = run && `${run.state} ${run.cancelling}`;
   const stateRef = useRef(null);
@@ -219,9 +222,10 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
     stateRef.current = state;
   }, [state, onChange]);
 
-  const handleCancel = async () => {
-    await cancelRun(runId);
-    await refresh();
+  const handleCancelClosed = (isEnding) => {
+    // The dialog is still open, and would give the focus back to a button that goes away
+    flushSync(() => setCancelling(false));
+    if (isEnding) headingRef.current.focus();
   };
 
   let content;
@@ -262,19 +266,8 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
         <UploadGroup uploads={run.progress.uploads} />
         <ProcessorGroup run={run} />
         <FactsGroup run={run} />
-        {cancelling && active && !run.cancelling && (
-          <ConfirmDialog
-            title="Cancel this run?"
-            confirmLabel="Cancel run"
-            cancelLabel="Keep it"
-            danger
-            onConfirm={handleCancel}
-            onClose={() => setCancelling(false)}
-          >
-            {run.state === 'queued'
-              ? "It hasn't started yet, so there is no output."
-              : `The files made so far stay in the output folder, but they are only a part.${run.upload ? ' Files that are already in Immich stay there.' : ''}`}
-          </ConfirmDialog>
+        {cancelling && (
+          <CancelRunDialog run={run} refresh={refresh} onClose={handleCancelClosed} />
         )}
       </>
     );
