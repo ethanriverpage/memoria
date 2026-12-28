@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  announceCheck, canUploadAgain, describeActivity, describeCheck, describeCounts, describeOutcome,
-  describeStatus, explainOutcome, getRunName, groupProblems, listCheckDetails,
+  announceCheck, canUploadAgain, chooseDefaults, countParts, describeActivity, describeCheck,
+  describeCounts, describeExportFiles, describeExportMessages, describeOutcome, describeStatus,
+  describeTask, explainOutcome, getRunName, groupProblems, listCheckDetails,
 } from './runs.js';
 
 const makeRun = (fields = {}, progress = {}) => ({
@@ -327,4 +328,136 @@ test('a check is announced without its progress', () => {
   assert.equal(announceCheck({ ...running, cancelling: true }), 'Stopping the check');
   assert.equal(announceCheck(makeCheck('complete', { found: 2 })), 'All 2 files are in Immich');
   assert.equal(announceCheck(null), '');
+});
+
+const makeMessages = (fields = {}) => ({
+  state: 'succeeded', added: 1204, skipped: 0, failed: 0, contacts_added: 0, ...fields,
+});
+
+test('a run that only adds messages', () => {
+  const make = (messages, fields = {}) => makeRun({
+    process: false, state: messages.state || 'succeeded', messages: makeMessages(messages), ...fields,
+  });
+  assert.equal(describeOutcome(make({})), '1,204 messages added');
+  assert.deepEqual(
+    describeStatus(make({})), { label: '1,204 messages added', icon: 'check', tone: 'success' }
+  );
+  assert.equal(describeOutcome(make({ added: 0 })), 'No new messages');
+  assert.equal(describeOutcome(make({ added: 0, contacts_added: 1 })), '1 contact added');
+  assert.equal(describeOutcome(make({ failed: 2 })), '1,204 messages added, 2 failed');
+  assert.equal(describeStatus(make({ failed: 2 })).tone, undefined);
+  assert.equal(
+    describeOutcome(make({ state: 'failed' }, { reason: 'import_failed' })),
+    "The messages couldn't be added"
+  );
+  assert.equal(describeStatus(make({ state: 'failed' })).tone, 'danger');
+  assert.equal(describeOutcome(make({ state: 'cancelled' })), 'Cancelled');
+  assert.equal(
+    describeOutcome(make({ state: 'cancelled' }, { started_at: null })),
+    'Cancelled before it started'
+  );
+  assert.equal(describeTask(make({})), 'Add messages');
+  assert.equal(getRunName({ exports: [] }), 'Import');
+});
+
+test('neither part of a run hides how the other one went', () => {
+  const make = (messages, fields) => makeRun({
+    process: true, messages: makeMessages(messages), ...fields,
+  });
+  const importFailed = make({ state: 'failed' }, { upload: true, upload_result: 'complete' });
+  assert.equal(describeOutcome(importFailed), 'Upload complete, messages not added');
+  assert.equal(describeStatus(importFailed).label, 'Processed, uploaded, messages failed');
+  assert.equal(describeStatus(importFailed).tone, 'danger');
+
+  const filesFailed = make({}, { state: 'failed', reason: 'not_enough_space' });
+  assert.equal(describeOutcome(filesFailed), "Couldn't process the files, messages added");
+  assert.equal(describeStatus(filesFailed).label, 'Processing failed, messages added');
+  assert.equal(describeStatus(filesFailed).tone, 'danger');
+
+  const gone = { state: 'failed', reason: 'export_unavailable' };
+  assert.equal(describeOutcome(make(gone, { ...gone, started_at: null })), "Couldn't start");
+  assert.equal(describeStatus(make(gone, gone)).label, 'Failed');
+
+  const uploadFailed = make({}, { upload: true, upload_result: 'incomplete' });
+  assert.equal(describeOutcome(uploadFailed), 'Upload incomplete');
+  assert.equal(describeStatus(uploadFailed).tone, 'danger');
+  assert.equal(describeStatus(make({}, {})).label, 'Processed');
+  assert.equal(
+    describeOutcome(make({ state: 'cancelled' }, { state: 'cancelled' })), 'Cancelled'
+  );
+});
+
+test('adding messages is an activity', () => {
+  const current = { phase: 'importing', done: 50, total: 40 };
+  const run = makeRun({ state: 'running', messages: makeMessages({ state: 'running', current }) });
+  assert.deepEqual(describeActivity(run), {
+    title: 'Adding messages', done: 50, total: 50, announcement: 'Adding messages',
+  });
+  run.messages.current = { phase: 'finalizing', done: 50, total: 40 };
+  assert.equal(describeActivity(run).title, 'Finishing up');
+  assert.equal(describeActivity(run).total, undefined);
+  assert.equal(describeStatus(run).label, 'Adding messages');
+  run.messages.state = 'succeeded';
+  assert.equal(describeActivity(run).title, 'Preparing');
+});
+
+test('the messages of an export', () => {
+  const label = (added, messages, platform = 'imessage') => describeExportMessages({
+    platform, added, last_run: messages && { messages: makeMessages(messages) },
+  }).label;
+  assert.equal(label(null), 'Not added');
+  assert.equal(label(1500), '1,500 added'); // Before imports were runs
+  assert.equal(label(1500, { added: 0 }), '1,500 added');
+  assert.equal(label(0, { added: 0 }), 'Nothing new'); // Another export had them all
+  assert.equal(label(20, { state: 'cancelled' }), '20 added, cancelled');
+  assert.equal(label(20, { state: 'failed' }), 'Failed');
+  assert.equal(label(null, {}), 'Not added'); // All data was deleted since then
+  assert.equal(label(7, null, 'contacts'), 'Not added');
+  assert.equal(label(7, {}, 'contacts'), 'Added');
+});
+
+test('messages that failed are never hidden', () => {
+  const messages = makeMessages({ added: 400, failed: 3 });
+  assert.deepEqual(
+    describeExportMessages({ platform: 'imessage', added: 400, last_run: makeRun({ messages }) }),
+    { label: '400 added, 3 failed', icon: 'alert' }
+  );
+  const run = makeRun({ process: true, messages });
+  assert.equal(describeStatus(run).label, 'Processed, 3 messages failed');
+  assert.equal(describeStatus(run).icon, 'alert');
+  assert.match(describeOutcome(run), /, 3 messages failed$/);
+});
+
+test('a run that only adds contacts', () => {
+  const make = (fields) => makeRun({
+    exports: ['contacts.vcf'], process: false, messages: makeMessages({ added: 0, ...fields }),
+  });
+  assert.equal(describeOutcome(make({ contacts_added: 2 })), '2 contacts added');
+  assert.equal(describeOutcome(make({ contacts_updated: 1 })), '1 contact updated');
+  assert.equal(describeOutcome(make({})), 'No new contacts');
+  assert.equal(describeTask(make({})), 'Add contacts');
+});
+
+test('the files of an export wait for its messages', () => {
+  const make = (state) => makeRun({ state: 'running', messages: makeMessages({ state }) });
+  assert.equal(describeExportFiles(make('running')).label, 'Waiting');
+  assert.equal(describeExportFiles(make('failed')).label, 'Running');
+  assert.equal(describeExportFiles(null).label, 'Not processed');
+});
+
+test('what is preselected for a run', () => {
+  const both = { messages: { platform: 'imessage', added: null }, can_process: true };
+  const all = { messages: true, process: true, upload: false };
+  assert.deepEqual(chooseDefaults([both], undefined, true), all);
+  const added = { ...both, messages: { platform: 'imessage', added: 5 } };
+  assert.deepEqual(chooseDefaults([added], undefined, true), { ...all, messages: false });
+  assert.deepEqual(chooseDefaults([{ ...added, last_run: { state: 'succeeded' } }], undefined, true), all);
+  assert.deepEqual(
+    chooseDefaults([{ messages: null, can_process: true }], undefined, true), { ...all, messages: false }
+  );
+  const wanted = { messages: false, process: true, upload: true };
+  assert.deepEqual(chooseDefaults([both], wanted, true), wanted);
+  assert.equal(chooseDefaults([both], wanted, false).upload, false);
+  assert.equal(countParts(1, 3), '1 of 3 exports');
+  assert.equal(countParts(3, 3), null);
 });

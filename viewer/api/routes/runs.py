@@ -1,27 +1,19 @@
 """Endpoints for starting runs of memoria and following them."""
 
-from dataclasses import dataclass
 from typing import Annotated, Any, Dict, List, Union
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from viewer.runs.manager import RunError, RunManager
+from viewer.runs.manager import RunError, RunManager, RunsOff
 
 router = APIRouter(prefix="/api/runs")
 
 
-@dataclass(frozen=True)
-class RunsOff:
-    """Why runs can't be used on this site."""
-
-    code: str
-    message: str
-
-
 NOT_STARTED = RunsOff(
-    "NOT_AVAILABLE", "Runs are only available if the site is started with memoria serve."
+    "NOT_AVAILABLE",
+    "Runs are only available if the site is started with memoria serve.",
 )
 
 
@@ -45,7 +37,7 @@ def _manager(runs: Annotated[Any, Depends(_runs)]) -> RunManager:
 def _manager_with_exports(
     runs: Annotated[RunManager, Depends(_manager)],
 ) -> RunManager:
-    if not runs.exports.is_available():
+    if not runs.is_available():
         raise RunError(
             503,
             "EXPORTS_MISSING",
@@ -65,12 +57,19 @@ class StartRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     exports: List[Annotated[StrictStr, Field(max_length=255)]] = Field(max_length=1000)
+    messages: StrictBool = False
+    process: StrictBool = True
     upload: StrictBool = False
+    replace_messages: StrictBool = False
 
 
 @router.get("/status")
 def status(runs: Annotated[Any, Depends(_runs)]) -> Dict[str, Any]:
-    """Say whether runs can be used, and why not. free_space is in bytes."""
+    """Say whether exports can be processed, and why not. free_space is in bytes.
+
+    messages says whether messages can be added, whether that is going on, and has a
+    version that changes when it is over.
+    """
     if isinstance(runs, RunsOff):
         return {
             "enabled": False,
@@ -78,40 +77,35 @@ def status(runs: Annotated[Any, Depends(_runs)]) -> Dict[str, Any]:
             "message": runs.message,
             "immich_configured": False,
             "free_space": None,
+            "messages": {"enabled": False, "active": False, "version": None},
         }
+    off = runs.processing_off
     return {
-        "enabled": True,
-        "reason": None,
-        "message": None,
-        "immich_configured": runs.immich_configured(),
+        "enabled": off is None,
+        "reason": off.code if off else None,
+        "message": off.message if off else None,
+        "immich_configured": off is None and runs.immich_configured(),
         "free_space": runs.free_space(),
+        "messages": runs.messages_status(),
     }
 
 
 @router.get("/exports")
-def list_exports(manager: ManagerWithExports) -> Dict[str, Any]:
-    """List the exports with the processors that recognize them.
+def list_exports(manager: ManagerWithExports, refresh: bool = False) -> Dict[str, Any]:
+    """List the exports with what can be done with them, and what was done.
 
-    albums can receive files if the run uploads. Some may get none.
+    albums can receive files if the run uploads. Some may get none. messages is null if
+    the site can't read any. refresh looks into all exports again.
     """
-    last = manager.last_runs()
-    return {
-        "exports": [
-            {
-                "name": name,
-                "processors": manager.exports.processors(name),
-                "albums": manager.exports.albums(name),
-                "last_run": last.get(name),
-            }
-            for name in manager.exports.names()
-        ]
-    }
+    return {"exports": manager.list_exports(refresh)}
 
 
 @router.post("", status_code=201)
 def create_run(body: StartRunRequest, manager: ManagerWithExports) -> Dict[str, Any]:
     """Add a run to the queue."""
-    return manager.create(body.exports, body.upload)
+    return manager.create(
+        body.exports, body.upload, body.process, body.messages, body.replace_messages
+    )
 
 
 @router.get("")

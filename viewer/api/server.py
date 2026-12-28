@@ -6,7 +6,10 @@ Provides REST API endpoints for the multi-platform message archive system.
 
 import logging
 import os
-from contextlib import asynccontextmanager
+import sys
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
+from typing import Iterator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +35,7 @@ from viewer.api.routes import captions
 
 # Initialize database connection
 from viewer.db import init_database, init_pool, close_pool
+from viewer.locks import SITE_LOCK, Locked, database_job, file_lock
 from viewer.pipeline.history import ImportHistoryManager
 from viewer.runs.manager import DataFolderInUse, RunError, RunManager
 
@@ -51,9 +55,32 @@ def initialize_app():
     init_pool(max_size=pool_size)
     print(f"Connection pool initialized (max_size={pool_size})")
 
-    interrupted = ImportHistoryManager().mark_interrupted()
+    try:
+        with database_job(db_path, "start"):
+            interrupted = ImportHistoryManager().mark_interrupted()
+    except Locked:
+        interrupted = 0  # An import went on while the site was off
     if interrupted:
         print(f"Marked {interrupted} interrupted import(s) as failed")
+
+
+@contextmanager
+def _hold_data_folder() -> Iterator[None]:
+    """Keep commands away that need the database for themselves."""
+    database: Path = get_database_path()
+    if str(database) == ":memory:":
+        yield
+        return
+    database.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with file_lock(database.parent / SITE_LOCK, shared=True):
+            yield
+    except Locked:
+        if sys.platform != "win32":
+            raise RuntimeError(
+                "memoria update-paths is working on this data folder. Wait for it."
+            ) from None
+        yield  # Windows can't share the lock with another site
 
 
 @asynccontextmanager
@@ -62,6 +89,13 @@ async def lifespan(_app: FastAPI):
 
     _app is the whole site under memoria serve, so app below is the one meant.
     """
+    with _hold_data_folder():
+        async with _run_app():
+            yield
+
+
+@asynccontextmanager
+async def _run_app():
     initialize_app()
     manager = getattr(app.state, "runs", None)
     if isinstance(manager, RunManager):

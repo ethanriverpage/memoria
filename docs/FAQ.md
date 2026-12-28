@@ -108,9 +108,15 @@ Memoria automatically detects and handles both formats.
 
 ### How do I get contact names instead of phone numbers?
 
-Export your contacts as a vCard file (`contacts.vcf`) and place it alongside your message exports. Memoria will parse the vCard and map phone numbers/emails to display names.
+Export your contacts as a vCard file (`contacts.vcf`) and place it alongside your message exports. Memoria will parse the vCard and map phone numbers/emails to display names. The web interface uses it too, when it imports the export.
 
 See: [iMessage Export](iMessage-Export#contacts-file)
+
+### I moved my exports. Why are pictures missing in the web interface?
+
+It shows them from the exports. Tell it where they are now with `memoria.py update-paths`.
+
+See: [Moving exports](Web-Runs#moving-exports)
 
 ### Can I process multiple iMessage exports together?
 

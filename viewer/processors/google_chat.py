@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
+from common.detection import find_google_path
 from viewer.db.enums import Platform, MessageType, SystemAction
 from .base import BaseProcessor
 from .types import (
@@ -27,7 +28,7 @@ class GoogleChatProcessor(BaseProcessor):
     """
     Processor for Google Chat exports from Google Takeout.
     
-    Structure:
+    Structure, which may also be inside a Takeout/ folder:
     Google Chat/
     ├── Groups/
     │   ├── DM XXXXXXXXXXXXX/
@@ -49,7 +50,7 @@ class GoogleChatProcessor(BaseProcessor):
     
     def detect(self, path: Path) -> tuple[bool, float]:
         """Detect Google Chat export."""
-        google_chat_path = path / "Google Chat" / "Groups"
+        google_chat_path = find_google_path(path, "Google Chat", "Groups")
         if google_chat_path.exists() and google_chat_path.is_dir():
             return True, 1.0
         return False, 0.0
@@ -57,7 +58,7 @@ class GoogleChatProcessor(BaseProcessor):
     def estimate_count(self, path: Path) -> int:
         """Estimate message count."""
         count = 0
-        groups_path = path / "Google Chat" / "Groups"
+        groups_path = find_google_path(path, "Google Chat", "Groups")
         
         if not groups_path.exists():
             return 0
@@ -78,7 +79,7 @@ class GoogleChatProcessor(BaseProcessor):
     
     def get_me_identity(self, path: Path) -> MeIdentity | None:
         """Get owner identity from user_info.json."""
-        users_path = path / "Google Chat" / "Users"
+        users_path = find_google_path(path, "Google Chat", "Users")
         
         if not users_path.exists():
             return None
@@ -113,7 +114,7 @@ class GoogleChatProcessor(BaseProcessor):
         me_identity = self.get_me_identity(path)
         me_email = me_identity.identifier.lower() if me_identity else None
         
-        groups_path = path / "Google Chat" / "Groups"
+        groups_path = find_google_path(path, "Google Chat", "Groups")
         
         if not groups_path.exists():
             logger.error(f"No Google Chat/Groups found in {path}")

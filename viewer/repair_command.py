@@ -3,9 +3,11 @@
 import argparse
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import List
 
+from viewer.locks import SITE_LOCK, Locked, database_job, file_lock
 from viewer.serve import default_data_dir
 
 
@@ -48,7 +50,20 @@ def main(argv: List[str]) -> int:
         )
         return 1
     try:
-        report = repair(database, apply=args.apply)
+        # The site has the first lock as long as it runs. An import can go on after that
+        site = file_lock(database.with_name(SITE_LOCK)) if args.apply else nullcontext()
+        with site, database_job(database, "repair-instagram"):
+            report = repair(database, apply=args.apply)
+    except Locked as e:
+        print(
+            (
+                "Messages are being changed right now. Wait until that is done."
+                if e.job
+                else "memoria serve is running with this data folder. Stop it first."
+            ),
+            file=sys.stderr,
+        )
+        return 1
     except RepairError as e:
         print(f"{e}. Nothing changed.", file=sys.stderr)
         return 1

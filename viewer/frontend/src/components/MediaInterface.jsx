@@ -67,10 +67,10 @@ function MediaTile({ item, onOpen }) {
  * @param {function} onMediaChange - Callback when an item is opened or closed
  * @param {function} onFiltersChange - Callback when filters or sort order change
  * @param {number} dataVersion - Changes when messages or contacts did
- * @param {function} onOpenImport - Goes to the import settings
+ * @param {function} onOpenExports - Goes to the exports
  */
 function MediaInterface({
-  mediaId, urlFilters, onMediaChange, onFiltersChange, dataVersion, onOpenImport,
+  mediaId, urlFilters, onMediaChange, onFiltersChange, dataVersion, onOpenExports,
 }) {
   const { filters, setFilters, search, setSearch } = useUrlFilters(urlFilters, onFiltersChange);
   // The selected contact is more precise than a text, but not in the URL
@@ -138,7 +138,7 @@ function MediaInterface({
         <EmptyState
           icon="image"
           title="No media yet"
-          action={{ label: 'Import messages', onClick: onOpenImport }}
+          action={{ label: 'Import messages', onClick: onOpenExports }}
         />
       );
     }

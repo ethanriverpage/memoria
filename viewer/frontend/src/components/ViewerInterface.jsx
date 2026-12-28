@@ -32,7 +32,7 @@ const NO_SEARCH = {
  * @param {function} onFiltersChange - Callback when filter/sort state changes
  * @param {number} dataVersion - Changes when messages or contacts did
  * @param {function} onDataChange - Callback when a contact was changed here
- * @param {function} onOpenImport - Goes to the import settings
+ * @param {function} onOpenExports - Goes to the exports
  */
 function ViewerInterface({
   conversationId,
@@ -42,7 +42,7 @@ function ViewerInterface({
   onFiltersChange,
   dataVersion,
   onDataChange,
-  onOpenImport,
+  onOpenExports,
 }) {
   const [conversationData, setConversationData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -422,7 +422,7 @@ function ViewerInterface({
           urlFilters={urlFilters}
           onFiltersChange={onFiltersChange}
           refreshKey={dataVersion}
-          onOpenImport={onOpenImport}
+          onOpenExports={onOpenExports}
         />
       }
     >

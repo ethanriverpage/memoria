@@ -13,6 +13,7 @@ Usage:
     memoria.py --list-processors
     memoria.py serve
     memoria.py captions
+    memoria.py update-paths OLD NEW
     memoria.py repair-instagram
 """
 
@@ -65,6 +66,14 @@ def main():
         from viewer.captions.command import main as captions
 
         return captions(sys.argv[2:])
+    if sys.argv[1:2] == ["import-messages"]:  # Only for the site, so not documented
+        from viewer.runs.import_step import main as import_messages
+
+        return import_messages(sys.argv[2:])
+    if sys.argv[1:2] == ["update-paths"]:
+        from viewer.update_paths import main as update_paths
+
+        return update_paths(sys.argv[2:])
     if sys.argv[1:2] == ["repair-instagram"]:
         from viewer.repair_command import main as repair_instagram
 

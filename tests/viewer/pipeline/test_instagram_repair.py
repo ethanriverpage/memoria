@@ -12,6 +12,7 @@ from tests.viewer.instagram_v1 import import_with_old_version
 from viewer.contacts.merger import ContactMerger
 from viewer.contacts.service import ContactService
 from viewer.db.connection import init_database
+from viewer.locks import SITE_LOCK, database_job, file_lock
 from viewer.pipeline.instagram_repair import RepairError, _Repair, repair
 from viewer.repair_command import main
 
@@ -260,6 +261,28 @@ def test_refuses_during_an_import(exports):
     archive.change("INSERT INTO import_log (id, status) VALUES ('now', 'running')")
     with pytest.raises(RepairError, match="import is running"):
         repair(archive.path, apply=True)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_command_refuses_during_a_run(exports, apply, capsys):
+    """Runs add messages in a process of their own, also while the site is off."""
+    archive, _ = exports
+    before = dump(archive)
+    args = ["--data", str(archive.path.parent)] + ["--apply"] * apply
+    with database_job(archive.path, "import"):
+        assert main(args) == 1
+    assert "being changed" in capsys.readouterr().err
+    assert dump(archive) == before
+
+
+def test_command_refuses_while_the_site_runs(exports, capsys):
+    archive, _ = exports
+    before = dump(archive)
+    data = archive.path.parent
+    with file_lock(data / SITE_LOCK, shared=True):
+        assert main(["--data", str(data), "--apply"]) == 1
+    assert "Stop it first" in capsys.readouterr().err
+    assert dump(archive) == before
 
 
 def test_refuses_while_somebody_writes(exports):

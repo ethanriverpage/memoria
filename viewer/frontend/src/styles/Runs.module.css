@@ -73,6 +73,12 @@
   display: block;
 }
 
+.part {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
 .lastRun {
   display: inline-flex;
   flex-wrap: wrap;
@@ -89,13 +95,6 @@
 .noCheckbox {
   width: 17px;
   flex-shrink: 0;
-}
-
-.radio {
-  width: 17px;
-  height: 17px;
-  flex-shrink: 0;
-  accent-color: var(--accent);
 }
 
 .albums {
@@ -163,6 +162,10 @@
   overflow-wrap: anywhere;
 }
 
+.phoneOnly {
+  display: none;
+}
+
 .srOnly {
   position: absolute;
   width: 1px;
@@ -174,5 +177,28 @@
 @media (max-width: 768px) {
   .column {
     padding: 16px 16px 40px;
+  }
+
+  .part,
+  .lastRun {
+    flex-wrap: nowrap;
+  }
+
+  /* Easier to tap. The run has the time */
+  .lastRun {
+    min-height: 24px;
+    align-items: center;
+  }
+
+  .part {
+    align-items: center;
+  }
+
+  .time {
+    display: none;
+  }
+
+  .phoneOnly {
+    display: inline-flex;
   }
 }

@@ -56,6 +56,8 @@ Example:
 google-john.doe-20250526/
 ```
 
+It doesn't matter whether `Google Chat/`, `Google Photos/` and `Voice/` are directly in this folder or inside `Takeout/`. [The web interface](Web-Runs#messages-and-contacts) imports the messages from Google Chat from the same folder.
+
 **Note**: Use your actual Google account username (the part before @gmail.com). The date can be the export date or any date for reference.
 
 ## Google Photos

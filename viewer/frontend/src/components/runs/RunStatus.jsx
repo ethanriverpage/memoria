@@ -1,4 +1,3 @@
-import { describeStatus } from '../../utils/runs';
 import { Spinner } from '../ui/Button';
 import Icon from '../ui/Icon';
 import styles from '../../styles/Runs.module.css';
@@ -12,12 +11,11 @@ export function StatusIcon({ status: { icon, busy, tone }, size = 18 }) {
   );
 }
 
-/** How a run is doing, in a few words. */
-export function RunStatus({ run }) {
-  const status = describeStatus(run);
+/** A status from utils/runs in a few words. */
+export function Status({ status }) {
   return (
     <span className={styles.status}>
-      <StatusIcon status={status} size={14} />
+      {(status.icon || status.busy) && <StatusIcon status={status} size={14} />}
       {status.label}
     </span>
   );

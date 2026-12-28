@@ -79,7 +79,14 @@ def test_a_run_from_start_to_end(client, manager, folders):
     folders.export("a")
     exports = client.get("/api/runs/exports").json()["exports"]
     assert exports == [
-        {"name": "a", "processors": [], "albums": [], "last_run": None}
+        {
+            "name": "a",
+            "processors": [],
+            "albums": [],
+            "can_process": False,
+            "last_run": None,
+            "messages": None,
+        }
     ]
     response = client.post("/api/runs", json={"exports": ["a"]})
     assert response.status_code == 201
@@ -150,6 +157,7 @@ def test_upload_needs_immich(client, folders, monkeypatch):
         "reason": None,
         "message": None,
         "immich_configured": True,
+        "messages": {"enabled": False, "active": False, "version": None},
     }
 
 
@@ -187,21 +195,32 @@ class TestOff:
             (True, True, False, "LOGIN_OFF"),
         ],
     )
-    def test_says_why(self, make_client, folders, exports, output, login, reason):
+    def test_says_why(
+        self, make_client, folders, database, exports, output, login, reason
+    ):
         state = serve._set_up_runs(
             folders.data,
             folders.exports if exports else None,
             folders.output if output else None,
             login,
+            folders.exports,
         )
         client = make_client(state)
-        status = client.get("/api/runs/status").json()
-        assert (status["enabled"], status["reason"]) == (False, reason)
-        assert status["message"]
         folders.export("a")
-        for method, path in REQUESTS[1:]:
-            response = client.request(method, path, json={"exports": ["a"]})
-            assert (response.status_code, code(response)) == (503, reason)
+        state.start()
+        try:
+            status = client.get("/api/runs/status").json()
+            assert (status["enabled"], status["reason"]) == (False, reason)
+            assert status["message"]
+            # Messages can still be added, and what was done stays visible
+            assert status["messages"]["enabled"]
+            assert client.get("/api/runs/exports").status_code == 200
+            assert client.get("/api/runs").json() == {"runs": []}
+            for path in ("", "/run_0123456789ab/upload-again", "/run_0123456789ab/check"):
+                response = client.post(f"/api/runs{path}", json={"exports": ["a"]})
+                assert (response.status_code, code(response)) == (503, reason)
+        finally:
+            state.stop()
 
     def test_without_memoria_serve(self, make_client):
         client = make_client()

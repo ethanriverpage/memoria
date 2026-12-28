@@ -61,7 +61,7 @@ snapchat-username-YYYYMMDD/
 
 That is all. Use a separate folder for every export and account.
 
-Memoria never changes the ZIP files. While it processes them, it needs free space for the unpacked files in `PREPROCESSING_DIR`, in addition to the output. If you import the messages into the viewer, it keeps an unpacked copy of the chat media in its data folder, as it goes on showing these files. "Delete all data" deletes that copy too.
+Memoria never changes the ZIP files. While it processes them, it needs free space for the unpacked files in `PREPROCESSING_DIR`, in addition to the output. If you [add the messages to the viewer](Web-Runs#messages-and-contacts), which uses the same folder, it keeps an unpacked copy of the chat media in its data folder, as it goes on showing these files. "Delete all data" in the settings deletes that copy too.
 
 The unpacked structures below work as well. If a folder has both, the unpacked files are used. If your browser unpacks downloads by itself, turn that off or download the files again: several unpacked ZIP files are not put together.
 

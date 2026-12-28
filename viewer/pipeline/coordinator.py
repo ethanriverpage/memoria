@@ -1,6 +1,7 @@
 """Import coordinator - orchestrates the full import pipeline."""
 
 import logging
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -35,6 +36,7 @@ from .instagram_import import (
 )
 from .media_processor import MediaProcessor
 from .message_writer import MessageWriter
+from .moving import is_same_export
 from .progress import ProgressTracker
 from .reimport import ReimportHandler
 from viewer.contacts.instagram_names import merge_deleted_users
@@ -44,6 +46,9 @@ from viewer.contacts.matcher import ContactMatcher
 from viewer.contacts.stats import ContactStats
 
 logger = logging.getLogger(__name__)
+
+# Contacts in an export, or next to the exports
+CONTACTS_FILE = "contacts.vcf"
 
 
 class ImportCoordinator:
@@ -150,22 +155,21 @@ class ImportCoordinator:
         self.progress.set_phase("scanning")
         self._notify_progress(on_progress)
 
-        exports = self.registry.scan_import_directory(self.import_root)
-
+        exports = self.registry.scan_import_directory(
+            self.import_root, only=set(export_paths) if export_paths else None
+        )
         if export_paths:
-            export_paths_set = set(export_paths)
-            exports = [e for e in exports if str(e.path) in export_paths_set]
             logger.info(f"Filtered to {len(exports)} exports based on selected paths")
 
-        # Check for vCard file (can import even without message exports)
-        vcf_path = self.import_root / "contacts.vcf"
-        has_vcf = vcf_path.exists()
-        should_import_vcf = has_vcf and (
-            export_paths is None  # No filter = import all including contacts
-            or str(vcf_path) in set(export_paths)  # VCF explicitly selected
-        )
+        # The one next to the exports can be imported even without message exports
+        vcf_paths = [self.import_root / CONTACTS_FILE]
+        if export_paths is not None and str(vcf_paths[0]) not in export_paths:
+            vcf_paths = []  # Not selected
+        # Exports are sorted, so the same name wins every time if files disagree
+        vcf_paths += [export.path / CONTACTS_FILE for export in exports]
+        vcf_paths = [path for path in vcf_paths if path.is_file()]
 
-        if not exports and not should_import_vcf:
+        if not exports and not vcf_paths:
             import_log.status = ImportStatus.COMPLETED
             import_log.completed_at = datetime.now(timezone.utc)
             import_log.error_message = "No exports found"
@@ -183,16 +187,35 @@ class ImportCoordinator:
             import_log.completed_at = datetime.now(timezone.utc)
             return import_log
 
+        chosen = {path for path in export_paths or [] if not Path(path).is_file()}
+        if full_reimport and (not exports or len(exports) < len(chosen)):
+            import_log.status = ImportStatus.FAILED
+            import_log.completed_at = datetime.now(timezone.utc)
+            import_log.error_message = (
+                "Nothing was deleted, as there are no messages to add instead"
+            )
+            self._save_import_log(import_log)
+            return import_log
+
         if full_reimport:
             self.progress.set_phase("clearing")
             self._notify_progress(on_progress)
+        if self._cancel_requested:  # Before anything was changed or deleted
+            import_log.status = ImportStatus.CANCELLED
+            import_log.completed_at = datetime.now(timezone.utc)
+            self._save_import_log(import_log)
+            return import_log
+        if full_reimport:
             self.reimport_handler.full_clear()
             # Contacts stay, also of deleted users from an older version
             merge_deleted_users()
 
         # Import vCard contacts before message import to pre-populate names
-        if should_import_vcf:
-            self._import_vcard_contacts(import_log)
+        contact_errors = [
+            f"{path.parent.name}/{path.name}: {error}"
+            for path in vcf_paths
+            if (error := self._import_vcard_contacts(path, import_log))
+        ]
         self._notify_progress(on_progress)
 
         # Set up import-scoped connection for performance
@@ -250,12 +273,12 @@ class ImportCoordinator:
 
             if self._cancel_requested:
                 import_log.status = ImportStatus.CANCELLED
-            elif errors and len(errors) == len(exports):
+            elif (errors or contact_errors) and len(errors) == len(exports):
                 import_log.status = ImportStatus.FAILED
             else:
                 import_log.status = ImportStatus.COMPLETED
-            if errors:
-                import_log.error_message = "; ".join(errors)
+            if errors or contact_errors:
+                import_log.error_message = "; ".join(contact_errors + errors)
 
         except Exception as e:
             logger.exception("Import failed")
@@ -529,14 +552,13 @@ class ImportCoordinator:
         except Exception as e:
             logger.warning(f"Error generating suggested matches: {e}")
 
-    def _import_vcard_contacts(self, import_log: ImportLog) -> None:
-        """Import contacts from vCard file if present (before message import to pre-populate names)."""
-        vcf_path = self.import_root / "contacts.vcf"
+    def _import_vcard_contacts(
+        self, vcf_path: Path, import_log: ImportLog
+    ) -> Optional[str]:
+        """Import contacts from a vCard file (before messages, to pre-populate names).
 
-        if not vcf_path.exists():
-            logger.debug("No contacts.vcf found, skipping vCard import")
-            return
-
+        Returns the error if it failed, which must not stop the messages.
+        """
         logger.info(f"Importing contacts from {vcf_path}")
         self.progress.set_phase("importing_contacts")
 
@@ -544,8 +566,8 @@ class ImportCoordinator:
             importer = VCardImporter()
             stats = importer.import_file(vcf_path)
 
-            import_log.contacts_created = stats.get("contacts_created", 0)
-            import_log.contacts_merged = stats.get("contacts_updated", 0)
+            import_log.contacts_created += stats.get("contacts_created", 0)
+            import_log.contacts_merged += stats.get("contacts_updated", 0)
 
             logger.info(
                 f"vCard import complete: {stats['contacts_created']} created, "
@@ -553,6 +575,8 @@ class ImportCoordinator:
             )
         except Exception as e:
             logger.warning(f"vCard import failed: {e}")
+            return str(e)
+        return None
 
     def _save_import_log(self, import_log: ImportLog) -> None:
         """Save import log to database."""
@@ -562,15 +586,26 @@ class ImportCoordinator:
         """Register an export in the exports table and return its ID."""
         full_path = str(export.path)
         platform = export.platform.value
+        # Named after the folder, or something longer if that name is
+        # already taken by a different export
+        names = (
+            export.path.name,
+            f"{export.path.parent.name}/{export.path.name}",
+            full_path,
+        )
 
         with get_transaction() as conn:
-            # Named after the folder, or something longer if that name is
-            # already taken by a different export
-            for name in (
-                export.path.name,
-                f"{export.path.parent.name}/{export.path.name}",
-                full_path,
-            ):
+            # Older imports could only read a Takeout folder itself
+            row = conn.execute(
+                "SELECT id FROM exports WHERE platform = ? AND full_path IN (?, ?) "
+                "ORDER BY full_path = ? DESC",
+                (platform, full_path, str(export.path / "Takeout"), full_path),
+            ).fetchone()
+            if row is not None:
+                self._update_export(conn, row["id"], names[0], full_path)
+                return row["id"]
+
+            for name in names:
                 row = conn.execute(
                     "SELECT id, platform, full_path FROM exports WHERE path = ?", (name,)
                 ).fetchone()
@@ -587,18 +622,29 @@ class ImportCoordinator:
                     logger.info(f"Registered new export: {name} -> {export_id}")
                     break
 
-                moved = not Path(row["full_path"]).exists()
-                if row["platform"] == platform and (row["full_path"] == full_path or moved):
+                if row["platform"] == platform and is_same_export(
+                    Path(row["full_path"]), export.path
+                ):
                     export_id = row["id"]
-                    conn.execute(
-                        "UPDATE exports SET full_path = ? WHERE id = ?", (full_path, export_id)
-                    )
+                    self._update_export(conn, export_id, name, full_path)
                     logger.debug(f"Found existing export: {name} -> {export_id}")
                     break
             else:
                 raise RuntimeError(f"Could not register export {full_path}")
 
         return export_id
+
+    @staticmethod
+    def _update_export(
+        conn: sqlite3.Connection, export_id: str, name: str, full_path: str
+    ) -> None:
+        """Store where an export is now, and its name unless another one has it."""
+        conn.execute("UPDATE exports SET full_path = ? WHERE id = ?", (full_path, export_id))
+        conn.execute(
+            "UPDATE exports SET path = ? WHERE id = ? "
+            "AND NOT EXISTS (SELECT 1 FROM exports WHERE path = ?)",
+            (name, export_id, name),
+        )
 
     def _update_export_message_count(self, export_id: str) -> None:
         """Update the message_count for an export based on actual messages."""

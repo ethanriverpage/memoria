@@ -198,9 +198,11 @@ class TestGetRegistry:
 class TestRegisterProcessor:
     """Tests for register_processor function."""
     
-    def test_register_processor_adds_to_registry(self):
+    def test_register_processor_adds_to_registry(self, monkeypatch):
         """Test that register_processor adds to global registry."""
         mock_processor = MockProcessor()
+        # Other tests need the real processors
+        monkeypatch.setattr(get_registry(), "_processors", {})
         
         # Register to global registry
         register_processor(Platform.SNAPCHAT, mock_processor)

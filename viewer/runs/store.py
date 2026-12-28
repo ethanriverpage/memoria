@@ -64,6 +64,22 @@ CREATE TABLE IF NOT EXISTS checks (
 CREATE INDEX IF NOT EXISTS checks_run ON checks (run_id);
 """
 
+# Columns of runs that were added since the first version. Each part of a run has a
+# result of its own: state is that of processing, or of the import if there is only that
+_ADDED_COLUMNS = {
+    "upload_of": "TEXT",
+    "process": "INTEGER NOT NULL DEFAULT 1",
+    "process_started_at": "TEXT",
+    "messages": "INTEGER NOT NULL DEFAULT 0",
+    "replace_messages": "INTEGER NOT NULL DEFAULT 0",
+    "messages_state": "TEXT CHECK (messages_state IN ("
+    "'queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'))",
+    "messages_reason": "TEXT",
+    "messages_started_at": "TEXT",
+    "messages_finished_at": "TEXT",
+    "messages_result": "TEXT",
+}
+
 
 @dataclass(frozen=True)
 class Run:
@@ -86,10 +102,24 @@ class Run:
     events_end: Optional[int] = None  # Position in the events where the run ended
     progress: Optional[Dict[str, Any]] = None
     upload_of: Optional[str] = None  # ID of the run whose output is uploaded again
+    process: bool = True  # Also for a run that only uploads
+    process_started_at: Optional[str] = None  # None in runs from before imports
+    messages: bool = False  # Whether to add the messages to the site
+    replace_messages: bool = False  # Whether to delete all others first
+    messages_state: Optional[str] = None
+    messages_reason: Optional[str] = None
+    messages_started_at: Optional[str] = None
+    messages_finished_at: Optional[str] = None
+    messages_result: Optional[Dict[str, Any]] = None  # Counts, and maybe an error
 
     @property
     def is_over(self) -> bool:
         return self.state not in (QUEUED, RUNNING)
+
+    @property
+    def is_importing(self) -> bool:
+        """Whether the messages are being added, or will be."""
+        return self.messages_state in (QUEUED, RUNNING)
 
 
 @dataclass(frozen=True)
@@ -114,9 +144,21 @@ class Check:
         return self.state not in (QUEUED, RUNNING)
 
 
-def now() -> str:
+def utc_now() -> datetime:
     """Return the current time in UTC."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(timezone.utc)
+
+
+def format_time(time: datetime) -> str:
+    """Return a time the way it is stored, so that times can be sorted."""
+    if time.tzinfo is None:  # As in databases of older versions
+        time = time.replace(tzinfo=timezone.utc)
+    return time.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def now() -> str:
+    """Return the current time in UTC, the way it is stored."""
+    return format_time(utc_now())
 
 
 class RunStore:
@@ -129,8 +171,9 @@ class RunStore:
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
-        if "upload_of" not in columns:  # From before there was "Upload again"
-            self._db.execute("ALTER TABLE runs ADD COLUMN upload_of TEXT")
+        for name, definition in _ADDED_COLUMNS.items():
+            if name not in columns:
+                self._db.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
 
     def close(self) -> None:
         with self._lock:
@@ -143,23 +186,67 @@ class RunStore:
         upload: bool,
         output: str,
         upload_of: Optional[str] = None,
+        **values: Any,
     ) -> Run:
-        """Add a run to the end of the queue."""
+        """Add a run to the end of the queue. values are for other columns."""
+        columns = {
+            "id": id,
+            "state": QUEUED,
+            "exports": json.dumps(exports),
+            "upload": upload,
+            "output": output,
+            "upload_of": upload_of,
+            "created_at": now(),
+            **values,
+        }
         with self._lock:
-            self._db.execute(
-                "INSERT INTO runs"
-                " (id, state, exports, upload, output, upload_of, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (id, QUEUED, json.dumps(exports), upload, output, upload_of, now()),
-            )
+            self._insert(columns)
             run = self.get(id)
             assert run is not None
             return run
 
+    def _insert(self, columns: Dict[str, Any], or_what: str = "") -> None:
+        self._db.execute(
+            f"INSERT {or_what} INTO runs ({', '.join(columns)})"
+            f" VALUES ({', '.join('?' * len(columns))})",
+            tuple(columns.values()),
+        )
+
+    def add_earlier_import(
+        self,
+        id: str,
+        exports: List[str],
+        state: str,
+        started_at: str,
+        finished_at: Optional[str],
+        result: Dict[str, Any],
+    ) -> None:
+        """Add an import from before imports were runs, unless it is there already."""
+        columns = {
+            "id": id,
+            "state": state,
+            "exports": json.dumps(exports),
+            "upload": False,
+            "output": "",
+            "created_at": started_at,
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "upload_result": "not_requested",
+            "process": False,
+            "messages": True,
+            "messages_state": state,
+            "messages_started_at": started_at,
+            "messages_finished_at": finished_at,
+            "messages_result": json.dumps(result),
+        }
+        with self._lock:
+            self._insert(columns, "OR IGNORE")
+
     def update(self, id: str, **values: Any) -> None:
         """Change columns of a run."""
-        if values.get("progress") is not None:
-            values["progress"] = json.dumps(values["progress"])
+        for name in ("progress", "messages_result"):
+            if values.get(name) is not None:
+                values[name] = json.dumps(values[name])
         columns = ", ".join(f"{name} = ?" for name in values)
         with self._lock:
             self._db.execute(
@@ -185,12 +272,29 @@ class RunStore:
         return runs[0] if runs else None
 
     def recent(self, limit: int, before: Optional[int] = None) -> List[Run]:
-        """List runs, newest first."""
+        """List runs, newest first. before is the number of a run."""
+        # Earlier imports were added later than they ran
+        order = "ORDER BY created_at DESC, number DESC LIMIT ?"
         if before is None:
-            return self._select("ORDER BY number DESC LIMIT ?", limit)
+            return self._select(order, limit)
         return self._select(
-            "WHERE number < ? ORDER BY number DESC LIMIT ?", before, limit
+            "WHERE (created_at, number) <"
+            f" (SELECT created_at, number FROM runs WHERE number = ?) {order}",
+            before,
+            limit,
         )
+
+    def importing(self) -> List[Run]:
+        """List the runs that add messages now or later, in the order they run."""
+        return [run for run in self.active() if run.is_importing]
+
+    def last_import(self) -> Optional[Run]:
+        """Return the run whose import ended last."""
+        runs = self._select(
+            "WHERE messages_finished_at IS NOT NULL"
+            " ORDER BY messages_finished_at DESC LIMIT 1"
+        )
+        return runs[0] if runs else None
 
     def runs_of(self, id: str) -> List[Run]:
         """List the run that made an output, and those that uploaded it again."""
@@ -256,12 +360,20 @@ class RunStore:
             " AND json_type(progress, '$.files.set_aside') IS NULL"
         )
 
-    def last_by_export(self) -> Dict[str, Run]:
-        """Return the newest run of every export."""
+    def last_by_export(self, part: str = "process") -> Dict[str, Run]:
+        """Return the newest run of every export.
+
+        Args:
+            part: Only consider runs with this part: "process" or "messages".
+        """
+        assert part in ("process", "messages")
         with self._lock:
+            # SQLite takes the other columns from the row with the maximum
             rows = self._db.execute(
-                "SELECT name.value AS export, MAX(number) AS number"
-                " FROM runs, json_each(runs.exports) AS name GROUP BY name.value"
+                "SELECT name.value AS export, number,"
+                " MAX(printf('%s %012d', created_at, number))"
+                f" FROM runs, json_each(runs.exports) AS name WHERE {part}"
+                " GROUP BY name.value"
             ).fetchall()
             numbers = {row["export"]: row["number"] for row in rows}
             runs = {
@@ -280,8 +392,10 @@ class RunStore:
         for row in rows:
             columns = dict(row)
             columns["exports"] = json.loads(columns["exports"])
-            columns["upload"] = bool(columns["upload"])
-            if columns["progress"]:
-                columns["progress"] = json.loads(columns["progress"])
+            for name in ("upload", "process", "messages", "replace_messages"):
+                columns[name] = bool(columns[name])
+            for name in ("progress", "messages_result"):
+                if columns[name]:
+                    columns[name] = json.loads(columns[name])
             runs.append(Run(**columns))
         return runs

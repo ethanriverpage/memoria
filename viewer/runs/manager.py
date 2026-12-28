@@ -9,28 +9,40 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from common.config.env import read_dotenv_file
 from common.runs.options import RUN_ID_VARIABLE, new_run_id
 from common.runs.registry import REPO_ROOT
 from common.runs.uploads import is_processed_output, list_upload_only_albums
+from viewer.db import get_db_path
+from viewer.locks import Locked, file_lock
+from viewer.pipeline.coordinator import CONTACTS_FILE
+from viewer.pipeline.history import ImportHistoryManager
+from viewer.runs import import_step
 from viewer.runs import store as states
 from viewer.runs.exports import ExportError, ExportFolder
+from viewer.runs.messages import MessageExport, MessageFolder, count_added
 from viewer.runs.problems import count_set_aside, summarize_problems
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
-from viewer.runs.store import Check, Run, RunStore, now
+from viewer.runs.store import Check, Run, RunStore, format_time, now
 
 logger = logging.getLogger(__name__)
 
 STOP_SECONDS = 15.0
+# What was added has to be completed, which takes longer if there are many messages
+IMPORT_STOP_SECONDS = 600.0
+_ASK_AGAIN_SECONDS = 1.0
 
 # What to tell the user about each reason
 MESSAGES = {
@@ -46,8 +58,18 @@ MESSAGES = {
     "input_not_found": "The export is no longer in the exports folder.",
     "input_not_a_folder": "The export is not a folder.",
     "unexpected_error": "Run the export from the command line to see the details.",
+    "processing_off": "Processing was turned off before it started.",
 }
 
+_ADD_AGAIN = "Add the messages again. Those that are there already aren't added twice."
+IMPORT_MESSAGES = {
+    "did_not_start": "Try again, or restart the site.",
+    "export_unavailable": "The export is no longer in the exports folder.",
+    "import_failed": "Check that the export is complete and not damaged.",
+    "site_was_stopped": f"The site stopped meanwhile. {_ADD_AGAIN}",
+    "stopped_from_outside": f"It was stopped from outside the site. {_ADD_AGAIN}",
+    "stopped_unexpectedly": _ADD_AGAIN,
+}
 
 CHECK_MESSAGES = {
     "did_not_start": "The check couldn't start.",
@@ -100,6 +122,14 @@ class DataFolderInUse(Exception):
     """Another site looks after the runs in this data folder."""
 
 
+@dataclass(frozen=True)
+class RunsOff:
+    """Why something can't be used on this site."""
+
+    code: str
+    message: str
+
+
 def _set_aside(run: Run) -> Optional[int]:
     return run.progress["files"].get("set_aside") if run.progress else None
 
@@ -110,11 +140,14 @@ class RunManager:
     def __init__(
         self,
         data: Path,
-        exports: Path,
-        output: Path,
+        exports: Optional[Path],
+        output: Optional[Path],
         env_file: Optional[Path] = None,
         poll_seconds: float = 1.0,
         stop_seconds: float = STOP_SECONDS,
+        messages: Optional[MessageFolder] = None,
+        processing_off: Optional[RunsOff] = None,
+        detached: bool = True,
     ):
         """Prepare the manager. Nothing runs before start().
 
@@ -125,11 +158,20 @@ class RunManager:
             env_file: File with more settings, such as the Immich key.
             poll_seconds: How often to check on a run.
             stop_seconds: How long a run may take to stop before it is forced to.
+            messages: Folder with the exports whose messages can be added to the site.
+            processing_off: Why exports can't be processed. Needed without exports or
+                output. Messages can be added all the same.
+            detached: Whether imports are processes that go on if the site stops. If
+                not, they are threads, as Windows lacks what is needed for the first.
         """
-        self.exports = ExportFolder(exports)
+        assert processing_off or (exports and output)
+        self.exports = ExportFolder(exports) if exports else None
+        self.messages = messages
+        self.processing_off = processing_off
+        self._detached = detached
         self._data = data
         self._folder = data / "runs"
-        self._output = output.resolve()
+        self._output = output.resolve() if output else None
         self._env_file = env_file
         self._poll_seconds = poll_seconds
         self._stop_seconds = stop_seconds
@@ -138,16 +180,17 @@ class RunManager:
         self._wake = threading.Event()
         self._stopping = False
         self._thread: Optional[threading.Thread] = None
-        self._lock_file: Optional[IO[str]] = None
+        self._data_lock: Optional[AbstractContextManager] = None
         self._store: Optional[RunStore] = None
         self._forget()
 
     def _forget(self) -> None:
         """Reset what is only known about the current run."""
-        self._child: Optional[subprocess.Popen] = None
+        self._child: Union[subprocess.Popen, import_step.ImportThread, None] = None
         self._progress: Dict[str, RunProgress] = {}
         self._seen_alive = False
         self._stop_started: Optional[float] = None
+        self._ask_again_at = 0.0
         self._signals: Set[int] = set()
 
     # Life of the site
@@ -158,35 +201,55 @@ class RunManager:
         Raises:
             DataFolderInUse: If another site already does this
         """
-        import fcntl
-
         self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock_file = open(self._data / "runs.lock", "w")
+        data_lock = file_lock(self._data / "runs.lock")
         try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            lock_file.close()
+            data_lock.__enter__()
+        except Locked:
             raise DataFolderInUse from None
-        self._lock_file = lock_file
+        self._data_lock = data_lock
         self._store = RunStore(self._data / "runs.db")
+        if self.messages:
+            self._take_over_earlier_imports()
         self._stopping = False
         self._forget()
         self._thread = threading.Thread(target=self._work, name="runs", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
-        """Stop looking after the runs. The current one goes on by itself."""
+        """Stop looking after the runs. The current one goes on by itself.
+
+        Only an import that is a thread has to end, which keeps what it added.
+        """
         self._stopping = True
         self._wake.set()
         if self._thread:
             self._thread.join()
             self._thread = None
+        if isinstance(self._child, import_step.ImportThread):
+            self._child.cancel(wait=True)
         if self._store:
             self._store.close()
             self._store = None
-        if self._lock_file:
-            self._lock_file.close()
-            self._lock_file = None
+        if self._data_lock:
+            self._data_lock.__exit__(None, None, None)
+            self._data_lock = None
+
+    def _take_over_earlier_imports(self) -> None:
+        """Add the imports from before they were runs, so that there is one history."""
+        for log in ImportHistoryManager().get_history(limit=-1):
+            if log.id.startswith("run_") or log.completed_at is None:
+                continue
+            paths = [Path(path) for path in log.export_paths]
+            names = [p.parent.name if p.name == "Takeout" else p.name for p in paths]
+            self._db.add_earlier_import(
+                f"run_{log.id.replace('-', '')[:12]}",
+                names,
+                import_step.end_state(log.status),
+                format_time(log.started_at),
+                format_time(log.completed_at),
+                import_step.summarize(log),
+            )
 
     # Requests
 
@@ -199,35 +262,182 @@ class RunManager:
 
     def free_space(self) -> Optional[int]:
         """Return the free bytes in the output folder, or None if it isn't known."""
+        if self._output is None:
+            return None
         try:
             return shutil.disk_usage(self._output).free
         except OSError:
             return None
 
-    def create(self, names: List[str], upload: bool = False) -> Dict[str, Any]:
+    def is_available(self) -> bool:
+        """Whether a folder with exports is there."""
+        if self.exports is None or self.exports.is_available():
+            return True
+        # Without the only other folder, there is just nothing in it
+        return self.messages is not None and self.messages.root.is_dir()
+
+    def list_exports(self, refresh: bool = False) -> List[Dict[str, Any]]:
+        """List the exports for the API, each of them once.
+
+        Args:
+            refresh: Look into them again, also if they seem to be the same.
+        """
+        found = self._message_exports(refresh)
+        added = count_added(found) if found else {}
+        runs = self.last_runs("process")
+        imports = self.last_runs("messages")
+        items: Dict[str, Dict[str, Any]] = {}
+        folder = self.exports
+        for name in folder.names() if folder else []:
+            processors = folder.processors(name, refresh)
+            if not processors and any(e.nested_in == name for e in found.values()):
+                continue  # The exports in it are listed instead
+            items[name] = {
+                "processors": processors,
+                "albums": folder.albums(name),
+                "can_process": not self.processing_off and folder.has_media(name),
+            }
+        for name in found:
+            items.setdefault(
+                name, {"processors": [], "albums": [], "can_process": False}
+            )
+        result = []
+        for name, item in sorted(items.items()):
+            export = found.get(name)
+            messages = export and {
+                "platform": export.platform,
+                "estimated": export.estimated,
+                "added": added.get(name),
+                "last_run": imports.get(name),
+            }
+            result.append(
+                {"name": name, **item, "last_run": runs.get(name), "messages": messages}
+            )
+        return result
+
+    def _message_exports(self, refresh: bool) -> Dict[str, MessageExport]:
+        """Return the exports whose messages can be added."""
+        if self.messages is None:
+            return {}
+        exports = self.messages.exports(refresh)
+        if self.exports is None or not self._is_shared_folder():
+            return exports
+        names = {CONTACTS_FILE, *self.exports.names()}
+        return {n: e for n, e in exports.items() if (e.nested_in or n) in names}
+
+    def _is_shared_folder(self) -> bool:
+        """Whether messages are read from the same folder that runs use."""
+        return bool(
+            self.exports
+            and self.messages
+            and self.exports.root == self.messages.root.resolve()
+        )
+
+    def names_of(self, paths: Optional[List[str]]) -> List[str]:
+        """Return the names of exports with messages. All of them without paths."""
+        exports = self._message_exports(refresh=True)
+        return [
+            name
+            for name, export in exports.items()
+            if paths is None or str(export.path) in paths
+        ]
+
+    def create(
+        self,
+        names: List[str],
+        upload: bool = False,
+        process: bool = True,
+        messages: bool = False,
+        replace_messages: bool = False,
+    ) -> Dict[str, Any]:
         """Add a run to the queue.
 
+        Args:
+            names: The exports.
+            upload: Upload the output to Immich. Needs process.
+            process: Process the photos and videos.
+            messages: Add the messages to the site, before anything else.
+            replace_messages: Delete the messages of all exports first.
+
         Raises:
-            RunError: If an export can't be used, or Immich is not configured
+            RunError: If an export can't be used, or something isn't set up
         """
         names = list(dict.fromkeys(names))
         if not names:
             raise RunError(422, "NO_EXPORTS", "Choose at least one export.")
+        if not process and not messages:
+            raise RunError(422, "NOTHING_TO_DO", "Choose what to do with the export.")
+        if upload and not process:
+            raise RunError(
+                422, "NOTHING_TO_UPLOAD", "Only processed files can be uploaded."
+            )
+        if replace_messages and not messages:
+            raise RunError(
+                422, "NO_NEW_MESSAGES", "Messages are only deleted if others are added."
+            )
+        if process:
+            self._require_processing()
         if upload:
             self._require_immich()
         for name in names:
             try:
-                self.exports.resolve(name)
+                if process:
+                    self._resolve(name)
+                if messages:
+                    self._resolve_messages(name)
             except ExportError as e:
                 status = 404 if e.code == "EXPORT_NOT_FOUND" else 409
                 raise RunError(status, e.code, str(e)) from None
         id = new_run_id()
-        output = f"{datetime.now():%Y-%m-%d_%H%M%S}_{id[-6:]}"
+        output = f"{datetime.now():%Y-%m-%d_%H%M%S}_{id[-6:]}" if process else ""
         with self._lock:
-            run = self._db.add(id, names, upload, output)
+            run = self._db.add(
+                id,
+                names,
+                upload,
+                output,
+                process=process,
+                messages=messages,
+                replace_messages=replace_messages,
+                messages_state=states.QUEUED if messages else None,
+            )
             result = self._describe(run)
         self._wake.set()
         return result
+
+    def _resolve(self, name: str) -> Path:
+        if self.exports is None:
+            raise ExportError("EXPORT_NOT_FOUND", "There is no exports folder.")
+        return self.exports.resolve(name)
+
+    def _resolve_messages(self, name: str) -> Path:
+        if self.messages is None:
+            raise ExportError("NO_MESSAGES", "This site can't read messages.")
+        export = self.messages.resolve(name)
+        if self.exports and self._is_shared_folder() and export.path.is_dir():
+            # The same rules as for runs, which keep out links to other files
+            self.exports.resolve(export.nested_in or name)
+        return export.path
+
+    def _require_processing(self) -> None:
+        if self.processing_off:
+            raise RunError(503, self.processing_off.code, self.processing_off.message)
+
+    def messages_status(self) -> Dict[str, Any]:
+        """Say whether messages can be added, and whether there may be new ones."""
+        with self._lock:
+            last = self._db.last_import()
+            return {
+                "enabled": self.messages is not None,
+                "active": bool(self._db.importing()),
+                "version": last.messages_finished_at if last else None,
+            }
+
+    def importing(self) -> Optional[Dict[str, Any]]:
+        """Return the run that adds messages now or next, if there is one."""
+        with self._lock:
+            runs = self._db.importing()
+            return self._describe(runs[0]) if runs else None
 
     def upload_again(self, id: str) -> Dict[str, Any]:
         """Add a run that uploads the output of an earlier one, without processing.
@@ -235,6 +445,7 @@ class RunManager:
         Raises:
             RunError: If the run has nothing to upload again, or Immich is not configured
         """
+        self._require_processing()
         self._require_immich()
         with self._lock:
             run = self._find(id)
@@ -278,8 +489,8 @@ class RunManager:
         )
         if not has_failed and not missing:
             return None
-        output = self._output / run.output
-        if any(output.glob("*_consolidated")):
+        output = self._output_of(run)
+        if output is None or any(output.glob("*_consolidated")):
             # Exports that were processed together: the folder doesn't say which album
             # they belong to, so --upload-only leaves it out without an error
             return None
@@ -320,6 +531,7 @@ class RunManager:
         Raises:
             RunError: If there is nothing to check, or Immich is not configured
         """
+        self._require_processing()
         self._require_immich()
         with self._lock:
             run = self._find(id)
@@ -386,11 +598,19 @@ class RunManager:
         return "available" if self._has_output(run) else "output_missing"
 
     def _has_output(self, run: Run) -> bool:
-        output = self._output / run.output
+        output = self._output_of(run)
+        if output is None:
+            return False
         try:
             return output.is_dir() and is_processed_output(output)
         except OSError:
             return True  # It is there. The check says that it can't be read
+
+    def _output_of(self, run: Run) -> Optional[Path]:
+        """Return the folder with the output of a run, or None if it has none."""
+        if self._output is None or not run.output:
+            return None
+        return self._output / run.output
 
     def _require_immich(self) -> None:
         if not self.immich_configured():
@@ -469,14 +689,15 @@ class RunManager:
         """Return the problems of a run, grouped by reason."""
         with self._lock:
             run = self._find(id)
-        return summarize_problems(self._output / run.output)
+        output = self._output_of(run)
+        return summarize_problems(output) if output else []
 
-    def last_runs(self) -> Dict[str, Dict[str, Any]]:
-        """Return the newest run of each export."""
+    def last_runs(self, part: str = "process") -> Dict[str, Dict[str, Any]]:
+        """Return the newest run of each export that has a part."""
         with self._lock:
             return {
                 export: self._describe(run)
-                for export, run in self._db.last_by_export().items()
+                for export, run in self._db.last_by_export(part).items()
             }
 
     @property
@@ -515,7 +736,9 @@ class RunManager:
             "files_expected": expected,
             "is_checking": last_check is not None and not last_check.is_over,
             "reason": run.reason,
-            "message": MESSAGES.get(run.reason) if run.reason else None,
+            "message": (MESSAGES if run.process else IMPORT_MESSAGES).get(
+                run.reason or ""
+            ),
             "runs_ahead": ahead,
             # Checks are short, so they go first
             "waits_for_check": run.state == states.QUEUED
@@ -524,11 +747,55 @@ class RunManager:
             "created_at": run.created_at,
             "started_at": run.started_at,
             "finished_at": run.finished_at,
-            "output": run.output if run.started_at else None,
-            "output_is_partial": run.started_at is not None
+            "process": run.process,
+            "messages": self._describe_import(run),
+            "output": run.output if self._has_begun(run) else None,
+            "output_is_partial": self._has_begun(run)
             and run.is_over
             and not run.upload_of
             and run.state != states.SUCCEEDED,
+        }
+
+    @staticmethod
+    def _has_begun(run: Run) -> bool:
+        """Whether a run started to process its exports."""
+        # Runs without messages have nothing else to start with
+        return run.process and bool(
+            run.process_started_at or (run.started_at and not run.messages)
+        )
+
+    def _describe_import(self, run: Run) -> Optional[Dict[str, Any]]:
+        """Return what became of the messages of a run, or None if it leaves them out."""
+        if not run.messages:
+            return None
+        result = run.messages_result or {}
+        error = result.get("error")
+        if error and self.messages:  # Errors about files have their whole path
+            error = error.replace(f"{self.messages.root}{os.sep}", "")
+        current = None
+        if run.messages_state == states.RUNNING:
+            status = import_step.read_status(self._folder / run.id)
+            keys = ("phase", "platform", "done", "total", "added")
+            current = {key: status.get(key) for key in keys}
+        return {
+            "state": run.messages_state,
+            "reason": run.messages_reason,
+            "message": IMPORT_MESSAGES.get(run.messages_reason or ""),
+            "error": error,
+            "replaces": run.replace_messages,
+            "current": current,
+            "started_at": run.messages_started_at,
+            "finished_at": run.messages_finished_at,
+            **{
+                key: result.get(key) or 0
+                for key in (
+                    "added",
+                    "skipped",
+                    "failed",
+                    "contacts_added",
+                    "contacts_updated",
+                )
+            },
         }
 
     def _describe_check(self, check: Check) -> Dict[str, Any]:
@@ -571,44 +838,78 @@ class RunManager:
         """Look at the current run or check, and start the next one if there is none."""
         with self._lock:
             current = self._current()
-            if current:
+            if current and not self._is_between_parts(current):
                 self._look_after(current)
             self._delete_temporary_files()
         while not self._stopping:
             with self._lock:
-                if self._current():
+                run = self._current()
+                if run and not self._is_between_parts(run):
                     return
                 check = next(iter(self._db.active_checks()), None)
-                if check:
+                if check and not run:
                     if self._launch_check(check):
                         return
                     continue
-                run = next(iter(self._db.active()), None)
+                run = run or next(iter(self._db.active()), None)
             if run is None:
                 return
-            # Large exports take a while to look through: requests don't wait for it
-            paths, problem = self._look_at_exports(run)
+            assert isinstance(run, Run)
+            if run.messages_state == states.QUEUED:
+                paths, problem = self._look_at_messages(run)
+            else:
+                # Large exports take a while to look through: requests don't wait for it
+                paths, problem = self._look_at_exports(run)
             with self._lock:
                 run = self._find(run.id)
-                if run.state != states.QUEUED:  # Cancelled meanwhile
+                if run.is_over:  # Cancelled meanwhile
                     continue
-                if self._db.active_checks():  # Asked for meanwhile
+                if run.cancel_requested_at:
+                    self._finish(run, states.CANCELLED)
                     continue
-                if problem:
+                if run.state == states.QUEUED and self._db.active_checks():
+                    continue  # Asked for meanwhile
+                if run.messages_state == states.QUEUED:
+                    if problem:
+                        self._finish_import(run, states.FAILED, problem)
+                    elif self._launch_import(run, paths):
+                        return
+                elif problem:
                     self._finish(run, states.FAILED, problem)
                 elif self._launch(run, paths):
                     return
+
+    @staticmethod
+    def _is_between_parts(item: Union[Run, Check]) -> bool:
+        """Whether the import of a run is over, and processing has not started."""
+        return (
+            isinstance(item, Run)
+            and item.state == states.RUNNING
+            and item.messages
+            and not item.is_importing
+            and not item.process_started_at
+        )
 
     def _current(self) -> Union[Run, Check, None]:
         """Return the run or check that is running. There is only one at a time."""
         active = [*self._db.active_checks(), *self._db.active()]
         return next((i for i in active if i.state == states.RUNNING), None)
 
+    def _look_at_messages(self, run: Run) -> Tuple[List[Path], Optional[str]]:
+        """Return the exports to import, or the reason why they can't be used."""
+        try:
+            return [self._resolve_messages(name) for name in run.exports], None
+        except ExportError:
+            return [], "export_unavailable"
+
     def _look_at_exports(self, run: Run) -> Tuple[List[Path], Optional[str]]:
         """Return the folders of the exports, or the reason why they can't be used."""
+        output = self._output_of(run)
+        if self.processing_off or self.exports is None or output is None:
+            return [], "processing_off"
         if run.upload_of:
             # Neither the exports nor more space are needed
-            if list_upload_only_albums(self._output / run.output):
+            if list_upload_only_albums(output):
                 return [], None
             return [], "output_missing"
         try:
@@ -624,9 +925,10 @@ class RunManager:
         return paths, None
 
     def _launch(self, run: Run, paths: List[Path]) -> bool:
-        """Start a queued run. Returns whether it is running now."""
+        """Start to process the exports of a run. Returns whether it is running now."""
         folder = self._folder / run.id
-        output = self._output / run.output
+        output = self._output_of(run)
+        assert output is not None
         if not run.upload_of:
             try:
                 output.mkdir()
@@ -634,7 +936,7 @@ class RunManager:
                 self._finish(run, states.FAILED, "output_not_writable")
                 return False
         try:
-            folder.mkdir(mode=0o700)
+            folder.mkdir(mode=0o700, exist_ok=run.messages)
             if run.upload_of:
                 source = ["--upload-only", str(output)]
             elif len(paths) == 1:
@@ -654,15 +956,46 @@ class RunManager:
             return False
         return True
 
+    def _launch_import(self, run: Run, paths: List[Path]) -> bool:
+        """Start to add the messages of a run. Returns whether it is running now."""
+        assert self.messages is not None
+        folder = self._folder / run.id
+        chosen = [str(path) for path in paths]
+        root = self.messages.root
+        try:
+            folder.mkdir(mode=0o700)
+            if self._detached:
+                self._start_process(run, self._import_command(root, chosen, run))
+            else:
+                self._mark_started(run)
+                self._child = import_step.ImportThread(
+                    run.id, folder, root, chosen, run.replace_messages
+                )
+                self._seen_alive = True
+        except OSError:
+            logger.exception("Can't start an import")
+            self._finish_import(self._find(run.id), states.FAILED, "did_not_start")
+            return False
+        return True
+
+    @staticmethod
+    def _import_command(root: Path, paths: List[str], run: Run) -> List[str]:
+        command = [sys.executable, str(REPO_ROOT / "memoria.py"), "import-messages"]
+        command += ["--database", str(get_db_path().absolute()), "--root", str(root)]
+        if run.replace_messages:
+            command.append("--replace")
+        return [*command, "--", *paths]
+
     def _launch_check(self, check: Check) -> bool:
         """Start a queued check. Returns whether it is running now."""
         run = self._find(check.run_id)
-        if not self._has_output(run):
+        output = self._output_of(run)
+        if output is None or not self._has_output(run):
             self._finish_check(check, states.FAILED, "output_missing")
             return False
         try:
             (self._folder / check.id).mkdir(mode=0o700)
-            source = ["--check-uploaded", str(self._output / run.output)]
+            source = ["--check-uploaded", str(output)]
             self._start_process(check, self._command(check, source))
         except OSError:
             logger.exception("Can't start a check")
@@ -671,9 +1004,7 @@ class RunManager:
         return True
 
     def _start_process(self, item: Union[Run, Check], command: List[str]) -> None:
-        self._forget()
-        # Stored first, so that nothing is ever started twice
-        self._save(item, state=states.RUNNING, started_at=now())
+        self._mark_started(item)
         self._child = subprocess.Popen(
             command,
             cwd=self._folder / item.id,
@@ -686,6 +1017,22 @@ class RunManager:
         )
         self._seen_alive = True
         self._save(item, pid=self._child.pid)
+
+    def _mark_started(self, item: Union[Run, Check]) -> None:
+        """Store that something starts, first, so that nothing is ever started twice."""
+        self._forget()
+        time = now()
+        values = {"state": states.RUNNING, "started_at": item.started_at or time}
+        if isinstance(item, Run):
+            values["pid"] = None  # Of the import
+            if item.messages_state == states.QUEUED:
+                values |= {
+                    "messages_state": states.RUNNING,
+                    "messages_started_at": time,
+                }
+            else:
+                values["process_started_at"] = time
+        self._save(item, **values)
 
     def _save(self, item: Union[Run, Check], **values: Any) -> None:
         if isinstance(item, Check):
@@ -749,7 +1096,11 @@ class RunManager:
         """See how the current run or check is doing."""
         self._follow(run)
         if self._child is not None and self._child.poll() is None:
-            if run.cancel_requested_at:
+            if run.cancel_requested_at and isinstance(
+                self._child, import_step.ImportThread
+            ):
+                self._child.cancel()
+            elif run.cancel_requested_at:
                 self._stop_group(run, signal.SIGINT)
             return
 
@@ -768,8 +1119,56 @@ class RunManager:
         # Everything is written now
         if isinstance(run, Check):
             self._conclude_check(run)
+        elif run.is_importing:
+            self._conclude_import(run)
         else:
             self._conclude(run)
+
+    def _conclude_import(self, run: Run) -> None:
+        """Judge an import whose process is gone."""
+        status = import_step.read_status(self._folder / run.id)
+        state, reason = status.get("state"), status.get("reason")
+        if state == states.CANCELLED and not run.cancel_requested_at:
+            # Threads end with the site
+            reason = "stopped_from_outside" if self._detached else "site_was_stopped"
+            state = states.INTERRUPTED
+        elif state in (None, states.RUNNING):
+            if run.cancel_requested_at:
+                state = states.CANCELLED
+            elif not self._seen_alive:
+                state, reason = states.INTERRUPTED, "site_was_stopped"
+            elif state is None:
+                state, reason = states.FAILED, "did_not_start"
+            else:
+                state, reason = states.FAILED, "stopped_unexpectedly"
+            try:
+                import_step.close_log(run.id, state, IMPORT_MESSAGES.get(reason or ""))
+            except sqlite3.Error:
+                logger.exception("Can't complete the history of imports")
+        self._finish_import(run, state, reason, status.get("result"))
+
+    def _finish_import(
+        self,
+        run: Run,
+        state: str,
+        reason: Optional[str] = None,
+        result: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Store how an import ended. Whatever that was, the other parts follow."""
+        self._db.update(
+            run.id,
+            messages_state=state,
+            messages_reason=reason,
+            messages_finished_at=now(),
+            messages_result=result,
+        )
+        if run.state == states.RUNNING:
+            self._forget()
+        run = self._find(run.id)
+        if not run.process:
+            self._finish(run, state, reason)
+        elif run.cancel_requested_at:
+            self._finish(run, states.CANCELLED)
 
     def _conclude(self, run: Run) -> None:
         """Judge a run whose processes are gone."""
@@ -850,6 +1249,8 @@ class RunManager:
 
     def _members(self, run: Union[Run, Check]) -> List[Process]:
         """List the live processes of a run, and only those."""
+        if not self._detached:
+            return []
         return [
             process
             for process in find_processes(run.id)
@@ -862,7 +1263,14 @@ class RunManager:
         if self._stop_started is None:
             self._stop_started = time.monotonic()
         waited = time.monotonic() - self._stop_started
-        number = signal.SIGKILL if waited >= self._stop_seconds else first
+        patience = self._stop_seconds
+        if isinstance(run, Run) and run.is_importing:
+            patience = max(patience, IMPORT_STOP_SECONDS)
+            # It can miss a signal while it starts, and is only forced after minutes
+            if waited >= self._ask_again_at:
+                self._ask_again_at = waited + _ASK_AGAIN_SECONDS
+                self._signals.discard(first)
+        number = signal.SIGKILL if waited >= patience else first
         if number in self._signals and number != signal.SIGKILL:
             return
         for group in {p.group for p in self._members(run)}:
@@ -876,6 +1284,11 @@ class RunManager:
 
     def _finish(self, run: Run, state: str, reason: Optional[str] = None) -> None:
         """Store how a run ended."""
+        if run.messages_state == states.QUEUED:
+            self._db.update(
+                run.id, messages_state=states.CANCELLED, messages_finished_at=now()
+            )
+        output = self._output_of(run)
         progress = self._follow(run)
         progress.close()
         if not run.upload:
@@ -890,7 +1303,7 @@ class RunManager:
             upload_result=upload[0],
             upload_reason=upload[1],
             events_end=progress.position,
-            progress=progress.to_dict(count_set_aside(self._output / run.output)),
+            progress=progress.to_dict(count_set_aside(output) if output else None),
         )
         if run.state == states.RUNNING:
             self._forget()
@@ -902,7 +1315,10 @@ class RunManager:
         for run in self._db.without_set_aside():
             if self._stopping:
                 return
-            counts = count_set_aside(self._output / run.output)
+            output = self._output_of(run)
+            if output is None:
+                continue
+            counts = count_set_aside(output)
             assert run.progress is not None
             files = {**run.progress["files"], "set_aside": sum(counts.values())}
             self._db.update(run.id, progress={**run.progress, "files": files})

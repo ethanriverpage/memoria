@@ -188,7 +188,8 @@ def init_database(db_path: Optional[Path] = None) -> None:
         make_private_file(actual_path)
 
     # A sqlite3 connection's own "with" block commits but does not close it
-    with closing(sqlite3.connect(actual_path)) as conn:
+    # An import can be writing, as it goes on while the site restarts
+    with closing(sqlite3.connect(actual_path, timeout=60)) as conn:
         # The schema indexes columns that databases from older versions lack
         _add_missing_columns(conn)
         conn.executescript(schema_path.read_text())
