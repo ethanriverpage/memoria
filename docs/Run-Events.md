@@ -10,6 +10,10 @@ Each line is one JSON object. New lines are added at the end, so several runs ca
 
 Events contain counts, processor names, export folder names and album names. They never contain message text, contact names, media file names or error details. Only you can read a file that memoria creates.
 
+A program that starts memoria can choose the `run_id` with the environment variable `MEMORIA_RUN_ID`, such as `run_0123456789ab` (12 hexadecimal digits). Other values are ignored.
+
+If the main process of a `--parallel` run is killed, its workers can go on for minutes and still write events. To stop a run, stop its whole process group.
+
 ## Fields of every event
 
 | Field | Meaning |

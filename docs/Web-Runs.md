@@ -1,0 +1,56 @@
+# Runs from the Web Page
+
+`memoria serve` can process exports and upload them to Immich, with the same code as the command line. This needs the packages in `requirements-viewer.txt` and a password. It works on macOS and Linux.
+
+```bash
+./memoria.py serve --set-password
+./memoria.py serve --run-exports /path/to/exports --run-output /path/to/output
+```
+
+- `--run-exports` is a folder with one folder per export. Hidden folders, and links to places outside it, are not shown.
+- `--run-output` is an existing, separate folder. Every run gets its own folder in it, named after the time it was asked for.
+
+Runs are off if one of these is missing, or with `--no-login`.
+
+## How runs work
+
+- One run at a time. Others wait in the order they were asked for.
+- A run goes on if the site stops, and the site finds it again after a restart. If you use a service manager or a container, make sure that it doesn't stop all processes together with the site (`KillMode=process` in systemd).
+- Cancelling asks the run to stop, and forces it after 15 seconds. What it made so far is kept, but it is incomplete.
+- Settings come from the environment and from `.env` in the folder where you start the site, as on the command line. That includes the Immich key, which is never shown, stored or logged. `MEMORIA_PARALLEL` is ignored.
+- What a run did is in `runs.db` and `runs/` in the data folder. The logs there contain file names, so keep the folder private.
+
+## States
+
+| State | Meaning |
+|-------|---------|
+| `queued` | Waits for another run |
+| `running` | Is working, or is being stopped |
+| `succeeded` | Everything was processed. This says nothing about uploads |
+| `failed` | Something could not be processed, or memoria stopped unexpectedly |
+| `cancelled` | You cancelled it |
+| `interrupted` | It ended while the site was off, or something else stopped it |
+
+The upload has its own result, as memoria also succeeds if files were processed but not uploaded:
+
+| Upload result | Meaning |
+|---------------|---------|
+| `not_requested` | You chose to process only |
+| `complete` | Every album was uploaded without errors |
+| `incomplete` | Some files were not uploaded, or it isn't known |
+| `not_attempted` | Nothing was uploaded, for example because Immich refused the key |
+
+## API
+
+All of it needs the login. Errors have a `code` and a `message` in `detail.error`.
+
+| Request | What it does |
+|---------|--------------|
+| `GET /api/runs/status` | Whether runs are on, why not, and whether Immich is configured |
+| `GET /api/runs/exports` | Exports with their processors and last run |
+| `POST /api/runs` | Adds a run: `{"exports": ["name"], "upload": false}` |
+| `GET /api/runs?limit=&before=` | Runs, newest first. `before` is the last `id` of the previous page |
+| `GET /api/runs/{id}` | A run with its progress |
+| `POST /api/runs/{id}/cancel` | Cancels a run |
+| `GET /api/runs/{id}/events?since=&limit=` | [Events](Run-Events) after a position. Continue with `next` until `finished` |
+| `GET /api/runs/{id}/problems` | Number of problems for each reason |

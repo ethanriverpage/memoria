@@ -1,13 +1,22 @@
 """What a run should do, and how it went."""
 
+import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 
+# Lets the program that starts memoria choose the ID of the run
+RUN_ID_VARIABLE = "MEMORIA_RUN_ID"
+
+
 def new_run_id() -> str:
-    """Return a unique ID for a run."""
+    """Return a unique ID for a run, or the one chosen by the program that started it."""
+    chosen = os.environ.get(RUN_ID_VARIABLE, "")
+    if re.fullmatch(r"run_[0-9a-f]{12}", chosen):
+        return chosen
     return f"run_{uuid.uuid4().hex[:12]}"
 
 

@@ -7,7 +7,7 @@ Loads key=value pairs into os.environ without overriding existing env vars.
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 
 def load_dotenv_file(path: Optional[str]) -> None:
@@ -48,3 +48,28 @@ def load_dotenv_file(path: Optional[str]) -> None:
     except Exception:
         # Silently ignore malformed files
         return
+
+
+def read_dotenv_file(path: Path) -> Dict[str, str]:
+    """Read a .env file without changing the environment.
+
+    Returns:
+        The variables in the file, or none if it can't be read
+    """
+    try:
+        from dotenv import dotenv_values
+
+        return {k: v for k, v in dotenv_values(path).items() if v is not None}
+    except ImportError:
+        pass
+    except (OSError, UnicodeDecodeError):
+        return {}
+    values = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.strip().partition("=")
+            if separator and not key.startswith("#"):
+                values[key.strip()] = value.strip().strip('"').strip("'")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return values

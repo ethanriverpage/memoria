@@ -1,0 +1,510 @@
+"""Start, follow and stop runs of memoria.
+
+Every run is a detached process that uses the normal command line, so it goes on if
+the site stops. The site follows it through its events file and its processes, and
+finds both again after a restart.
+"""
+
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import IO, Any, Dict, List, Optional, Set
+
+from common.config.env import read_dotenv_file
+from common.runs.options import RUN_ID_VARIABLE, new_run_id
+from common.runs.registry import REPO_ROOT
+from viewer.runs import store as states
+from viewer.runs.exports import ExportError, ExportFolder
+from viewer.runs.problems import summarize_problems
+from viewer.runs.processes import Process, ProcessListError, find_processes
+from viewer.runs.progress import EventPage, RunProgress, read_events
+from viewer.runs.store import Run, RunStore, now
+
+logger = logging.getLogger(__name__)
+
+STOP_SECONDS = 15.0
+
+# What to tell the user about each reason
+MESSAGES = {
+    "did_not_start": "memoria stopped before it could start. Run the same export from "
+    "the command line to see why.",
+    "stopped_unexpectedly": "memoria stopped unexpectedly. Try again. If it happens "
+    "again, check for free memory and disk space.",
+    "site_was_stopped": "The run ended while the site was not running, so it isn't "
+    "known how far it got. Start it again.",
+    "stopped_from_outside": "The run was stopped from outside the site.",
+    "export_unavailable": "An export is no longer available. Check the exports folder.",
+    "output_not_writable": "The output folder can't be written. Check that it exists, "
+    "has free space and can be changed by memoria.",
+    "exports_failed": "Part of the data could not be processed. See the problems of "
+    "this run.",
+    "input_not_found": "An export is no longer available. Check the exports folder.",
+    "input_not_a_folder": "An export is not a folder.",
+    "no_exports_found": "There was nothing to process.",
+    "unexpected_error": "memoria stopped because of an unexpected error. Run the same "
+    "export from the command line to see the details.",
+}
+
+
+class RunError(Exception):
+    """A request about a run can't be done. The message is meant for the user."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+class DataFolderInUse(Exception):
+    """Another site looks after the runs in this data folder."""
+
+
+class RunManager:
+    """Runs exports one at a time, in the order they were asked for."""
+
+    def __init__(
+        self,
+        data: Path,
+        exports: Path,
+        output: Path,
+        env_file: Optional[Path] = None,
+        poll_seconds: float = 1.0,
+        stop_seconds: float = STOP_SECONDS,
+    ):
+        """Prepare the manager. Nothing runs before start().
+
+        Args:
+            data: Folder for runs.db and the files of each run.
+            exports: Folder with the exports.
+            output: Folder that gets a folder with the output of each run.
+            env_file: File with more settings, such as the Immich key.
+            poll_seconds: How often to check on a run.
+            stop_seconds: How long a run may take to stop before it is forced to.
+        """
+        self.exports = ExportFolder(exports)
+        self._data = data
+        self._folder = data / "runs"
+        self._output = output.resolve()
+        self._env_file = env_file
+        self._poll_seconds = poll_seconds
+        self._stop_seconds = stop_seconds
+
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._stopping = False
+        self._thread: Optional[threading.Thread] = None
+        self._lock_file: Optional[IO[str]] = None
+        self._store: Optional[RunStore] = None
+        self._forget()
+
+    def _forget(self) -> None:
+        """Reset what is only known about the current run."""
+        self._child: Optional[subprocess.Popen] = None
+        self._progress: Dict[str, RunProgress] = {}
+        self._seen_alive = False
+        self._stop_started: Optional[float] = None
+        self._signals: Set[int] = set()
+
+    # Life of the site
+
+    def start(self) -> None:
+        """Take over the runs of the data folder and start working.
+
+        Raises:
+            DataFolderInUse: If another site already does this
+        """
+        import fcntl
+
+        self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_file = open(self._data / "runs.lock", "w")
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock_file.close()
+            raise DataFolderInUse from None
+        self._lock_file = lock_file
+        self._store = RunStore(self._data / "runs.db")
+        self._stopping = False
+        self._forget()
+        self._thread = threading.Thread(target=self._work, name="runs", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop looking after the runs. The current one goes on by itself."""
+        self._stopping = True
+        self._wake.set()
+        if self._thread:
+            self._thread.join()
+            self._thread = None
+        if self._store:
+            self._store.close()
+            self._store = None
+        if self._lock_file:
+            self._lock_file.close()
+            self._lock_file = None
+
+    # Requests
+
+    def immich_configured(self) -> bool:
+        """Whether the URL and key of Immich are set. Doesn't check them."""
+        settings = self._settings()
+        return bool(
+            settings.get("IMMICH_INSTANCE_URL") and settings.get("IMMICH_API_KEY")
+        )
+
+    def create(self, names: List[str], upload: bool = False) -> Dict[str, Any]:
+        """Add a run to the queue.
+
+        Raises:
+            RunError: If an export can't be used, or Immich is not configured
+        """
+        names = list(dict.fromkeys(names))
+        if not names:
+            raise RunError(422, "NO_EXPORTS", "Choose at least one export.")
+        if upload and not self.immich_configured():
+            raise RunError(
+                409,
+                "IMMICH_NOT_CONFIGURED",
+                "Immich is not configured. Set IMMICH_INSTANCE_URL and "
+                "IMMICH_API_KEY, or process without uploading.",
+            )
+        for name in names:
+            try:
+                self.exports.resolve(name)
+            except ExportError as e:
+                status = 404 if e.code == "EXPORT_NOT_FOUND" else 409
+                raise RunError(status, e.code, str(e)) from None
+        id = new_run_id()
+        output = f"{datetime.now():%Y-%m-%d_%H%M%S}_{id[-6:]}"
+        with self._lock:
+            run = self._db.add(id, names, upload, output)
+            result = self._describe(run)
+        self._wake.set()
+        return result
+
+    def recent(self, limit: int, before: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List runs, newest first. before is the ID of the last run of a page."""
+        with self._lock:
+            number = self._find(before).number if before else None
+            return [self._describe(run) for run in self._db.recent(limit, number)]
+
+    def get(self, id: str) -> Dict[str, Any]:
+        """Return a run with its progress."""
+        with self._lock:
+            run = self._find(id)
+            progress = run.progress or self._follow(run).to_dict()
+            return {**self._describe(run), "progress": progress}
+
+    def cancel(self, id: str) -> Dict[str, Any]:
+        """Cancel a run. One that has started needs a moment to stop.
+
+        Raises:
+            RunError: If the run is already over
+        """
+        with self._lock:
+            run = self._find(id)
+            if run.is_over or (
+                run.state == states.RUNNING
+                and not run.cancel_requested_at
+                and self._follow(run).finished
+            ):
+                raise RunError(409, "RUN_IS_OVER", "This run is already over.")
+            if not run.cancel_requested_at:
+                self._db.update(id, cancel_requested_at=now())
+            if run.state == states.QUEUED:
+                self._finish(self._find(id), states.CANCELLED)
+            result = self._describe(self._find(id))
+        self._wake.set()
+        return result
+
+    def events(self, id: str, since: int, limit: int) -> EventPage:
+        """Return the events of a run after a position."""
+        with self._lock:
+            run = self._find(id)
+            end = run.events_end
+            if end is None:
+                progress = self._follow(run)
+                end = progress.position if progress.finished else None
+        page = read_events(self._events_file(run), run.id, since, end, limit)
+        # Nothing follows once the run is over and everything up to there is read
+        done = page.finished or (run.is_over and page.next >= (end or 0))
+        return page._replace(finished=done)
+
+    def problems(self, id: str) -> List[Dict[str, Any]]:
+        """Return the problems of a run, grouped by reason."""
+        with self._lock:
+            run = self._find(id)
+        return summarize_problems(self._output / run.output)
+
+    def last_runs(self) -> Dict[str, Dict[str, Any]]:
+        """Return the newest run of each export."""
+        with self._lock:
+            return {
+                export: self._describe(run)
+                for export, run in self._db.last_by_export().items()
+            }
+
+    @property
+    def _db(self) -> RunStore:
+        if self._store is None:
+            raise RunError(503, "RUNS_OFF", "The site is stopping.")
+        return self._store
+
+    def _find(self, id: str) -> Run:
+        run = self._db.get(id)
+        if run is None:
+            raise RunError(404, "RUN_NOT_FOUND", "There is no such run.")
+        return run
+
+    def _describe(self, run: Run) -> Dict[str, Any]:
+        """Return a run for the API."""
+        ahead = None
+        if run.state == states.QUEUED:
+            ahead = sum(
+                1
+                for other in self._db.active()
+                if other.state == states.RUNNING or other.number < run.number
+            )
+        return {
+            "id": run.id,
+            "state": run.state,
+            "exports": run.exports,
+            "upload": run.upload,
+            "upload_result": run.upload_result,
+            "upload_reason": run.upload_reason,
+            "reason": run.reason,
+            "message": MESSAGES.get(run.reason) if run.reason else None,
+            "runs_ahead": ahead,
+            "cancelling": bool(run.cancel_requested_at) and not run.is_over,
+            "created_at": run.created_at,
+            "started_at": run.started_at,
+            "finished_at": run.finished_at,
+            "output": run.output if run.started_at else None,
+            "output_is_partial": run.started_at is not None
+            and run.is_over
+            and run.state != states.SUCCEEDED,
+        }
+
+    # Work in the background
+
+    def _work(self) -> None:
+        while not self._stopping:
+            self._wake.clear()
+            try:
+                self.check()
+            except ProcessListError:
+                logger.warning("Can't list processes, so the run can't be checked")
+            except Exception:
+                logger.exception("Looking after the runs failed")
+            self._wake.wait(self._poll_seconds)
+
+    def check(self) -> None:
+        """Look at the current run, and start the next one if there is none."""
+        with self._lock:
+            current = next(
+                (r for r in self._db.active() if r.state == states.RUNNING), None
+            )
+            if current:
+                self._check_run(current)
+            self._delete_temporary_files()
+            for run in self._db.active():
+                if run.state == states.RUNNING:
+                    break
+                if self._launch(run):
+                    break
+
+    def _launch(self, run: Run) -> bool:
+        """Start a queued run. Returns whether it is running now."""
+        folder = self._folder / run.id
+        output = self._output / run.output
+        try:
+            paths = [self.exports.resolve(name) for name in run.exports]
+        except ExportError:
+            self._finish(run, states.FAILED, "export_unavailable")
+            return False
+        try:
+            output.mkdir()
+        except OSError:
+            self._finish(run, states.FAILED, "output_not_writable")
+            return False
+        try:
+            folder.mkdir(mode=0o700)
+            if len(paths) == 1:
+                source = [str(paths[0])]
+            else:
+                # The command line takes one export or a folder of exports
+                chosen = folder / "exports"
+                chosen.mkdir()
+                for path in paths:
+                    (chosen / path.name).symlink_to(path, target_is_directory=True)
+                source = ["--originals", str(chosen)]
+
+            self._forget()
+            # Stored first, so that a run is never started twice
+            self._db.update(run.id, state=states.RUNNING, started_at=now())
+            self._child = subprocess.Popen(
+                self._command(run, source, output),
+                cwd=folder,
+                env=self._environment(run),
+                stdin=subprocess.DEVNULL,
+                # The Immich command writes here too, and could show the key
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            logger.exception("Can't start a run")
+            self._finish(self._find(run.id), states.FAILED, "did_not_start")
+            return False
+        self._seen_alive = True
+        self._db.update(run.id, pid=self._child.pid)
+        return True
+
+    def _command(self, run: Run, source: List[str], output: Path) -> List[str]:
+        command = [sys.executable, str(REPO_ROOT / "memoria.py"), *source]
+        command += ["-o", str(output), "-v"]
+        command += ["--events-file", str(self._events_file(run))]
+        if self._env_file:
+            command += ["--env-file", str(self._env_file)]
+        if not run.upload:
+            command.append("--skip-upload")
+        return command
+
+    def _environment(self, run: Run) -> Dict[str, str]:
+        environment = {**os.environ, RUN_ID_VARIABLE: run.id}
+        # --upload-only can't read the folders that parallel runs make
+        environment["MEMORIA_PARALLEL"] = "false"
+        # The run has its own working folder, so relative paths would change
+        settings = self._settings()
+        temporary = settings.get("PREPROCESSING_DIR")
+        environment["PREPROCESSING_DIR"] = (
+            os.path.abspath(temporary)
+            if temporary
+            else str(self._folder / run.id / "temporary")
+        )
+        if settings.get("DEDUP_DATABASE_PATH"):
+            environment["DEDUP_DATABASE_PATH"] = os.path.abspath(
+                settings["DEDUP_DATABASE_PATH"]
+            )
+        return environment
+
+    def _settings(self) -> Dict[str, str]:
+        """Return the settings that a run gets. They hold the key: keep them inside."""
+        from_file = read_dotenv_file(self._env_file) if self._env_file else {}
+        return {**from_file, **os.environ}
+
+    def _events_file(self, run: Run) -> Path:
+        return self._folder / run.id / "events.jsonl"
+
+    def _follow(self, run: Run) -> RunProgress:
+        """Return the progress of a run up to now."""
+        progress = self._progress.setdefault(run.id, RunProgress())
+        if run.started_at:
+            progress.follow(self._events_file(run), run.id)
+        if run.state != states.RUNNING:
+            del self._progress[run.id]
+        return progress
+
+    def _check_run(self, run: Run) -> None:
+        """See how the current run is doing."""
+        progress = self._follow(run)
+        if self._child is not None and self._child.poll() is None:
+            if run.cancel_requested_at:
+                self._stop_group(run, signal.SIGINT)
+            return
+
+        members = self._members(run)
+        if any(p.pid == p.group for p in members):
+            self._seen_alive = True
+            if run.cancel_requested_at:
+                self._stop_group(run, signal.SIGINT)
+            return
+        if members:
+            # Workers go on for a long time without the main process, but their work
+            # leads nowhere. The run is over once they are gone.
+            self._stop_group(run, signal.SIGTERM)
+            return
+
+        # Everything is written now
+        progress = self._follow(run)
+        finished = progress.finished
+        if run.cancel_requested_at:
+            self._finish(run, states.CANCELLED)
+        elif finished:
+            state = {
+                "succeeded": states.SUCCEEDED,
+                "interrupted": states.INTERRUPTED,
+            }.get(finished.get("status", ""), states.FAILED)
+            reason = finished.get("reason")
+            if state == states.INTERRUPTED:
+                reason = "stopped_from_outside"
+            elif state == states.FAILED:
+                reason = reason or "exports_failed"
+            self._finish(run, state, reason)
+        elif not self._seen_alive:
+            self._finish(run, states.INTERRUPTED, "site_was_stopped")
+        elif not progress.started:
+            self._finish(run, states.FAILED, "did_not_start")
+        else:
+            self._finish(run, states.FAILED, "stopped_unexpectedly")
+
+    def _members(self, run: Run) -> List[Process]:
+        """List the live processes of a run, and only those."""
+        return [
+            process
+            for process in find_processes(run.id)
+            # The number is missing if the site stopped right after starting the run
+            if run.pid is None or process.group == run.pid
+        ]
+
+    def _stop_group(self, run: Run, first: signal.Signals) -> None:
+        """Ask all processes of a run to stop, and force them after a while."""
+        if self._stop_started is None:
+            self._stop_started = time.monotonic()
+        waited = time.monotonic() - self._stop_started
+        number = signal.SIGKILL if waited >= self._stop_seconds else first
+        if number in self._signals and number != signal.SIGKILL:
+            return
+        for group in {p.group for p in self._members(run)}:
+            try:
+                os.killpg(group, number)
+                self._signals.add(number)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                logger.warning("Not allowed to stop a run")
+
+    def _finish(self, run: Run, state: str, reason: Optional[str] = None) -> None:
+        """Store how a run ended."""
+        progress = self._follow(run)
+        progress.close()
+        if not run.upload:
+            upload = ("not_requested", None)
+        else:
+            upload = progress.upload_result()
+        self._db.update(
+            run.id,
+            state=state,
+            reason=reason,
+            finished_at=now(),
+            upload_result=upload[0],
+            upload_reason=upload[1],
+            events_end=progress.position,
+            progress=progress.to_dict(),
+        )
+        if run.state == states.RUNNING:
+            self._forget()
+
+    def _delete_temporary_files(self) -> None:
+        """Delete what finished runs left in their own temporary folders."""
+        for path in self._folder.glob("run_*/temporary"):
+            run = self._db.get(path.parent.name)
+            if run is None or run.is_over:
+                shutil.rmtree(path, ignore_errors=True)

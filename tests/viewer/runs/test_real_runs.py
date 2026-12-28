@@ -1,0 +1,271 @@
+"""Runs of the real memoria on the sample exports."""
+
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+import requests
+
+from tests.helpers.sample_exports import copy_sample_exports
+from viewer.auth import set_password
+from viewer.runs.manager import RunManager
+from viewer.runs.processes import find_processes
+
+from .conftest import wait_for, wait_until_over
+from .test_parts import ROOT
+
+KEY = "FAKE-SECRET-KEY"
+PASSWORD = "correct horse"
+SNAPCHAT = "snapchat-alexrivera-20240610"
+NAMES = [
+    "google-alexrivera-20251007",
+    "imessage-iph13p-20251101",
+    "imessage-mac-20251202",
+    SNAPCHAT,
+]
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(shutil.which("exiftool") is None, reason="needs exiftool"),
+]
+
+
+@pytest.fixture
+def exports(folders):
+    return copy_sample_exports(folders.exports, NAMES)
+
+
+@pytest.fixture
+def make_real(folders, exports):
+    managers = []
+
+    def make(**options):
+        options = {"poll_seconds": 0.1, "stop_seconds": 5.0, **options}
+        manager = RunManager(folders.data, exports, folders.output, **options)
+        managers.append(manager)
+        manager.start()
+        return manager
+
+    yield make
+    for manager in managers:
+        manager.stop()
+    for path in (folders.data / "runs").glob("run_*"):
+        for process in find_processes(path.name):
+            os.kill(process.pid, signal.SIGKILL)
+
+
+def put_immich_in_path(tmp_path, monkeypatch, script):
+    fake = tmp_path / "bin/immich"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\n{script}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+
+
+def command_lines(run_id):
+    pids = ",".join(str(p.pid) for p in find_processes(run_id))
+    if not pids:
+        return ""
+    command = ["ps", "-ww", "-o", "args=", "-p", pids]
+    return subprocess.run(command, capture_output=True, text=True).stdout
+
+
+def test_uploads_without_showing_the_key(folders, make_real, tmp_path, monkeypatch):
+    # Shows everything it gets, as a real tool may do in an error
+    seen = tmp_path / "immich-calls"
+    put_immich_in_path(
+        tmp_path, monkeypatch, f'env; echo "$IMMICH_API_KEY $*" | tee -a {seen}; env >&2'
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"IMMICH_INSTANCE_URL=http://127.0.0.1:9\nIMMICH_API_KEY={KEY}\n"
+        "IMMICH_TAG_PLATFORMS=false\n"
+    )
+    manager = make_real(env_file=env_file)
+    run = manager.create(NAMES, upload=True)
+    arguments = ""
+    while manager.get(run["id"])["state"] in ("queued", "running"):
+        arguments += command_lines(run["id"])
+        time.sleep(0.1)
+    run = manager.get(run["id"])
+    assert (run["state"], run["upload_result"]) == ("succeeded", "complete")
+    assert run["progress"]["files"]["succeeded"] > 0
+    albums = {u["album"] for u in run["progress"]["uploads"]}
+    assert "iMessage/iph13p" in albums and "Google/alexrivera/photos" in albums
+
+    assert KEY in seen.read_text()  # It did reach Immich
+    assert "memoria.py" in arguments
+    assert KEY not in arguments
+    page = manager.events(run["id"], 0, 1000)
+    answers = repr([run, page, manager.recent(9), manager.problems(run["id"])])
+    assert KEY not in answers
+    written = [p for p in folders.data.rglob("*") if p.is_file() and not p.is_symlink()]
+    assert {"runs.db", "events.jsonl"} <= {p.name for p in written}
+    assert any(p.suffix == ".log" for p in written)
+    written += [p for p in folders.output.rglob("*") if p.is_file()]
+    assert [p for p in written if KEY.encode() in p.read_bytes()] == []
+    assert KEY not in repr(manager.__dict__)
+
+
+def test_refused_key_is_not_a_success(make_real, tmp_path, monkeypatch):
+    put_immich_in_path(tmp_path, monkeypatch, "[ $1 != server-info ]")
+    monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("IMMICH_API_KEY", KEY)
+    manager = make_real()
+    run = wait_until_over(manager, manager.create([SNAPCHAT], upload=True), 90)
+    assert run["state"] == "succeeded"
+    assert (run["upload_result"], run["upload_reason"]) == (
+        "not_attempted",
+        "immich_auth_failed",
+    )
+
+
+def test_same_files_as_the_command_line(folders, exports, make_real, tmp_path):
+    """Several exports are passed on as links, which must not make a difference."""
+    manager = make_real()
+    run = wait_until_over(manager, manager.create(NAMES), 90)
+    assert run["state"] == "succeeded"
+    subprocess.run(
+        [sys.executable, str(ROOT / "memoria.py"), "--originals", str(exports)]
+        + ["-o", str(tmp_path / "direct"), "--skip-upload"],
+        cwd=tmp_path,
+        env={**os.environ, "PREPROCESSING_DIR": str(tmp_path / "pre")},
+        check=True,
+        capture_output=True,
+    )
+
+    def files(root):
+        # Numbers at the end of names can differ between runs
+        return sorted(
+            re.sub(r"_\d+(?=\.\w+$)", "", str(p.relative_to(root)))
+            for p in root.rglob("*")
+            if p.is_file()
+        )
+
+    assert files(folders.output / run["output"]) == files(tmp_path / "direct")
+    assert not (folders.data / "runs" / run["id"] / "temporary").exists()
+
+
+@pytest.fixture
+def parallel(monkeypatch):
+    """Use --parallel, which the site itself never does."""
+    command = RunManager._command
+    environment = RunManager._environment
+    monkeypatch.setattr(
+        RunManager, "_command", lambda self, *a: [*command(self, *a), "--parallel"]
+    )
+    monkeypatch.setattr(
+        RunManager,
+        "_environment",
+        lambda self, run: {**environment(self, run), "MEMORIA_PROCESSES": "3"},
+    )
+
+
+def wait_for_workers(manager, run):
+    def working():
+        processors = manager.get(run["id"])["progress"]["processors"]
+        return processors and len(find_processes(run["id"])) >= 4
+
+    wait_for(working, 60)
+
+
+@pytest.mark.parametrize("action", ["cancel", "kill", "kill-during-restart"])
+def test_parallel_workers_are_stopped(make_real, parallel, action):
+    manager = make_real()
+    run = manager.create(NAMES)
+    wait_for_workers(manager, run)
+    pid = manager._db.get(run["id"]).pid
+    if action == "cancel":
+        manager.cancel(run["id"])
+    elif action == "kill":
+        os.kill(pid, signal.SIGKILL)
+    else:
+        manager.stop()
+        os.kill(pid, signal.SIGKILL)
+        assert find_processes(run["id"])  # The workers go on
+        manager = make_real()
+    run = wait_until_over(manager, run, 60)
+    assert find_processes(run["id"]) == []
+    expected = {
+        "cancel": ("cancelled", None),
+        "kill": ("failed", "stopped_unexpectedly"),
+        "kill-during-restart": ("interrupted", "site_was_stopped"),
+    }
+    assert (run["state"], run["reason"]) == expected[action]
+    assert run["output_is_partial"]
+
+
+class Site:
+    """memoria serve as a separate process."""
+
+    def __init__(self, folders, cwd):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}/api"
+        self.command = [sys.executable, str(ROOT / "memoria.py"), "serve"]
+        self.command += ["--data", str(folders.data), "--port", str(self.port)]
+        self.command += ["--run-exports", str(folders.exports)]
+        self.command += ["--run-output", str(folders.output)]
+        self.cwd = cwd
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.start()
+
+    def start(self):
+        self.process = subprocess.Popen(
+            self.command,
+            cwd=self.cwd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        def up():
+            assert self.process.poll() is None
+            try:
+                return self.session.get(f"{self.url}/auth/status").ok
+            except requests.ConnectionError:
+                return False
+
+        wait_for(up)
+        self.session.post(f"{self.url}/auth/sign-in", json={"password": PASSWORD})
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait()
+
+    def get(self, path):
+        response = self.session.get(self.url + path)
+        response.raise_for_status()
+        return response.json()
+
+
+def test_real_restart_of_the_site(folders, exports, tmp_path):
+    set_password(folders.data / "password.json", PASSWORD)
+    site = Site(folders, tmp_path)
+    run = None
+    try:
+        assert site.get("/runs/status")["enabled"]
+        listed = {e["name"]: e["processors"] for e in site.get("/runs/exports")["exports"]}
+        assert listed[SNAPCHAT] == ["Snapchat Memories"]
+        run = site.session.post(f"{site.url}/runs", json={"exports": NAMES}).json()
+        path = f"/runs/{run['id']}"
+        wait_for(lambda: site.get(path)["progress"]["current"], 60)
+        site.kill()
+        assert find_processes(run["id"])
+        site.start()
+        assert site.get(path)["state"] == "running"
+        wait_for(lambda: site.get(path)["state"] != "running", 90)
+        assert site.get(path)["state"] == "succeeded"
+        types = [e["type"] for e in site.get(f"{path}/events?limit=1000")["events"]]
+        assert types.count("run_started") == types.count("run_finished") == 1
+    finally:
+        site.kill()
+        for process in find_processes(run["id"]) if run else []:
+            os.kill(process.pid, signal.SIGKILL)

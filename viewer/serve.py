@@ -5,6 +5,7 @@ import getpass
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 from viewer.auth import Authenticator, set_password
 
@@ -32,6 +33,20 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="Folder with exports to browse, sorted into folders such as "
         "imessage/ and instagram/ (default: DATA/import)",
+    )
+    parser.add_argument(
+        "--run-exports",
+        type=Path,
+        metavar="DIR",
+        help="Folder with the exports that can be processed from the web page. "
+        "Needs --run-output and a password",
+    )
+    parser.add_argument(
+        "--run-output",
+        type=Path,
+        metavar="DIR",
+        help="Existing folder for the output of these runs. Each run gets its own "
+        "folder in it",
     )
     login = parser.add_mutually_exclusive_group()
     login.add_argument(
@@ -61,6 +76,38 @@ def _ask_password(path: Path) -> int:
     return 0
 
 
+def _overlap(a: Path, b: Path) -> bool:
+    return a == b or a in b.parents or b in a.parents
+
+
+def _set_up_runs(
+    data: Path, exports: Optional[Path], output: Optional[Path], login: bool
+) -> object:
+    """Return the manager for runs, or why there is none."""
+    from viewer.api.routes.runs import RunsOff
+    from viewer.runs.manager import RunManager
+
+    if exports is None or output is None:
+        return RunsOff(
+            "NOT_SET_UP",
+            "Runs are off. To turn them on, start memoria serve with --run-exports "
+            "and --run-output.",
+        )
+    if not login:
+        return RunsOff(
+            "LOGIN_OFF",
+            "Runs are off because the site has no password. Start memoria serve "
+            "without --no-login to use them.",
+        )
+    if sys.platform == "win32":
+        return RunsOff("NOT_SUPPORTED", "Runs are not available on Windows.")
+    # The same file that the command line would use here
+    env_file = Path.cwd() / ".env"
+    return RunManager(
+        data, exports, output, env_file=env_file if env_file.is_file() else None
+    )
+
+
 def main(argv: list[str]) -> int:
     """Entry point of memoria serve."""
     args = _parser().parse_args(argv)
@@ -72,6 +119,15 @@ def main(argv: list[str]) -> int:
     if not args.no_login and not password_file.exists():
         print(
             "Choose a password first: memoria serve --set-password",
+            file=sys.stderr,
+        )
+        return 1
+
+    run_exports = args.run_exports and args.run_exports.expanduser().resolve()
+    run_output = args.run_output and args.run_output.expanduser().resolve()
+    if run_exports and run_output and _overlap(run_exports, run_output):
+        print(
+            "--run-exports and --run-output must be separate folders",
             file=sys.stderr,
         )
         return 1
@@ -95,6 +151,7 @@ def main(argv: list[str]) -> int:
     from viewer.api.server import app
     from viewer.site import create_site
 
+    app.state.runs = _set_up_runs(data, run_exports, run_output, not args.no_login)
     authenticator = None if args.no_login else Authenticator(password_file)
     uvicorn.run(
         create_site(app, authenticator),

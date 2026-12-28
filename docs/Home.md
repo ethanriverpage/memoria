@@ -90,6 +90,7 @@ For all command-line options, see the [Usage Guide](Usage).
 - **[Deduplication](Deduplication)** - Within-processor and cross-processor deduplication
 - **[Logging](Logging)** - Logging configuration and verbose mode
 - **[Run Events](Run-Events)** - Follow a run from another program
+- **[Runs from the Web Page](Web-Runs)** - Process exports with `memoria serve`
 
 ### Reference
 

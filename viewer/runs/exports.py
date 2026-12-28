@@ -1,0 +1,118 @@
+"""The exports that runs can process."""
+
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from common.runs.registry import load_all_processors
+from processors.registry import ProcessorRegistry
+
+logger = logging.getLogger(__name__)
+
+_DETECTION_SECONDS = 300
+
+
+class ExportError(Exception):
+    """An export can't be used. The message is meant for the user."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class ExportFolder:
+    """A folder with exports, which are addressed by name only."""
+
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        self._registry: Optional[ProcessorRegistry] = None
+        self._detected: Dict[str, Tuple[float, int, List[str]]] = {}
+        self._lock = threading.Lock()
+
+    def is_available(self) -> bool:
+        return self.root.is_dir()
+
+    def names(self) -> List[str]:
+        """List the exports. Hidden folders and links to elsewhere are left out."""
+        try:
+            with os.scandir(self.root) as entries:
+                return sorted(e.name for e in entries if self._is_export(e))
+        except OSError:
+            return []
+
+    def resolve(self, name: str) -> Path:
+        """Return the folder of an export.
+
+        Raises:
+            ExportError: If there is none with this name, or if it or something in it
+                links to a place outside the folder with the exports
+        """
+        # Comparing with the real names means that a name can never be a path
+        if name not in self.names():
+            raise ExportError(
+                "EXPORT_NOT_FOUND", "There is no export with this name anymore."
+            )
+        path = self.root / name
+        if self._has_outside_link(path):
+            raise ExportError(
+                "EXPORT_LINKS_OUTSIDE",
+                "This export contains links to files outside the exports folder. "
+                "Replace the links with the files, then try again.",
+            )
+        return path
+
+    def processors(self, name: str) -> List[str]:
+        """List the processors that recognize an export."""
+        path = self.root / name
+        try:
+            changed = path.stat().st_mtime_ns
+        except OSError:
+            return []
+        with self._lock:
+            known = self._detected.get(name)
+            now = time.monotonic()
+            if known and known[1] == changed and now - known[0] < _DETECTION_SECONDS:
+                return known[2]
+            if self._registry is None:
+                registry = ProcessorRegistry()
+                load_all_processors(registry, quiet=True)
+                self._registry = registry
+            found = [p.get_name() for p in self._registry.detect_all(path)]
+            self._detected[name] = (now, changed, found)
+            return found
+
+    def _is_export(self, entry: os.DirEntry) -> bool:
+        # Names with control characters can't be shown or sent
+        if entry.name.startswith(".") or not entry.name.isprintable():
+            return False
+        try:
+            return entry.is_dir() and self._is_inside(Path(entry.path))
+        except OSError:  # Such as a link to itself
+            return False
+
+    def _is_inside(self, path: Path) -> bool:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):  # Such as a link to itself
+            return False
+        return self.root in resolved.parents
+
+    def _has_outside_link(self, path: Path) -> bool:
+        def fail(error: OSError) -> None:
+            raise error
+
+        try:
+            for folder, folders, files in os.walk(path, onerror=fail):
+                for entry in folders + files:
+                    item = Path(folder, entry)
+                    if item.is_symlink() and not self._is_inside(item):
+                        return True
+        except OSError:
+            raise ExportError(
+                "EXPORT_NOT_READABLE",
+                "Some folders of this export can't be read. Check their permissions.",
+            ) from None
+        return False

@@ -19,7 +19,7 @@ from common.output.progress import (
 )
 from common.output.summary import print_processing_summary
 from common.processing import process_batches_threaded
-from common.runs import JsonlEvents, NullEvents, RunOptions, execute_run
+from common.runs import JsonlEvents, NullEvents, RunOptions, execute_run, new_run_id
 from common.runs import uploads
 from common.runs.events import (
     PROGRESS_INTERVAL,
@@ -275,6 +275,14 @@ class TestExecuteRun:
 
     def test_key_is_not_in_the_repr(self):
         assert "SECRET" not in repr(RunOptions(immich_key="SECRET"))
+
+
+def test_run_id_can_be_chosen(monkeypatch):
+    monkeypatch.setenv("MEMORIA_RUN_ID", "run_0123456789ab")
+    assert new_run_id() == "run_0123456789ab"
+    for value in ("", "run_1", "../x", "run_0123456789ab\n"):
+        monkeypatch.setenv("MEMORIA_RUN_ID", value)
+        assert new_run_id() != value
 
 
 def test_cli_does_not_need_the_viewer_packages():

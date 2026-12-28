@@ -1,0 +1,200 @@
+"""The endpoints for runs, behind the login."""
+
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from viewer import auth, serve
+from viewer.api.routes import runs
+from viewer.runs.manager import RunError
+from viewer.site import create_site
+
+from .conftest import wait_until_over
+
+PASSWORD = "correct horse"
+
+
+@pytest.fixture
+def make_client(tmp_path):
+    def make(state=None, sign_in=True):
+        api = FastAPI()
+        api.include_router(runs.router)
+        api.add_exception_handler(RunError, runs.handle_run_error)
+        if state is not None:
+            api.state.runs = state
+        password = tmp_path / "password.json"
+        auth.set_password(password, PASSWORD)
+        client = TestClient(create_site(api, auth.Authenticator(password), tmp_path))
+        if sign_in:
+            client.post("/api/auth/sign-in", json={"password": PASSWORD})
+        return client
+
+    return make
+
+
+@pytest.fixture
+def client(make_client, manager):
+    return make_client(manager)
+
+
+def code(response):
+    return response.json()["detail"]["error"]["code"]
+
+
+REQUESTS = [
+    ("GET", "/api/runs/status"),
+    ("GET", "/api/runs/exports"),
+    ("GET", "/api/runs"),
+    ("POST", "/api/runs"),
+    ("GET", "/api/runs/run_0123456789ab"),
+    ("POST", "/api/runs/run_0123456789ab/cancel"),
+    ("GET", "/api/runs/run_0123456789ab/events"),
+    ("GET", "/api/runs/run_0123456789ab/problems"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), REQUESTS)
+def test_needs_the_login(make_client, manager, method, path):
+    response = make_client(manager, sign_in=False).request(
+        method, path, json={"exports": ["a"]}
+    )
+    assert response.status_code == 401
+
+
+def test_other_websites_cannot_start_a_run(client, folders):
+    folders.export("a")
+    response = client.post(
+        "/api/runs", json={"exports": ["a"]}, headers={"Origin": "https://evil.example"}
+    )
+    assert response.status_code == 403
+    assert client.get("/api/runs").json() == {"runs": []}
+
+
+def test_a_run_from_start_to_end(client, manager, folders):
+    folders.export("a")
+    exports = client.get("/api/runs/exports").json()["exports"]
+    assert exports == [{"name": "a", "processors": [], "last_run": None}]
+    response = client.post("/api/runs", json={"exports": ["a"]})
+    assert response.status_code == 201
+    run = response.json()
+    assert run["upload"] is False
+    wait_until_over(manager, run)
+    url = f"/api/runs/{run['id']}"
+    assert client.get(url).json()["state"] == "succeeded"
+    page = client.get(f"{url}/events", params={"limit": 1}).json()
+    assert [e["type"] for e in page["events"]] == ["run_started"]
+    page = client.get(f"{url}/events", params={"since": page["next"]}).json()
+    assert (page["events"][-1]["type"], page["finished"]) == ("run_finished", True)
+    assert client.get(f"{url}/problems").json() == {"total": 0, "problems": []}
+    assert code(client.post(f"{url}/cancel")) == "RUN_IS_OVER"
+    exports = client.get("/api/runs/exports").json()["exports"]
+    assert exports[0]["last_run"]["id"] == run["id"]
+    text = client.get(url).text + client.get("/api/runs").text
+    assert str(folders.exports.parent) not in text  # No paths
+
+
+@pytest.mark.parametrize("name", ["../secret", "/etc", "a/..", "..", "", "link"])
+def test_exports_outside_the_folder(client, folders, name):
+    (folders.exports.parent / "secret").mkdir()
+    (folders.exports / "link").symlink_to(folders.exports.parent / "secret")
+    folders.export("a")
+    response = client.post("/api/runs", json={"exports": ["a", name]})
+    assert (response.status_code, code(response)) == (404, "EXPORT_NOT_FOUND")
+    assert client.get("/api/runs").json() == {"runs": []}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"exports": "a"},
+        {"exports": []},
+        {"exports": [1]},
+        {"exports": ["a"], "upload": "yes"},
+        {"exports": ["a"], "parallel": True},
+        {"exports": ["a"], "output": "/tmp"},
+    ],
+)
+def test_bad_requests(client, folders, body):
+    folders.export("a")
+    assert client.post("/api/runs", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("id", ["run_0123456789ab", "nope", "..%2f..", "run_x"])
+def test_unknown_run(client, id):
+    for path in ("", "/events", "/problems"):
+        assert client.get(f"/api/runs/{id}{path}").status_code in (404, 422)
+    assert client.post(f"/api/runs/{id}/cancel").status_code in (404, 422)
+
+
+def test_upload_needs_immich(client, folders, monkeypatch):
+    folders.export("a")
+    assert client.get("/api/runs/status").json()["immich_configured"] is False
+    response = client.post("/api/runs", json={"exports": ["a"], "upload": True})
+    assert (response.status_code, code(response)) == (409, "IMMICH_NOT_CONFIGURED")
+    monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://immich.invalid")
+    monkeypatch.setenv("IMMICH_API_KEY", "FAKE-SECRET-KEY")
+    status = client.get("/api/runs/status")
+    assert status.json() == {
+        "enabled": True,
+        "reason": None,
+        "message": None,
+        "immich_configured": True,
+    }
+
+
+def test_exports_folder_is_disconnected(client, manager, folders):
+    run = client.post("/api/runs", json={"exports": [folders.export("a")]}).json()
+    wait_until_over(manager, run)
+    folders.exports.rename(folders.exports.parent / "away")
+    assert code(client.get("/api/runs/exports")) == "EXPORTS_MISSING"
+    assert code(client.post("/api/runs", json={"exports": ["a"]})) == "EXPORTS_MISSING"
+    assert client.get(f"/api/runs/{run['id']}").status_code == 200
+
+
+class TestOff:
+    @pytest.mark.parametrize(
+        ("exports", "output", "login", "reason"),
+        [
+            (False, False, True, "NOT_SET_UP"),
+            (True, False, True, "NOT_SET_UP"),
+            (False, True, True, "NOT_SET_UP"),
+            (True, True, False, "LOGIN_OFF"),
+        ],
+    )
+    def test_says_why(self, make_client, folders, exports, output, login, reason):
+        state = serve._set_up_runs(
+            folders.data,
+            folders.exports if exports else None,
+            folders.output if output else None,
+            login,
+        )
+        client = make_client(state)
+        status = client.get("/api/runs/status").json()
+        assert (status["enabled"], status["reason"]) == (False, reason)
+        assert status["message"]
+        folders.export("a")
+        for method, path in REQUESTS[1:]:
+            response = client.request(method, path, json={"exports": ["a"]})
+            assert (response.status_code, code(response)) == (503, reason)
+
+    def test_without_memoria_serve(self, make_client):
+        client = make_client()
+        assert client.get("/api/runs/status").json()["reason"] == "NOT_AVAILABLE"
+
+    @pytest.mark.parametrize("output", ["exports", "exports/out", "."])
+    def test_overlapping_folders(self, folders, capsys, output):
+        auth.set_password(folders.data / "password.json", PASSWORD)
+        root = folders.exports.parent
+        args = ["--data", str(folders.data), "--run-exports", str(folders.exports)]
+        assert serve.main([*args, "--run-output", str(root / output)]) == 1
+        assert "separate folders" in capsys.readouterr().err
+
+
+def test_answers_are_json(client, folders):
+    folders.export('odd "name" <b>')
+    names = [e["name"] for e in client.get("/api/runs/exports").json()["exports"]]
+    assert names == ['odd "name" <b>']
+    assert json.dumps(names)

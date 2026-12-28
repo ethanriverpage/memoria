@@ -1,0 +1,327 @@
+"""The queue, cancelling, crashes and restarts."""
+
+import os
+import signal
+import stat
+import subprocess
+import time
+
+import pytest
+
+from viewer.runs.manager import DataFolderInUse, RunError
+from viewer.runs.processes import find_processes
+from viewer.runs.store import RunStore
+
+from .conftest import state_of, wait_for, wait_until_over, wait_until_working
+
+
+class TestQueue:
+    def test_one_at_a_time_in_order(self, manager, folders):
+        first = manager.create([folders.export("a", "slow")])
+        second = manager.create([folders.export("b")])
+        third = manager.create([folders.export("c")])
+        wait_until_working(manager, first)
+        assert [manager.get(r["id"])["runs_ahead"] for r in (second, third)] == [1, 2]
+        assert (state_of(manager, second), state_of(manager, third)) == (
+            "queued",
+            "queued",
+        )
+        (folders.exports / "a/continue").touch()
+        runs = [wait_until_over(manager, r) for r in (first, second, third)]
+        assert [r["state"] for r in runs] == ["succeeded"] * 3
+        assert runs[0]["finished_at"] <= runs[1]["started_at"]
+        assert runs[1]["finished_at"] <= runs[2]["started_at"]
+        assert [r["id"] for r in manager.recent(2)] == [third["id"], second["id"]]
+        assert [r["id"] for r in manager.recent(9, second["id"])] == [first["id"]]
+
+    def test_every_run_has_its_own_output(self, manager, folders):
+        name = folders.export("a")
+        runs = [wait_until_over(manager, manager.create([name])) for _ in range(2)]
+        assert runs[0]["output"] != runs[1]["output"]
+        assert not runs[0]["output_is_partial"]
+        for run in runs:
+            assert (folders.output / run["output"] / "file.jpg").exists()
+
+    def test_several_exports(self, manager, folders):
+        run = manager.create([folders.export("a"), folders.export("b"), "a"])
+        assert run["exports"] == ["a", "b"]
+        assert wait_until_over(manager, run)["state"] == "succeeded"
+        chosen = folders.data / "runs" / run["id"] / "exports"
+        assert sorted(p.name for p in chosen.iterdir()) == ["a", "b"]
+        assert set(manager.last_runs()) == {"a", "b"}
+
+    def test_export_that_disappears_while_waiting(self, manager, folders):
+        first = manager.create([folders.export("a", "slow")])
+        second = manager.create([folders.export("b")])
+        (folders.exports / "b").rename(folders.exports / "moved")
+        (folders.exports / "a/continue").touch()
+        wait_until_over(manager, first)
+        run = wait_until_over(manager, second)
+        assert (run["state"], run["reason"]) == ("failed", "export_unavailable")
+        assert run["output"] is None
+
+    def test_output_folder_is_missing(self, manager, folders):
+        folders.output.rmdir()
+        run = wait_until_over(manager, manager.create([folders.export("a")]))
+        assert (run["state"], run["reason"]) == ("failed", "output_not_writable")
+        assert run["message"]
+
+
+class TestEnd:
+    @pytest.mark.parametrize(
+        ("mode", "state", "reason"),
+        [
+            ("fails", "failed", "exports_failed"),
+            ("no-events", "failed", "did_not_start"),
+            ("crash", "failed", "stopped_unexpectedly"),
+        ],
+    )
+    def test_failures(self, manager, folders, mode, state, reason):
+        run = wait_until_over(manager, manager.create([folders.export("a", mode)]))
+        assert (run["state"], run["reason"]) == (state, reason)
+        assert run["message"]
+        assert run["output_is_partial"]
+        assert "running" not in {p["status"] for p in run["progress"]["processors"]}
+
+    def test_upload_is_judged_separately(self, manager, folders, monkeypatch):
+        monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://127.0.0.1:9")
+        monkeypatch.setenv("IMMICH_API_KEY", "k")
+        for mode, upload, result in (
+            ("ok", False, "not_requested"),
+            ("ok", True, "complete"),
+            ("upload-fails", True, "incomplete"),
+            ("no-events", True, "not_attempted"),
+        ):
+            name = folders.export(f"{mode}-{upload}", mode)
+            run = manager.create([name], upload)
+            assert run["upload_result"] is None
+            run = wait_until_over(manager, run)
+            assert run["upload_result"] == result
+            if mode == "upload-fails":  # The exit code is 0
+                assert run["state"] == "succeeded"
+
+    def test_events_of_others_and_late_events_are_ignored(self, manager, folders):
+        run = manager.create([folders.export("a", "foreign")])
+        run = wait_until_over(manager, run)
+        assert run["state"] == "succeeded"
+        assert run["progress"]["warnings"] == []
+        page = manager.events(run["id"], 0, 100)
+        assert {e["run_id"] for e in page.events} == {run["id"]}
+        assert page.events[-1]["type"] == "run_finished"
+        assert page.finished
+        later = manager.events(run["id"], page.next, 100)
+        assert (later.events, later.finished) == ([], True)
+
+    def test_event_pages(self, manager, folders):
+        run = wait_until_over(manager, manager.create([folders.export("a")]))
+        everything = manager.events(run["id"], 0, 100).events
+        position, events = 0, []
+        for _ in everything:
+            page = manager.events(run["id"], position, 1)
+            events += page.events
+            position = page.next
+        assert events == everything
+        assert page.finished
+
+
+class TestCancel:
+    def test_waiting_run(self, manager, folders):
+        first = manager.create([folders.export("a", "slow")])
+        second = manager.create([folders.export("b")])
+        wait_until_working(manager, first)
+        assert manager.cancel(second["id"])["state"] == "cancelled"
+        assert state_of(manager, first) == "running"
+        (folders.exports / "a/continue").touch()
+        assert wait_until_over(manager, first)["state"] == "succeeded"
+        assert not (folders.data / "runs" / second["id"]).exists()
+
+    @pytest.mark.parametrize("mode", ["slow", "stubborn"])
+    def test_keeps_partial_output(self, manager, folders, mode):
+        run = manager.create([folders.export("a", mode)])
+        wait_until_working(manager, run)
+        assert manager.cancel(run["id"])["cancelling"]
+        manager.cancel(run["id"])  # Asking again changes nothing
+        run = wait_until_over(manager, run)
+        # The exit code of the slow one is 0
+        assert (run["state"], run["output_is_partial"]) == ("cancelled", True)
+        assert not run["cancelling"]
+        assert (folders.output / run["output"] / "file.jpg").exists()
+        with pytest.raises(RunError) as error:
+            manager.cancel(run["id"])
+        assert error.value.code == "RUN_IS_OVER"
+
+    @pytest.mark.parametrize("mode", ["workers", "workers-stubborn"])
+    def test_stops_the_workers_first(self, manager, folders, bystander, mode):
+        run = manager.create([folders.export("a", mode)])
+        wait_for(lambda: len(find_processes(run["id"])) == 3)
+        manager.cancel(run["id"])
+        run = wait_until_over(manager, run)
+        assert run["state"] == "cancelled"
+        assert find_processes(run["id"]) == []
+        assert bystander.poll() is None
+
+    def test_next_run_waits_for_the_workers(self, manager, folders):
+        run = manager.create([folders.export("a", "workers-stubborn")])
+        following = manager.create([folders.export("b")])
+        wait_for(lambda: len(find_processes(run["id"])) == 3)
+        manager.cancel(run["id"])
+
+        def check():
+            started = manager.get(following["id"])["started_at"]
+            if started:
+                assert find_processes(run["id"]) == []
+            return started
+
+        wait_for(check)
+
+
+class TestCrash:
+    @pytest.mark.parametrize("mode", ["workers-orphans", "workers-orphans-stubborn"])
+    def test_not_over_until_the_workers_are_gone(self, manager, folders, mode):
+        run = manager.create([folders.export("a", mode)])
+        run = wait_until_over(manager, run)
+        assert (run["state"], run["reason"]) == ("failed", "stopped_unexpectedly")
+        assert find_processes(run["id"]) == []
+        events = folders.data / "runs" / run["id"] / "events.jsonl"
+        size = events.stat().st_size
+        time.sleep(0.3)
+        assert events.stat().st_size == size
+
+
+class TestRestart:
+    def test_reconnects_to_a_live_run(self, make_manager, folders):
+        before = make_manager()
+        run = before.create([folders.export("a", "slow")])
+        waiting = before.create([folders.export("b")])
+        wait_until_working(before, run)
+        before.stop()
+        assert find_processes(run["id"])
+
+        after = make_manager()
+        time.sleep(0.3)
+        assert state_of(after, run) == "running"
+        (folders.exports / "a/continue").touch()
+        assert wait_until_over(after, run)["state"] == "succeeded"
+        assert wait_until_over(after, waiting)["state"] == "succeeded"
+
+    def test_can_cancel_after_a_restart(self, make_manager, folders):
+        before = make_manager()
+        run = before.create([folders.export("a", "workers-stubborn")])
+        wait_for(lambda: len(find_processes(run["id"])) == 3)
+        before.stop()
+        after = make_manager()
+        after.cancel(run["id"])
+        assert wait_until_over(after, run)["state"] == "cancelled"
+        assert find_processes(run["id"]) == []
+
+    def test_cancelling_continues_after_a_restart(self, make_manager, folders):
+        before = make_manager(stop_seconds=60)
+        run = before.create([folders.export("a", "stubborn")])
+        wait_until_working(before, run)
+        before.cancel(run["id"])
+        before.stop()
+        after = make_manager()
+        assert wait_until_over(after, run)["state"] == "cancelled"
+
+    def test_run_died_meanwhile(self, make_manager, folders):
+        before = make_manager()
+        run = before.create([folders.export("a", "slow")])
+        wait_until_working(before, run)
+        before.stop()
+        (process,) = find_processes(run["id"])
+        os.kill(process.pid, signal.SIGKILL)
+        run = wait_until_over(make_manager(), run)
+        assert (run["state"], run["reason"]) == ("interrupted", "site_was_stopped")
+        assert run["output_is_partial"]
+
+    def test_only_the_workers_are_left(self, make_manager, folders):
+        before = make_manager()
+        run = before.create([folders.export("a", "workers")])
+        wait_for(lambda: len(find_processes(run["id"])) == 3)
+        before.stop()
+        (parent,) = {p.group for p in find_processes(run["id"])}
+        os.kill(parent, signal.SIGKILL)
+        assert wait_for(lambda: len(find_processes(run["id"])) == 2)
+        run = wait_until_over(make_manager(), run)
+        assert run["state"] == "interrupted"
+        assert find_processes(run["id"]) == []
+
+    def test_run_finished_meanwhile(self, make_manager, folders):
+        before = make_manager()
+        run = before.create([folders.export("a", "slow")])
+        wait_until_working(before, run)
+        before.stop()
+        (folders.exports / "a/continue").touch()
+        wait_for(lambda: not find_processes(run["id"]))
+        assert wait_until_over(make_manager(), run)["state"] == "succeeded"
+
+    def test_reused_process_id(self, make_manager, folders, bystander):
+        make_manager().stop()
+        store = RunStore(folders.data / "runs.db")
+        store.add("run_0123456789ab", ["a"], False, "out")
+        # An unrelated process now has the ID, and is the leader of its own group
+        store.update(
+            "run_0123456789ab",
+            state="running",
+            started_at="2026-01-01T00:00:00+00:00",
+            pid=bystander.pid,
+            cancel_requested_at=None,
+        )
+        store.close()
+        manager = make_manager()
+        run = wait_until_over(manager, {"id": "run_0123456789ab"})
+        assert run["state"] == "interrupted"
+        time.sleep(0.2)
+        assert bystander.poll() is None
+
+    def test_site_stopped_right_after_starting_a_run(self, make_manager, folders):
+        before = make_manager()
+        run = before.create([folders.export("a", "slow")])
+        wait_until_working(before, run)
+        before._db.update(run["id"], pid=None)
+        before.stop()
+        after = make_manager()
+        time.sleep(0.2)
+        assert state_of(after, run) == "running"
+        after.cancel(run["id"])
+        assert wait_until_over(after, run)["state"] == "cancelled"
+
+    def test_second_site_with_the_same_data(self, manager, make_manager):
+        with pytest.raises(DataFolderInUse):
+            make_manager()
+
+
+def test_unknown_processes_change_nothing(make_manager, folders, monkeypatch):
+    before = make_manager()
+    run = before.create([folders.export("a", "slow")])
+    wait_until_working(before, run)
+    before.stop()
+
+    def fail(*args, **kwargs):
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr("viewer.runs.processes.subprocess.run", fail)
+        patch.setattr("viewer.runs.processes.sys.platform", "darwin")
+        after = make_manager()
+        time.sleep(0.3)
+        assert state_of(after, run) == "running"
+    (folders.exports / "a/continue").touch()
+    assert wait_until_over(after, run)["state"] == "succeeded"
+
+
+def test_files_are_private(manager, folders):
+    run = wait_until_over(manager, manager.create([folders.export("a")]))
+    paths = [folders.data / "runs", folders.data / "runs" / run["id"]]
+    assert {stat.S_IMODE(p.stat().st_mode) for p in paths} == {0o700}
+    files = [folders.data / "runs.db", paths[1] / "events.jsonl"]
+    assert {stat.S_IMODE(p.stat().st_mode) for p in files} == {0o600}
+
+
+def test_find_processes_ignores_zombies():
+    process = subprocess.Popen(
+        ["true"], env={**os.environ, "MEMORIA_RUN_ID": "run_00000000dead"}
+    )
+    time.sleep(0.3)
+    assert find_processes("run_00000000dead") == []
+    process.wait()

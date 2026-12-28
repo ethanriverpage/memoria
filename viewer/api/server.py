@@ -27,10 +27,12 @@ from viewer.api.routes import settings
 from viewer.api.routes import stats
 from viewer.api.routes import weaver
 from viewer.api.routes import debug
+from viewer.api.routes import runs
 
 # Initialize database connection
 from viewer.db import init_database, init_pool, close_pool
 from viewer.pipeline.history import ImportHistoryManager
+from viewer.runs.manager import DataFolderInUse, RunError, RunManager
 
 
 def initialize_app():
@@ -54,10 +56,26 @@ def initialize_app():
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Lifespan context manager for startup/shutdown events."""
+async def lifespan(_app: FastAPI):
+    """Lifespan context manager for startup/shutdown events.
+
+    _app is the whole site under memoria serve, so app below is the one meant.
+    """
     initialize_app()
+    manager = getattr(app.state, "runs", None)
+    if isinstance(manager, RunManager):
+        try:
+            manager.start()
+        except DataFolderInUse:
+            app.state.runs = runs.RunsOff(
+                "DATA_IN_USE",
+                "Another memoria serve uses the same data folder. Stop it, then "
+                "restart this one.",
+            )
+            manager = None
     yield
+    if isinstance(manager, RunManager):
+        manager.stop()  # The current run goes on
     # Cleanup on shutdown
     close_pool()
     print("Connection pool closed")
@@ -104,6 +122,9 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
+app.add_exception_handler(RunError, runs.handle_run_error)
+
+
 # Include routers
 app.include_router(health.router, tags=["health"])
 app.include_router(conversations.router, tags=["conversations"])
@@ -117,6 +138,7 @@ app.include_router(settings.router, tags=["settings"])
 app.include_router(stats.router, tags=["stats"])
 app.include_router(weaver.router, tags=["weaver"])
 app.include_router(debug.router, tags=["debug"])
+app.include_router(runs.router, tags=["runs"])
 
 
 if __name__ == "__main__":
