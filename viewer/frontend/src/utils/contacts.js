@@ -28,12 +28,17 @@ export function countMessages(contact, filter) {
     || 0;
 }
 
-/** Identities grouped by platform, with those from an address book on their own. */
+/**
+ * Identities grouped by platform, with those from an address book on their own.
+ * Those only known from Weaver are in "weaver".
+ */
 export function groupIdentities(identities = []) {
   const groups = {};
   for (const identity of identities) {
     const isFromAddressBook = ['vcard', 'contacts'].includes(identity.source);
-    const platform = isFromAddressBook ? 'vcard' : identity.platform || 'unknown';
+    let platform = isFromAddressBook ? 'vcard' : identity.platform || 'unknown';
+    // Contacts from Weaver are read as vCards
+    if (platform === 'vcard' && identity.in_weaver) platform = 'weaver';
     (groups[platform] ||= []).push(identity);
   }
   return Object.entries(groups);

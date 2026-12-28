@@ -10,7 +10,7 @@ import { useUrlFilters } from '../hooks/useUrlFilters';
 import { countMessages, getContactName } from '../utils/contacts';
 import { formatRelativeTime } from '../utils/dateFormat';
 import { plural } from '../utils/format';
-import { PLATFORM_OPTIONS } from '../utils/platformTheme';
+import { CONTACT_SOURCE_OPTIONS, PLATFORM_OPTIONS } from '../utils/platformTheme';
 import { describeWeaverUpdate } from '../utils/weaver';
 import ContactDetail from './contacts/ContactDetail';
 import { SuggestedMatches } from './contacts/SuggestedMatches';
@@ -169,7 +169,9 @@ function ContactsInterface({
               sections={[
                 {
                   title: 'Platform',
-                  options: PLATFORM_OPTIONS,
+                  options: weaver.data?.connected || platforms.includes('weaver')
+                    ? CONTACT_SOURCE_OPTIONS
+                    : PLATFORM_OPTIONS,
                   selected: platforms,
                   onChange: (value) => setFilters({ platforms: value }),
                 },

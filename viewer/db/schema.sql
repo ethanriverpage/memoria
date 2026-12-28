@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS contact_identities (
     display_name TEXT,                            -- Platform-provided display name
     
     is_primary BOOLEAN NOT NULL DEFAULT FALSE,    -- Primary identity for this contact
+    in_weaver BOOLEAN NOT NULL DEFAULT FALSE,     -- Whether Weaver had it at the last update
     
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     

@@ -49,6 +49,7 @@ class ContactIdentity(BaseModel):
     display_name: Optional[str] = None
 
     is_primary: bool = False
+    in_weaver: bool = False
 
     created_at: datetime = Field(default_factory=utcnow)
 

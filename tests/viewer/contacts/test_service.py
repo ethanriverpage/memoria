@@ -30,6 +30,7 @@ class TestContactServiceGetContact:
                 'identity_value': '+15551234567',
                 'display_name': 'Test User',
                 'is_primary': True,
+                'in_weaver': 0,
             }
         ]
         mock_get_connection.return_value.__enter__ = MagicMock(return_value=mock_conn)
