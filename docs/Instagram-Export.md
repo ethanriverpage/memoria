@@ -10,6 +10,7 @@ This guide covers processing Instagram exports including messages, posts, and le
 4. [Instagram Public Media](#instagram-public-media)
 5. [Instaloader (Scrape Data)](#instaloader-scrape-data)
 6. [Processing Your Export](#processing-your-export)
+7. [Several Exports in the Viewer](#several-exports-in-the-viewer)
 
 ## Overview
 
@@ -453,7 +454,7 @@ See [Immich Upload](Immich-Upload) for configuration options.
 
 2. **Media Quality**: Choose "High" quality to preserve original resolution.
 
-3. **Multiple Exports**: If you have exports from different dates, Memoria will process them separately (no deduplication between Instagram exports currently).
+3. **Multiple Exports**: If you have exports from different dates, Memoria will process them separately (no deduplication between Instagram exports currently). The viewer does recognize messages it already has, see [Several Exports in the Viewer](#several-exports-in-the-viewer).
 
 4. **Conversation Privacy**: Message media includes sender information in metadata, which may be relevant for privacy when sharing or uploading.
 
@@ -466,6 +467,41 @@ See [Immich Upload](Immich-Upload) for configuration options.
 - [Getting Started](Getting-Started) - Initial setup guide
 - [Usage](Usage) - Detailed usage options
 - [Immich Upload](Immich-Upload) - Immich upload configuration
+
+---
+
+## Several Exports in the Viewer
+
+`memoria serve` can import several exports of the same account. Instagram's exports have no message IDs, and show the current name of everyone, also in folder names. So the viewer finds the same message in two exports like this:
+
+- **Conversations** are recognized by the number at the end of their folder name, if it has at least 10 digits. A shorter one can be part of a username, so then the whole folder name counts. A conversation can be renamed, and can move from `message_requests/` to `inbox/`.
+- **Messages** are the same if the time, the text and the attachments fit, and the same person can have sent them. If only one export has a photo, the viewer keeps it, whichever export was imported first.
+- **People** who changed their name stay one contact. In a direct conversation that is certain. In a group, their messages have to show it: the viewer only links two names if they never appear in the same export and at least two messages agree. Contacts that you merged, renamed or separated stay as they are.
+
+If it isn't clear whether two messages are the same, the viewer keeps both. This can happen if several people in a group changed their names, or if Instagram replaced a deleted post with other text.
+
+The order of the imports doesn't matter. The names from the newest export are shown. To know which one that is, the viewer takes the date in the name of the export, such as `instagram-username-20250101`, or the newest message in it.
+
+### Repairing an Older Database
+
+Earlier versions added messages again if a name had changed. The viewer doesn't import Instagram exports into such a database until it is repaired. Other platforms still work, and a full reimport doesn't need the repair.
+
+1. Stop `memoria serve`. The repair refuses to start during an import, but it can't see everything that the site does.
+2. Count what would change. Only numbers are shown:
+
+   ```bash
+   ./memoria.py repair-instagram
+   ```
+
+3. Repair the database:
+
+   ```bash
+   ./memoria.py repair-instagram --apply
+   ```
+
+4. Start `memoria serve` again.
+
+Use `--data` if your data is not in the default folder. The repair puts a backup next to the database first, for which it needs free space, and either finishes completely or changes nothing. To go back, stop the site, delete `messages.db-wal` and `messages.db-shm` if they exist, and rename the backup to `messages.db`. The backup has all your messages, so delete it when you no longer need it.
 
 ---
 

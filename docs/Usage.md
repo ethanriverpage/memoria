@@ -15,6 +15,7 @@ Complete reference for using Memoria to process social media exports.
 | Enable verbose logging | `./memoria.py /path/to/export --verbose` |
 | Control thread count | `./memoria.py /path/to/export --threads 8` |
 | Process exports in parallel | `./memoria.py --originals /exports --parallel` |
+| Remove [Instagram messages that were added twice](Instagram-Export#repairing-an-older-database) | `./memoria.py repair-instagram` |
 
 ## Table of Contents
 
