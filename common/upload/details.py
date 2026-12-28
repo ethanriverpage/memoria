@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 logger = logging.getLogger(__name__)
 
 _SOURCE = "Source: "
+_Block = Tuple[str, List[str]]  # A source, and what is known from it
 
 
 class Details(NamedTuple):
@@ -108,28 +109,64 @@ def merge_descriptions(current: str, others: Iterable[str]) -> str:
     if not can_merge(current):
         return current
     blocks = _split(current)
-    changed = False
-    for other in others:
-        if not other.strip() or not can_merge(other):
+    added = [block for other in others for block in _add(blocks, other)]
+    return _join(blocks) if added else current
+
+
+def missing_lines(current: str, other: str) -> str:
+    """Return the messages and sources that merge_descriptions() would add."""
+    return _join(_add(_split(current), other))
+
+
+def pair_lines(original: str, shown: str) -> Dict[Tuple[str, str], str]:
+    """Find out how the lines of a description look after people were renamed in it.
+
+    Returns:
+        New lines by source and original line. Those of a source are missing if it has
+        another number of lines now, so that there is no telling which is which.
+    """
+    pairs: Dict[Tuple[str, str], str] = {}
+    for (source, before), (same, after) in zip(_split(original), _split(shown)):
+        if _squeeze(source) == _squeeze(same) and len(before) == len(after):
+            for old, new in zip(before, after):
+                pairs[_squeeze(source), _squeeze(old)] = new
+    return pairs
+
+
+def replace_lines(description: str, pairs: Dict[Tuple[str, str], str]) -> str:
+    """Replace the lines of a description that pair_lines() found."""
+    return _join(
+        (source, [pairs.get((_squeeze(source), _squeeze(line)), line) for line in lines])
+        for source, lines in _split(description)
+    )
+
+
+def _add(blocks: List[_Block], other: str) -> List[_Block]:
+    """Add what a description says to blocks, and return what was new."""
+    if not other.strip() or not can_merge(other):
+        return []
+    added: List[_Block] = []
+    for source, lines in _split(other):
+        same = [b for b in blocks if _squeeze(b[0]) == _squeeze(source)]
+        if not same:
+            blocks.append((source, lines))
+            added.append((source, list(lines)))
             continue
-        for source, lines in _split(other):
-            same = [b for b in blocks if _squeeze(b[0]) == _squeeze(source)]
-            if not same:
-                blocks.append((source, lines))
-                changed = True
-                continue
-            known = {_squeeze(line) for _, some in same for line in some}
-            missing = [line for line in lines if _squeeze(line) not in known]
+        known = {_squeeze(line) for _, some in same for line in some}
+        missing = [line for line in lines if _squeeze(line) not in known]
+        if missing:
             same[0][1].extend(missing)
-            changed = changed or bool(missing)
-    if not changed:
-        return current
+            added.append((source, missing))
+    return added
+
+
+def _join(blocks: Iterable[_Block]) -> str:
     return "\n".join(line for source, lines in blocks for line in (source, *lines))
 
 
-def _split(description: str) -> List[Tuple[str, List[str]]]:
+def _split(description: str) -> List[_Block]:
     """Split a description into its sources and what is known from each."""
-    blocks: List[Tuple[str, List[str]]] = []
+    blocks: List[_Block] = []
     for line in description.strip().splitlines():
         if line.startswith(_SOURCE) or not blocks:
             blocks.append((line, []))

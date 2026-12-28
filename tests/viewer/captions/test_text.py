@@ -99,3 +99,17 @@ def test_a_name_cannot_break_the_format():
     assert rename(caption, **{PHONE: 'Al "Ace"\n Lee'}) == (
         "Source: iMessage/a\n  - Al 'Ace' Lee in \"Trip\""
     )
+
+
+def test_several_sources_below_each_other():
+    """As uploads write them, if another copy of the photo was somewhere else."""
+    caption = (
+        f'Source: iMessage/a\n  - {PHONE} in "Trip"\n'
+        f'Source: Google/alex/chat\n  - {PHONE} in "Trip"\n  - Jo in "DM with Jo"'
+    )
+    people = []
+    rename_people(caption, people.append)
+    assert Person("Google", "chat", "Jo") in people
+    assert Person("iMessage", "", "Jo") not in people
+    # The same message in two sources stays in both
+    assert rename(caption) == caption.replace(PHONE, "Jordan Blake")

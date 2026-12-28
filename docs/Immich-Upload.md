@@ -202,7 +202,7 @@ Two photos are the same if every pixel is the same at full size, even if a servi
 
 ### The list of uploads
 
-The list is in `~/.local/share/memoria/uploads.db`, or where `UPLOAD_DATABASE_PATH` says. It is separate for each Immich server and account. It holds hashes, Immich asset IDs, the server address, the account ID and times, but no file names, contacts, messages or keys. Keep it: without it, use `--remember-uploaded` again.
+The list is in `~/.local/share/memoria/uploads.db`, or where `UPLOAD_DATABASE_PATH` says. It is separate for each Immich server and account. It holds hashes, Immich asset IDs, the server address, the account ID, times and the location of `captions.db`, but no names of photos, contacts, messages or keys. Keep it: without it, use `--remember-uploaded` again.
 
 Only one upload runs at a time on a computer. Others wait for it. Two computers don't know of each other.
 
@@ -421,7 +421,9 @@ It uses the contacts of `memoria serve`, so run it on the same computer, with th
 - Your own contact is never written into captions.
 - Only the descriptions in Immich change. The files there, and memoria's output, keep their captions.
 - Run it again after you merge, separate or rename contacts, and after uploads. It starts from the original captions every time.
-- A caption that you edited in Immich afterwards is left alone.
+- Uploading another copy of a photo, or moving copies to the trash, keeps the names. Messages that only the other copy has are added, with numbers until you run the command again.
+- Uploads from another computer don't know the original captions, so they can add lines with numbers again. The command removes those the next time.
+- A caption that you edited in Immich afterwards is left alone. Lines that you added at the end stay.
 
 The command only prints counts. The captions before and after are in `caption-changes.txt` in the data folder, together with the people it could not match.
 
@@ -437,7 +439,7 @@ Some captions only have a name, such as those from Google Chat, or from iMessage
 memoria captions --undo --apply
 ```
 
-This puts the original captions back. They are kept in `captions.db` in the data folder, so don't delete that file.
+This puts the original captions back. They are kept in `captions.db` in the data folder, so don't delete or move that file. Uploads need it too: the list of uploads remembers where it is.
 
 ## Related Documentation
 

@@ -66,7 +66,12 @@ def clean_up_copies(
                 if expected is not None and expected != search.extra:
                     reason = "copies_changed"
                 elif expected:
-                    moved = move_copies_to_trash(client, search.sets)
+                    store = memory.open_captions()
+                    try:
+                        moved = move_copies_to_trash(client, search.sets, store)
+                    finally:
+                        if store:
+                            store.close()
         finally:
             memory.close()
     except (ImmichAPIError, ValueError) as e:

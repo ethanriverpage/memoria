@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -23,6 +24,8 @@ from typing import (
     Tuple,
 )
 from urllib.parse import urlsplit
+
+from common.upload.caption_store import CaptionStore, OtherAccount
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,11 @@ CREATE TABLE IF NOT EXISTS attempts (
 CREATE TABLE IF NOT EXISTS pictures (
     media_hash TEXT NOT NULL PRIMARY KEY,
     picture_hash TEXT NOT NULL
+) WITHOUT ROWID;
+-- Where memoria captions keeps the original captions, if it changed any
+CREATE TABLE IF NOT EXISTS caption_files (
+    account TEXT NOT NULL PRIMARY KEY,
+    path TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS pictures_by_picture ON pictures (picture_hash);
 """
@@ -247,6 +255,30 @@ class UploadMemory:
                 "INSERT OR REPLACE INTO pictures VALUES (?, ?)", list(pictures.items())
             )
 
+    def set_caption_file(self, path: Path) -> None:
+        """Remember where the original captions of this account are."""
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO caption_files VALUES (?, ?)",
+                (self._account, str(path.absolute())),
+            )
+
+    def open_captions(self) -> Optional[CaptionStore]:
+        """Open the original captions, or return None if there are none.
+
+        Raises:
+            sqlite3.Error: If they can't be read.
+        """
+        row = self._db.execute(
+            "SELECT path FROM caption_files WHERE account = ?", (self._account,)
+        ).fetchone()
+        if not row or not Path(row[0]).is_file():
+            return None
+        try:
+            return CaptionStore(Path(row[0]), self._account)
+        except OtherAccount:
+            return None
+
     def start_uploading(self, files: Iterable[Tuple[str, str]]) -> None:
         """Note (media hash, SHA-1) of files before they are uploaded."""
         with self._db:
@@ -289,11 +321,14 @@ class UploadMemory:
         return new
 
     @contextmanager
-    def exclusive(self) -> Iterator[None]:
+    def exclusive(self, on_wait: Optional[Callable[[], None]] = None) -> Iterator[None]:
         """Let only one upload on this computer run at a time.
 
         Otherwise two runs could both find that a photo is missing, and upload it.
         The lock is a transaction, so it ends with the process, however that ends.
+
+        Args:
+            on_wait: Called once if another run has to finish first.
         """
         lock = sqlite3.connect(
             f"{self._path}.lock", timeout=0, isolation_level=None, check_same_thread=False
@@ -310,6 +345,8 @@ class UploadMemory:
                         raise
                     if not waiting:
                         logger.info("Waiting for the upload of another run")
+                        if on_wait:
+                            on_wait()
                         waiting = True
                     time.sleep(0.5)
             yield
