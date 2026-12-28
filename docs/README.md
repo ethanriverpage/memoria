@@ -27,7 +27,7 @@ Each platform guide includes export instructions, processing details, and a tech
 - `Deduplication.md` - Within-processor and cross-processor duplicate detection
 - `Logging.md` - Logging levels and configuration options
 - `Run-Events.md` - Events for programs that follow a run
-- `Web-Runs.md` - Running memoria from the web page
+- `Web-Runs.md` - The Exports tab of the web interface
 
 ### Reference
 

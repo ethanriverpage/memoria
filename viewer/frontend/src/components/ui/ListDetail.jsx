@@ -18,10 +18,11 @@ export function ListDetail({ sidebar, showDetail, children }) {
 }
 
 /** Title, count, menus and search above a list. */
-export function ListHeader({ title, count, actions, children }) {
+export function ListHeader({ title, count, back, actions, children }) {
   return (
     <header className={styles.header}>
       <div className={styles.titleRow}>
+        {back}
         <h2 className={styles.title}>{title}</h2>
         <span className={styles.count}>{count > 0 && count.toLocaleString()}</span>
         {actions}

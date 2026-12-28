@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { MESSAGE_COUNT_FILTERS, useSettings } from '../../contexts/SettingsContext';
 import { useTheme } from '../../contexts/ThemeContext';
+import { clearData } from '../../services/api';
 import { useSession } from '../SignIn';
 import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/Dialog';
 import { SegmentedControl } from '../ui/Field';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
@@ -21,16 +23,17 @@ const COUNT_OPTIONS = [
 ];
 
 /**
- * How the app looks and counts, and where contacts come from.
+ * How the app looks and counts, where contacts come from, and a way to start over.
  *
  * @param {number} dataVersion - Changes when messages or contacts did
- * @param {function} onDataChange - Called when contacts were changed here
+ * @param {function} onDataChange - Called when contacts were changed or everything was deleted here
  */
 function GeneralSection({ dataVersion, onDataChange }) {
   const { theme, setTheme } = useTheme();
   const { messageCountFilter, setMessageCountFilter } = useSettings();
   const { loginRequired, signOut } = useSession();
   const [error, setError] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   // The change applies at once, but is lost later if it could not be saved
   const save = (setValue) => async (value) => {
@@ -84,6 +87,30 @@ function GeneralSection({ dataVersion, onDataChange }) {
             )}
           />
         </Group>
+      )}
+      <Group>
+        <Row
+          label="Delete all data"
+          detail="Messages, contacts, merges and settings"
+          value={(
+            <Button variant="dangerPlain" onClick={() => setDeleting(true)}>Delete</Button>
+          )}
+        />
+      </Group>
+      {deleting && (
+        <ConfirmDialog
+          title="Delete all data?"
+          confirmLabel="Delete everything"
+          danger
+          onConfirm={async () => {
+            await clearData();
+            onDataChange();
+          }}
+          onClose={() => setDeleting(false)}
+        >
+          Messages, attachments, contacts, merges and settings are deleted. You can&apos;t undo
+          this. Your exports, processed files and the list of runs are kept.
+        </ConfirmDialog>
       )}
     </>
   );

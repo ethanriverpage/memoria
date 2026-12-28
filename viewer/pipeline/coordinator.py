@@ -146,11 +146,10 @@ class ImportCoordinator:
         self.progress.set_phase("scanning")
         self._notify_progress(on_progress)
 
-        exports = self.registry.scan_import_directory(self.import_root)
-
+        exports = self.registry.scan_import_directory(
+            self.import_root, only=set(export_paths) if export_paths else None
+        )
         if export_paths:
-            export_paths_set = set(export_paths)
-            exports = [e for e in exports if str(e.path) in export_paths_set]
             logger.info(f"Filtered to {len(exports)} exports based on selected paths")
 
         # The one next to the exports can be imported even without message exports
@@ -179,14 +178,33 @@ class ImportCoordinator:
             import_log.completed_at = datetime.now(timezone.utc)
             return import_log
 
+        chosen = {path for path in export_paths or [] if not Path(path).is_file()}
+        if full_reimport and (not exports or len(exports) < len(chosen)):
+            import_log.status = ImportStatus.FAILED
+            import_log.completed_at = datetime.now(timezone.utc)
+            import_log.error_message = (
+                "Nothing was deleted, as there are no messages to add instead"
+            )
+            self._save_import_log(import_log)
+            return import_log
+
         if full_reimport:
             self.progress.set_phase("clearing")
             self._notify_progress(on_progress)
+        if self._cancel_requested:  # Before anything was changed or deleted
+            import_log.status = ImportStatus.CANCELLED
+            import_log.completed_at = datetime.now(timezone.utc)
+            self._save_import_log(import_log)
+            return import_log
+        if full_reimport:
             self.reimport_handler.full_clear()
 
         # Import vCard contacts before message import to pre-populate names
-        for vcf_path in vcf_paths:
-            self._import_vcard_contacts(vcf_path, import_log)
+        contact_errors = [
+            f"{path.parent.name}/{path.name}: {error}"
+            for path in vcf_paths
+            if (error := self._import_vcard_contacts(path, import_log))
+        ]
         self._notify_progress(on_progress)
 
         # Set up import-scoped connection for performance
@@ -244,12 +262,12 @@ class ImportCoordinator:
 
             if self._cancel_requested:
                 import_log.status = ImportStatus.CANCELLED
-            elif errors and len(errors) == len(exports):
+            elif (errors or contact_errors) and len(errors) == len(exports):
                 import_log.status = ImportStatus.FAILED
             else:
                 import_log.status = ImportStatus.COMPLETED
-            if errors:
-                import_log.error_message = "; ".join(errors)
+            if errors or contact_errors:
+                import_log.error_message = "; ".join(contact_errors + errors)
 
         except Exception as e:
             logger.exception("Import failed")
@@ -471,8 +489,13 @@ class ImportCoordinator:
         except Exception as e:
             logger.warning(f"Error generating suggested matches: {e}")
 
-    def _import_vcard_contacts(self, vcf_path: Path, import_log: ImportLog) -> None:
-        """Import contacts from a vCard file (before messages, to pre-populate names)."""
+    def _import_vcard_contacts(
+        self, vcf_path: Path, import_log: ImportLog
+    ) -> Optional[str]:
+        """Import contacts from a vCard file (before messages, to pre-populate names).
+
+        Returns the error if it failed, which must not stop the messages.
+        """
         logger.info(f"Importing contacts from {vcf_path}")
         self.progress.set_phase("importing_contacts")
 
@@ -489,6 +512,8 @@ class ImportCoordinator:
             )
         except Exception as e:
             logger.warning(f"vCard import failed: {e}")
+            return str(e)
+        return None
 
     def _save_import_log(self, import_log: ImportLog) -> None:
         """Save import log to database."""

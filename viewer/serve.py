@@ -33,7 +33,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--exports",
         type=Path,
-        help="Folder with the exports to browse, one folder per export. They can also "
+        help="Folder with the exports to read messages from, one folder per export. They can also "
         "be sorted into folders such as imessage/ and instagram/ (default: the folder "
         "of --run-exports, or else DATA/import)",
     )
@@ -41,8 +41,9 @@ def _parser() -> argparse.ArgumentParser:
         "--run-exports",
         type=Path,
         metavar="DIR",
-        help="Folder with the exports that can be processed from the web page. "
-        "Needs --run-output and a password",
+        help="Folder with the exports that can be processed from the web page, and "
+        "whose messages can be added to it. Processing needs --run-output and a "
+        "password",
     )
     parser.add_argument(
         "--run-output",
@@ -84,30 +85,41 @@ def _overlap(a: Path, b: Path) -> bool:
 
 
 def _set_up_runs(
-    data: Path, exports: Optional[Path], output: Optional[Path], login: bool
+    data: Path,
+    exports: Optional[Path],
+    output: Optional[Path],
+    login: bool,
+    messages: Path,
 ) -> object:
-    """Return the manager for runs, or why there is none."""
-    from viewer.api.routes.runs import RunsOff
-    from viewer.runs.manager import RunManager
+    """Return the manager for runs. Without some of the options, it only adds messages."""
+    from viewer.runs.manager import RunManager, RunsOff
+    from viewer.runs.messages import MessageFolder
 
+    off = None
     if exports is None or output is None:
-        return RunsOff(
+        off = RunsOff(
             "NOT_SET_UP",
-            "Runs are off. To turn them on, start memoria serve with --run-exports "
-            "and --run-output.",
+            "Processing is off. To turn it on, start memoria serve with "
+            "--run-exports and --run-output.",
         )
-    if not login:
-        return RunsOff(
+    elif not login:
+        off = RunsOff(
             "LOGIN_OFF",
-            "Runs are off because the site has no password. Start memoria serve "
-            "without --no-login to use them.",
+            "Processing is off because the site has no password. Start memoria serve "
+            "without --no-login to use it.",
         )
     if sys.platform == "win32":
-        return RunsOff("NOT_SUPPORTED", "Runs are not available on Windows.")
+        off = RunsOff("NOT_SUPPORTED", "Processing is not available on Windows.")
     # The same file that the command line would use here
     env_file = Path.cwd() / ".env"
     return RunManager(
-        data, exports, output, env_file=env_file if env_file.is_file() else None
+        data,
+        exports,
+        output,
+        env_file=env_file if env_file.is_file() else None,
+        messages=MessageFolder(messages),
+        processing_off=off,
+        detached=sys.platform != "win32",
     )
 
 
@@ -163,14 +175,16 @@ def main(argv: list[str]) -> int:
         return 1
 
     make_private_folder(data)
-    exports = args.exports or run_exports or data / "import"
+    exports = (args.exports or run_exports or data / "import").expanduser().resolve()
     os.environ["DATABASE_PATH"] = str(data / "messages.db")
-    os.environ["IMPORT_ROOT"] = str(exports.expanduser().resolve())
+    os.environ["IMPORT_ROOT"] = str(exports)
 
     from viewer.api.server import app
     from viewer.site import create_site
 
-    app.state.runs = _set_up_runs(data, run_exports, run_output, not args.no_login)
+    app.state.runs = _set_up_runs(
+        data, run_exports, run_output, not args.no_login, exports
+    )
     app.state.captions = _set_up_captions(data, not args.no_login)
     authenticator = None if args.no_login else Authenticator(password_file)
     uvicorn.run(

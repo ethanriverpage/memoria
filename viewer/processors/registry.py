@@ -98,7 +98,9 @@ class ProcessorRegistry:
         
         return best_match
     
-    def scan_import_directory(self, import_root: Path) -> list[ExportInfo]:
+    def scan_import_directory(
+        self, import_root: Path, only: Optional[set[str]] = None
+    ) -> list[ExportInfo]:
         """
         Scan the import directory for all valid exports.
         
@@ -112,6 +114,8 @@ class ProcessorRegistry:
         
         Args:
             import_root: Path to import/ directory
+            only: Paths of the exports to return. Counting the messages of others
+                would take time for nothing
             
         Returns:
             List of detected exports, sorted by platform then path name. Each is
@@ -123,7 +127,7 @@ class ProcessorRegistry:
         
         exports: dict[Path, ExportInfo] = {}
         for folder in self._list_folders(import_root):
-            for export_info in self._scan_folder(folder):
+            for export_info in self._scan_folder(folder, only):
                 exports.setdefault(export_info.path.resolve(), export_info)
                 logger.info(
                     f"Detected {export_info.platform.value} export: {export_info.path.name} "
@@ -135,7 +139,9 @@ class ProcessorRegistry:
             exports.values(), key=lambda e: (e.platform.value, e.path.name, str(e.path))
         )
     
-    def _scan_folder(self, folder: Path) -> list[ExportInfo]:
+    def _scan_folder(
+        self, folder: Path, only: Optional[set[str]] = None
+    ) -> list[ExportInfo]:
         """
         Find the exports of a folder that is one itself, or that holds some.
         
@@ -147,6 +153,8 @@ class ProcessorRegistry:
         is_export = self._detect_platform(folder) is not None
         if is_export and len(inside) < 2 and not (inside and self._is_platform_folder(folder)):
             inside = [folder]
+        if only is not None:
+            inside = [path for path in inside if str(path) in only]
         return [info for info in map(self.detect_export, inside) if info]
     
     @staticmethod
