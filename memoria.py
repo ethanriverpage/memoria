@@ -328,7 +328,13 @@ Examples:
     events = (
         JsonlEvents(args.events_file, run_id) if args.events_file else NullEvents()
     )
-    result = execute_run(options, events, registry=registry)
+    try:
+        result = execute_run(options, events, registry=registry)
+    except KeyboardInterrupt:
+        if not args.remember_uploaded:
+            raise
+        console.print("Stopped. What was found until now is remembered.")
+        return 130
     return 0 if result.ok else 1
 
 

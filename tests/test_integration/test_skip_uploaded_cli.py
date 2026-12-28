@@ -50,6 +50,8 @@ def start(tmp_path, immich):
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
+            # Tests that run in the background ignore Ctrl+C, and so would memoria
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
         )
 
     return start
@@ -197,7 +199,8 @@ def test_killed_upload(tmp_path, immich, start, memoria, two_outputs):
     assert len(immich.assets) == 40
 
 
-def test_interrupted_remember_uploaded(tmp_path, immich, start, memoria):
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGKILL])
+def test_interrupted_remember_uploaded(tmp_path, immich, start, memoria, number):
     for i in range(1, 1201):
         path = tmp_path / f"out/iMessage/a/messages/{i}.bmp"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -209,13 +212,19 @@ def test_interrupted_remember_uploaded(tmp_path, immich, start, memoria):
         if path == "/assets/bulk-upload-check":
             batches.append(path)
             if len(batches) == 2:
-                os.killpg(run.pid, signal.SIGKILL)
+                os.killpg(run.pid, number)
                 time.sleep(0.5)
 
     immich.fail = stop
     run = start("--remember-uploaded", tmp_path / "out")
-    run.communicate(timeout=60)
-    assert run.returncode != 0
+    output, _ = run.communicate(timeout=60)
+    if number == signal.SIGINT:
+        assert run.returncode == 130
+        assert "Traceback" not in output and "Stopped" in output
+        events = (tmp_path / "events.jsonl").read_text().splitlines()
+        assert json.loads(events[-1])["status"] == "interrupted"
+    else:
+        assert run.returncode != 0
     immich.fail = lambda *_: None
     assert memoria("--remember-uploaded", tmp_path / "out")[-1]["succeeded"] == 1200
     assert immich.writes() == []

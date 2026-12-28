@@ -105,8 +105,13 @@ def read_media(
             done = futures_progress(
                 futures, PHASE_UPLOAD, "Comparing media", batched=True
             )
-        for future in done:
-            result.update(future.result())
+        try:
+            for future in done:
+                result.update(future.result())
+        except BaseException:  # Ctrl+C: don't work through the rest first
+            for future in futures:
+                future.cancel()
+            raise
     failed = sum(media.hash is None for media in result.values())
     if failed:
         logger.warning(
