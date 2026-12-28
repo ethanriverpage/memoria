@@ -31,7 +31,7 @@ Supported keys:
 Example `.env`:
 
 ```
-IMMICH_INSTANCE_URL=http://192.168.1.216:2283/api
+IMMICH_INSTANCE_URL=http://immich.example.com:2283/api
 IMMICH_API_KEY=YOUR_API_KEY
 IMMICH_UPLOAD_CONCURRENCY=4
 IMMICH_SKIP_HASH=true
