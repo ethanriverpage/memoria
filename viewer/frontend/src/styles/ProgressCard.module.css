@@ -1,0 +1,48 @@
+.card {
+  padding: 18px 20px 20px;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bar {
+  height: 6px;
+  margin: 14px 0 8px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--fill-strong);
+}
+
+.barFill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 600ms var(--ease-out);
+}
+
+.header + .text {
+  margin-top: 8px;
+}
+
+.text {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 1.4em;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,90 @@
+.dialog {
+  margin: auto;
+  width: min(var(--dialog-width, 440px), calc(100vw - 32px));
+  max-height: min(720px, calc(100dvh - 48px));
+  border: none;
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-raised);
+  overflow: hidden;
+  animation: appear var(--medium) var(--ease-out);
+}
+
+.dialog::backdrop {
+  background: var(--scrim);
+  animation: fade var(--medium) var(--ease-out);
+}
+
+.dialog:focus {
+  outline: none;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px 10px 20px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 20px 20px;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--separator);
+}
+
+.message {
+  color: var(--text-secondary);
+  max-width: 60ch;
+  overflow-wrap: anywhere;
+}
+
+/* A viewer for media, filling the window */
+.full {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+  background: var(--stage);
+  animation-name: fade;
+}
+
+.full .panel {
+  height: 100%;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}

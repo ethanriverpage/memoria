@@ -1,0 +1,178 @@
+.whole {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.column {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 24px 48px;
+}
+
+.backRow {
+  padding: 8px 4px 0;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  margin-bottom: 16px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xl);
+  line-height: 1.2;
+}
+
+/* ---- Status ---- */
+
+.statusIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.success {
+  color: var(--success-text);
+}
+
+.danger {
+  color: var(--danger-text);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--fill);
+}
+
+/* ---- Exports ---- */
+
+.line {
+  display: block;
+}
+
+.lastRun {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  color: inherit;
+  text-decoration-color: var(--separator);
+  text-underline-offset: 3px;
+}
+
+.lastRun:hover {
+  text-decoration-color: currentColor;
+}
+
+.noCheckbox {
+  width: 17px;
+  flex-shrink: 0;
+}
+
+.radio {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.albums {
+  font-size: var(--text-sm);
+}
+
+.albums li + li {
+  margin-top: 4px;
+}
+
+/* ---- A run ---- */
+
+.header {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.headline {
+  font-size: var(--text-xl);
+  line-height: 1.2;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.headline:focus {
+  outline: none;
+}
+
+.secondary {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.explanation {
+  max-width: 60ch;
+  margin-top: 10px;
+  text-wrap: pretty;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.check:focus {
+  outline: none;
+}
+
+.link {
+  color: var(--accent-text);
+}
+
+.message {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (max-width: 768px) {
+  .column {
+    padding: 16px 16px 40px;
+  }
+}

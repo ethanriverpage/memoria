@@ -1,0 +1,154 @@
+.layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bar {
+  display: flex;
+  justify-content: space-between;
+  padding: 12px;
+}
+
+.view {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: 0 56px 56px;
+}
+
+.item {
+  max-width: 100%;
+  max-height: calc(100dvh - 112px);
+  object-fit: contain;
+  animation: show var(--medium) var(--ease-out);
+}
+
+.unavailable {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  color: var(--on-stage);
+}
+
+.previous,
+.next {
+  position: absolute;
+  top: calc(50% - 16px);
+  left: 12px;
+}
+
+.next {
+  right: 12px;
+  left: auto;
+}
+
+.previous[aria-disabled='true'],
+.next[aria-disabled='true'] {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.info {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 360px;
+  flex-shrink: 0;
+  padding: 16px;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+.info > section {
+  margin-top: 0;
+}
+
+.origin {
+  display: flex;
+  gap: 10px;
+}
+
+.originText {
+  min-width: 0;
+}
+
+.name {
+  font-size: var(--text-base);
+  overflow-wrap: anywhere;
+}
+
+.secondary {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.context {
+  position: relative;
+  flex: 1 0 220px;
+  min-height: 0;
+  max-height: 460px;
+  overflow-y: auto;
+  margin: 0 -16px;
+  padding: 12px 16px;
+  border-block: 1px solid var(--separator);
+}
+
+.context:focus-visible {
+  outline-offset: -2px;
+}
+
+.note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+@keyframes show {
+  from {
+    opacity: 0;
+  }
+}
+
+/* One scrolling column, with the media on top */
+@media (max-width: 900px) {
+  .layout {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .stage {
+    flex: none;
+    height: 62dvh;
+  }
+
+  .view {
+    padding: 0 0 12px;
+  }
+
+  .item {
+    max-height: calc(62dvh - 76px);
+  }
+
+  .info {
+    width: auto;
+    overflow: visible;
+  }
+
+  .context {
+    flex: none;
+    height: 260px;
+  }
+}

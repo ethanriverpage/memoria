@@ -1,0 +1,288 @@
+/**
+ * What to say about runs of memoria.
+ */
+
+import { plural } from './format.js';
+
+export const isActive = (run) => run.state === 'queued' || run.state === 'running';
+
+/** Whether a run, or the check of its output, is still going to change. */
+export const isChanging = (run) => isActive(run) || Boolean(run.is_checking);
+
+export const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
+
+/** The exports of a run, such as "imessage-mac" or "imessage-mac and 2 more". */
+export function getRunName({ exports: names }) {
+  return names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0];
+}
+
+const STATES = {
+  queued: { label: 'Waiting', icon: 'clock' },
+  running: { label: 'Running', busy: true },
+  succeeded: { label: 'Processed', icon: 'check', tone: 'success' },
+  failed: { label: 'Failed', icon: 'alert', tone: 'danger' },
+  cancelled: { label: 'Cancelled', icon: 'close' },
+  interrupted: { label: 'Interrupted', icon: 'alert', tone: 'danger' },
+};
+
+const UPLOAD_LABELS = {
+  complete: ', uploaded',
+  incomplete: ', upload incomplete',
+  not_attempted: ', not uploaded',
+};
+
+/**
+ * A run in a few words, for lists.
+ *
+ * @returns {{label: string, icon: string, busy: boolean, tone: 'success'|'danger'|undefined}}
+ */
+export function describeStatus(run) {
+  const status = STATES[run.state];
+  if (run.cancelling) return { ...status, label: 'Stopping' };
+  if (run.files_missing && !isActive(run)) {
+    return { label: `${describeMissingStatus(run, status)}, ${run.files_missing.toLocaleString()} missing`, icon: 'alert', tone: 'danger' };
+  }
+  if (run.upload_of) return describeUploadStatus(run, status);
+  const label = status.label + (UPLOAD_LABELS[run.upload_result] || '');
+  // Files that were processed but not uploaded are not what was asked for
+  if (run.state === 'succeeded' && isUploadProblem(run)) {
+    return { label, icon: 'alert', tone: 'danger' };
+  }
+  // Neither a success nor a failure
+  if (run.state === 'succeeded' && run.files_set_aside) {
+    const count = run.files_set_aside.toLocaleString();
+    const done = run.upload ? 'Uploaded' : 'Processed';
+    return { label: `${done}, ${count} ${run.upload ? 'left out' : 'set aside'}`, icon: 'alert' };
+  }
+  return { ...status, label };
+}
+
+/** What a run did before a check found files missing. */
+function describeMissingStatus(run, status) {
+  if (run.state === 'succeeded') return run.upload_result === 'complete' ? 'Uploaded' : status.label;
+  return run.upload_of && run.state === 'failed' ? 'Upload incomplete' : status.label;
+}
+
+/** The same for a run that only uploads. */
+function describeUploadStatus(run, status) {
+  if (isActive(run)) {
+    return { ...status, label: run.state === 'queued' ? 'Waiting to upload' : 'Uploading' };
+  }
+  if (run.state === 'succeeded') {
+    return run.files_set_aside
+      ? { label: `Uploaded, ${run.files_set_aside.toLocaleString()} left out`, icon: 'alert' }
+      : { ...status, label: 'Uploaded' };
+  }
+  const result = run.upload_result === 'incomplete' ? 'upload incomplete' : 'not uploaded';
+  return {
+    ...status,
+    label: run.state === 'failed'
+      ? `${result[0].toUpperCase()}${result.slice(1)}` : `${status.label}, ${result}`,
+  };
+}
+
+const FAILURES = {
+  did_not_start: "Couldn't start",
+  export_unavailable: "Couldn't start",
+  input_not_found: "Couldn't start",
+  input_not_a_folder: "Couldn't start",
+  output_not_writable: "Couldn't start",
+  output_missing: "Couldn't start",
+  not_enough_space: "Couldn't start",
+  no_exports_found: 'Nothing to process',
+  exports_failed: "Some data couldn't be processed",
+  stopped_unexpectedly: 'Stopped unexpectedly',
+  unexpected_error: 'Stopped by an error',
+};
+
+function describeFiles({ succeeded, failed }) {
+  if (failed) return `Processed ${succeeded.toLocaleString()} of ${plural(succeeded + failed, 'file')}`;
+  return succeeded ? `Processed ${plural(succeeded, 'file')}` : 'No files found';
+}
+
+/**
+ * What the uploads found in Immich, in one phrase, such as "3,032 new, 18,471 already in
+ * Immich". Null for runs that didn't compare their files with Immich.
+ *
+ * @param {Array} uploads - Albums of a run
+ */
+export function describeCounts(uploads) {
+  const counted = uploads.filter((item) => item.new !== undefined);
+  if (!counted.length || counted.length < uploads.length) return null;
+  const sum = (key) => counted.reduce((total, item) => total + (item[key] || 0), 0);
+  const parts = [`${sum('new').toLocaleString()} new`];
+  if (sum('already_uploaded')) parts.push(`${sum('already_uploaded').toLocaleString()} already in Immich`);
+  if (sum('in_trash')) parts.push(`${sum('in_trash').toLocaleString()} in Immich's trash`);
+  if (sum('unsupported')) parts.push(`${sum('unsupported').toLocaleString()} of a type that Immich doesn't take`);
+  const missing = sum('files') - ['new', 'already_uploaded', 'in_trash', 'unsupported']
+    .reduce((total, key) => total + sum(key), 0);
+  if (missing > 0) parts.push(`${missing.toLocaleString()} not uploaded`);
+  return parts.join(', ');
+}
+
+/** How a finished run went, in a few words. The sections below have the numbers. */
+export function describeOutcome(run) {
+  const { files_missing: missing, files_expected: expected } = run;
+  if (missing === 1 && expected === 1) return 'The file is missing in Immich';
+  if (missing) {
+    const count = missing < expected ? `${missing.toLocaleString()} of` : 'All';
+    return `${count} ${plural(expected, 'file')} ${are(missing)} missing in Immich`;
+  }
+  if (run.state === 'succeeded') return describeSuccess(run);
+  if (run.upload_of && run.state === 'failed' && !FAILURES[run.reason]) {
+    return run.upload_result === 'incomplete' ? 'Upload incomplete' : 'Nothing was uploaded';
+  }
+
+  let ended = STATES[run.state].label;
+  if (run.state === 'failed') {
+    ended = FAILURES[run.reason] || 'The run failed';
+    if (run.reason === 'exports_failed' && !run.progress.files.succeeded) {
+      ended = "The data couldn't be processed";
+    }
+  } else if (!run.started_at) {
+    return `${ended} before it started`;
+  }
+  if (!run.started_at) return ended;
+  if (run.upload_result === 'incomplete') return `${ended}, upload incomplete`;
+  return run.upload_result === 'not_attempted' ? `${ended}, nothing uploaded` : ended;
+}
+
+const are = (count) => (count === 1 ? 'is' : 'are');
+
+const UPLOAD_OUTCOMES = {
+  complete: 'Upload complete',
+  incomplete: 'Upload incomplete',
+  not_attempted: 'Nothing was uploaded',
+};
+
+function describeSuccess(run) {
+  const { files } = run.progress;
+  const upload = (files.total || run.upload_of) && UPLOAD_OUTCOMES[run.upload_result];
+  const parts = [upload || describeFiles(files)];
+  if (upload && files.failed) parts.push(`${files.failed.toLocaleString()} failed`);
+  if (run.files_set_aside) {
+    parts.push(`${run.files_set_aside.toLocaleString()} ${run.upload ? 'left out' : 'set aside'}`);
+  }
+  return parts.join(', ');
+}
+
+export const OUTPUT_GONE = 'The output is gone.';
+
+const UPLOAD_REASONS = {
+  immich_not_configured: "Immich isn't configured.",
+  immich_cli_missing: "The Immich command line tool isn't installed.",
+  immich_auth_failed: 'Immich refused the connection. Check its address and key.',
+  upload_failed: 'Immich reported an error. Check that it is running and has free space.',
+  upload_check_failed: "Immich didn't say which files it has. Check the permissions of its key.",
+  upload_memory_failed: "The list of earlier uploads can't be used. Check UPLOAD_DATABASE_PATH.",
+  uploads_unfinished: 'The upload took too long.',
+  no_upload_targets: 'There were no files to upload.',
+};
+
+/** Whether the output of a run can go to Immich without processing it again. */
+export function canUploadAgain(run) {
+  const later = run.later_upload;
+  // A later upload can be complete and still leave files missing, says the check
+  const isSettled = later && (
+    isActive(later) || (later.upload_result === 'complete' && !run.upload_again?.missing)
+  );
+  return run.upload_again?.status === 'available' && !isSettled;
+}
+
+/**
+ * The result of a check in one phrase.
+ *
+ * "Couldn't check" and "missing" have to look different: only the second is about files.
+ *
+ * @param {Object} check - Must be over
+ * @returns {{title: string, icon: string, tone: 'success'|'danger'|undefined}}
+ */
+export function describeCheck({ state, status, reason, counts }) {
+  if (state === 'cancelled') return { title: 'The check was cancelled before it finished', icon: 'close' };
+  if (state === 'interrupted') return { title: "The check didn't finish", icon: 'close' };
+  if (reason === 'nothing_to_check') return { title: 'There was nothing to check', icon: 'check' };
+  if (!counts) return { title: "Couldn't check the archive", icon: 'close' };
+  const { found, missing, in_trash: trashed, unreadable } = counts;
+  if (status === 'missing') {
+    return { title: `${plural(missing, 'file')} ${are(missing)} missing in Immich`, icon: 'alert', tone: 'danger' };
+  }
+  if (status !== 'complete') {
+    return { title: `Couldn't check ${plural(unreadable, 'file')}`, icon: 'close' };
+  }
+  const total = found + trashed;
+  if (!total) return { title: 'There are no files of a type that Immich takes', icon: 'check' };
+  if (trashed) {
+    return {
+      title: `${found.toLocaleString()} of ${plural(total, 'file')} ${are(found)} in Immich, ${trashed.toLocaleString()} ${are(trashed)} in its trash`,
+      icon: 'alert',
+    };
+  }
+  return {
+    title: total === 1 ? 'The file is in Immich' : `All ${plural(total, 'file')} are in Immich`,
+    icon: 'check',
+    tone: 'success',
+  };
+}
+
+/** What a check found besides its main result. */
+export function listCheckDetails(counts) {
+  return [
+    { label: "In Immich's trash", count: counts.in_trash },
+    { label: "Couldn't be read", count: counts.missing ? counts.unreadable : 0 },
+    { label: 'Not in the album', count: counts.not_in_album },
+    { label: 'Album not checked', count: counts.album_unknown },
+    { label: "Of a type that Immich doesn't take", count: counts.unsupported },
+  ].filter(({ count }) => count > 0);
+}
+
+/** A check for screen readers. Changes only when there is something new to say. */
+export function announceCheck(check) {
+  if (!check) return '';
+  if (check.cancelling) return 'Stopping the check';
+  if (check.state === 'queued') return 'The archive check is waiting';
+  return check.state === 'running' ? 'Checking the archive' : describeCheck(check).title;
+}
+
+/** What the headline of a finished run doesn't say. The buttons say what to do next. */
+export function explainOutcome(run) {
+  const isGone = run.upload_again?.status === 'output_missing' && run.reason !== 'output_missing';
+  return [
+    run.message,
+    run.started_at && isUploadProblem(run) && UPLOAD_REASONS[run.upload_reason],
+    isGone && OUTPUT_GONE,
+  ].filter(Boolean);
+}
+
+/** What a run is doing now: {title, done, total, announcement}. Titles change often. */
+export function describeActivity(run) {
+  if (run.cancelling) return { title: 'Stopping', announcement: 'Stopping the run' };
+  if (run.state === 'queued') return { title: 'Waiting', announcement: 'The run is waiting' };
+  const { current, uploads } = run.progress;
+  if (current) {
+    const { processor, action, done, total } = current;
+    return {
+      title: processor ? `${processor}: ${action}` : action,
+      done,
+      total,
+      announcement: processor ? `Processing ${processor}` : action,
+    };
+  }
+  const upload = uploads.find(({ status }) => status === 'running');
+  if (upload) {
+    const title = `Uploading to ${upload.album}`;
+    return { title, announcement: title };
+  }
+  return { title: 'Preparing', announcement: 'Preparing' };
+}
+
+/** Add up problems with the same reason, most frequent first. */
+export function groupProblems(problems) {
+  const groups = new Map();
+  for (const { reason, count, processors } of problems) {
+    const group = groups.get(reason) || { reason, count: 0, processors: [] };
+    group.count += count;
+    group.processors = [...new Set([...group.processors, ...processors])];
+    groups.set(reason, group);
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count);
+}

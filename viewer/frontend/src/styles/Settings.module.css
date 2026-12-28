@@ -1,0 +1,81 @@
+.settings {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tabs {
+  flex-shrink: 0;
+  padding: 16px 16px 0;
+  text-align: center;
+}
+
+.scroller {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.column {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 24px 56px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.connectForm {
+  margin-top: 24px;
+}
+
+.connectForm .input {
+  width: 300px;
+  max-width: 55vw;
+}
+
+.secondary {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.warning {
+  color: var(--danger-text);
+}
+
+/* What a merged contact was like */
+.snapshot {
+  padding: 4px 14px 12px 44px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.snapshot dt {
+  float: left;
+  clear: left;
+  margin-right: 6px;
+}
+
+.snapshot dt::after {
+  content: ':';
+}
+
+.snapshot dd {
+  color: var(--text);
+}
+
+@media (max-width: 480px) {
+  .column {
+    padding-inline: 16px;
+  }
+
+  .tabs {
+    padding-inline: 8px;
+  }
+}

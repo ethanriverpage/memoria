@@ -228,6 +228,7 @@ Memoria automatically:
 2. Groups them for consolidated processing
 3. Deduplicates identical files across all exports
 4. Creates a single unified output
+5. Uploads it to one Immich album, if uploading is set up. The album is named after the first export, like the files: `iMessage/{device}`
 
 ---
 

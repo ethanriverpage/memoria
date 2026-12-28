@@ -1,7 +1,7 @@
 """Processing utilities for parallel execution, caching, and temp directories.
 
 All batch processing functions use threading (ThreadPoolExecutor) for within-export
-parallelism. Cross-export parallelism uses ProcessPoolExecutor directly in memoria.py.
+parallelism. Cross-export parallelism uses ProcessPoolExecutor in common/runs.
 """
 
 from common.processing.batch import (

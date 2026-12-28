@@ -1,0 +1,124 @@
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 200px;
+  height: 100%;
+  padding: 32px 24px;
+  text-align: center;
+  animation: fade var(--medium) var(--ease-out);
+}
+
+.icon {
+  margin-bottom: 8px;
+  color: var(--text-secondary);
+}
+
+.title {
+  font-weight: 600;
+}
+
+.text {
+  max-width: 36ch;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.action {
+  margin-top: 12px;
+}
+
+/* Placeholder rows, shown once loading takes noticeable time */
+.skeleton {
+  animation: fade var(--medium) var(--ease-out) 150ms backwards;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 64px;
+  padding: 0 10px;
+}
+
+.circle,
+.line,
+.tile {
+  background: var(--fill);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.circle {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+.lines {
+  flex: 1;
+}
+
+.line {
+  height: 10px;
+  width: 45%;
+  border-radius: 5px;
+}
+
+.line + .line {
+  width: 75%;
+  margin-top: 9px;
+}
+
+.bubble {
+  height: 38px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-bubble);
+}
+
+.mine {
+  margin-left: auto;
+}
+
+.tile {
+  aspect-ratio: 1;
+  border-radius: var(--radius-sm);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 1px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.more:not(:empty) {
+  padding: 14px;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}

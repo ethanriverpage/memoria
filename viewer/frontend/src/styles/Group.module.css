@@ -1,0 +1,114 @@
+.group {
+  margin-top: 24px;
+}
+
+.group:first-child {
+  margin-top: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px 6px;
+}
+
+.title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.rows {
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+
+.footer {
+  padding: 6px 4px 0;
+  max-width: 65ch;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  text-align: left;
+}
+
+.row + .row {
+  border-top: 1px solid var(--separator);
+}
+
+.row:first-child {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.row:last-child {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.row:only-child {
+  border-radius: var(--radius);
+}
+
+button.row,
+label.row {
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease-out);
+}
+
+button.row:hover:not(:disabled),
+label.row:hover {
+  background: var(--fill);
+}
+
+button.row:disabled {
+  cursor: default;
+}
+
+label.row:has(input:disabled) {
+  background: none;
+  cursor: default;
+}
+
+label.row:has(input:disabled) .label {
+  color: var(--text-secondary);
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+}
+
+.label,
+.detail {
+  overflow-wrap: anywhere;
+}
+
+.detail {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 60%;
+  color: var(--text-secondary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.chevron {
+  color: var(--text-secondary);
+}

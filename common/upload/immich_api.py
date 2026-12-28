@@ -9,7 +9,7 @@ This is a production client extracted from the test client patterns.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set
 
 import requests
 
@@ -20,6 +20,9 @@ SEARCH_PAGE_SIZE = 1000
 
 # Assets tagged per request; one request for a whole album can time out
 TAG_BATCH_SIZE = 500
+
+# Files checked per request, and assets added to an album per request
+CHECK_BATCH_SIZE = 500
 
 # Default platform tag colors (match standalone/test_immich_api.py PLATFORM_TAGS)
 DEFAULT_PLATFORM_COLORS: Dict[str, str] = {
@@ -37,6 +40,13 @@ class ImmichAPIError(Exception):
     def __init__(self, message: str, status_code: Optional[int] = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+class ExistingAsset(NamedTuple):
+    """An asset that Immich has for a checksum."""
+
+    id: str
+    is_trashed: bool
 
 
 class ImmichAPIClient:
@@ -143,6 +153,80 @@ class ImmichAPIClient:
                 return False, f"Server returned status {response.status_code}"
         except ImmichAPIError as e:
             return False, str(e)
+
+    def _request_json(self, method: str, endpoint: str, **kwargs: Any) -> Any:
+        """Make a request and return its JSON. Anything else is an ImmichAPIError."""
+        response = self._request(method, endpoint, **kwargs)
+        try:
+            return response.json()
+        except ValueError as e:
+            raise ImmichAPIError(f"{method} {endpoint} returned no JSON") from e
+
+    def get_user_id(self) -> str:
+        """Return the ID of the account that the key belongs to."""
+        user = self._request_json("GET", "/users/me")
+        if not isinstance(user, dict) or not user.get("id"):
+            raise ImmichAPIError("GET /users/me returned no ID")
+        return str(user["id"])
+
+    def get_media_extensions(self) -> List[str]:
+        """Return the file extensions that Immich accepts as photos and videos."""
+        types = self._request_json("GET", "/server/media-types")
+        try:
+            return [str(e).lower() for e in (*types["image"], *types["video"])]
+        except (KeyError, TypeError) as e:
+            raise ImmichAPIError("GET /server/media-types is incomplete") from e
+
+    # -------------------------------------------------------------------------
+    # Assets
+    # -------------------------------------------------------------------------
+
+    def find_by_checksum(self, checksums: Sequence[str]) -> Dict[str, ExistingAsset]:
+        """Find the assets of this account that are the same file. Changes nothing.
+
+        Args:
+            checksums: SHA-1 of files, in base64.
+
+        Returns:
+            Assets by checksum, also hidden ones and those in the trash. A missing
+            checksum means that Immich said it doesn't have the file.
+
+        Raises:
+            ImmichAPIError: If Immich didn't answer for every file.
+        """
+        found: Dict[str, ExistingAsset] = {}
+        unique = list(dict.fromkeys(checksums))
+        for start in range(0, len(unique), CHECK_BATCH_SIZE):
+            batch = unique[start : start + CHECK_BATCH_SIZE]
+            answer = self._request_json(
+                "POST",
+                "/assets/bulk-upload-check",
+                json={"assets": [{"id": c, "checksum": c} for c in batch]},
+                timeout=max(self.timeout, 120),
+            )
+            try:
+                results = {r["id"]: r for r in answer["results"]}
+                for checksum in batch:
+                    result = results[checksum]
+                    if result["action"] == "accept":
+                        continue
+                    if result.get("reason") != "duplicate" or not result.get("assetId"):
+                        raise KeyError("assetId")
+                    trashed = result.get("isTrashed")
+                    if trashed is None:  # Before Immich 1.115
+                        trashed = self.get_asset(result["assetId"])["isTrashed"]
+                    found[checksum] = ExistingAsset(result["assetId"], bool(trashed))
+            except (KeyError, TypeError) as e:
+                raise ImmichAPIError("bulk-upload-check gave no clear answer") from e
+        return found
+
+    def get_asset(self, asset_id: str) -> Dict[str, Any]:
+        """Return the details of an asset.
+
+        Raises:
+            ImmichAPIError: Also if the asset doesn't exist.
+        """
+        return self._request_json("GET", f"/assets/{asset_id}")
 
     # -------------------------------------------------------------------------
     # Tags
@@ -388,6 +472,58 @@ class ImmichAPIClient:
             if album.get("albumName") == album_name:
                 return album
         return None
+
+    def add_to_album(self, album_name: str, asset_ids: Sequence[str]) -> None:
+        """Add assets to an album, which is created if it doesn't exist.
+
+        Raises:
+            ImmichAPIError: If an asset could not be added.
+        """
+        if not asset_ids:
+            return
+        album = self.find_album_by_name(album_name)
+        if album is None:
+            album = self._request_json("POST", "/albums", json={"albumName": album_name})
+        failed = 0
+        for start in range(0, len(asset_ids), CHECK_BATCH_SIZE):
+            results = self._request_json(
+                "PUT",
+                f"/albums/{album['id']}/assets",
+                json={"ids": list(asset_ids[start : start + CHECK_BATCH_SIZE])},
+                timeout=max(self.timeout, 120),
+            )
+            failed += sum(
+                not r.get("success") and r.get("error") != "duplicate" for r in results
+            )
+        if failed:
+            raise ImmichAPIError(f"{failed} asset(s) could not be added to the album")
+
+    def get_album_asset_ids(self, album_name: str) -> Set[str]:
+        """Return the IDs of what is in the albums with a name.
+
+        This includes the hidden videos of the Live Photos there. No album is the same
+        as an empty one.
+
+        Raises:
+            ImmichAPIError: If Immich didn't list everything.
+        """
+        found: Set[str] = set()
+        try:
+            for album in self._request_json("GET", "/albums"):
+                if album["albumName"] != album_name:
+                    continue
+                details = self._request_json("GET", f"/albums/{album['id']}")
+                # Newer versions leave the assets out
+                assets = details.get("assets")
+                if assets is None or (not assets and details.get("assetCount")):
+                    assets = self._search_album_assets(album["id"])
+                for asset in assets:
+                    found.add(asset["id"])
+                    if asset.get("livePhotoVideoId"):
+                        found.add(asset["livePhotoVideoId"])
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise ImmichAPIError("The album could not be listed completely") from e
+        return found
 
     def get_album(self, album_id: str) -> Optional[Dict[str, Any]]:
         """Get album details including assets.

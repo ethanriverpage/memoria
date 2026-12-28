@@ -153,3 +153,6 @@ POTENTIAL_REFACTORS.md
 dedup.db
 dedup.db-shm
 dedup.db-wal
+
+# Web interface
+node_modules/

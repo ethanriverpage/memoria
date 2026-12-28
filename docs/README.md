@@ -26,6 +26,8 @@ Each platform guide includes export instructions, processing details, and a tech
 - `Parallel-Processing.md` - Process multiple exports simultaneously
 - `Deduplication.md` - Within-processor and cross-processor duplicate detection
 - `Logging.md` - Logging levels and configuration options
+- `Run-Events.md` - Events for programs that follow a run
+- `Web-Runs.md` - Running memoria from the web page
 
 ### Reference
 
