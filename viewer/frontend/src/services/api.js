@@ -1,0 +1,691 @@
+/**
+ * API client for Messages Archive backend.
+ * 
+ * API v2.0 - Multi-platform message archive with unified contacts.
+ */
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+
+// Base URL for direct API access (used for media files)
+export const API_HOST = import.meta.env.VITE_API_HOST || '';
+
+/** Sent to the window when the server wants the password again. */
+export const SIGNED_OUT = 'memoria:signed-out';
+
+/**
+ * Handle API response and errors.
+ */
+async function handleResponse(response) {
+  if (response.status === 401) {
+    window.dispatchEvent(new Event(SIGNED_OUT));
+  }
+  if (!response.ok) {
+    // Not JSON if the server itself is down and a proxy answers
+    const error = await response.json().catch(() => ({
+      detail: `The server isn't responding (HTTP ${response.status}).`,
+    }));
+    // Handle nested error structure: {detail: {error: {message: "..."}}}
+    const detail = error.detail;
+    let message;
+    if (typeof detail === 'string') {
+      message = detail;
+    } else if (Array.isArray(detail)) {
+      // Validation errors
+      message = detail.map((item) => item.msg).join('; ');
+    } else if (detail?.error?.message) {
+      message = detail.error.message;
+    } else if (error.error?.message) {
+      message = error.error.message;
+    } else {
+      message = `HTTP ${response.status}`;
+    }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+// ============================================================================
+// Sign-in
+// ============================================================================
+
+/**
+ * @returns {Promise<{login_required: boolean, signed_in: boolean}>}
+ */
+export async function getSignInStatus() {
+  return handleResponse(await fetch(`${API_BASE_URL}/auth/status`));
+}
+
+export async function signIn(password) {
+  return handleResponse(await fetch(`${API_BASE_URL}/auth/sign-in`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  }));
+}
+
+export async function signOut() {
+  return handleResponse(await fetch(`${API_BASE_URL}/auth/sign-out`, { method: 'POST' }));
+}
+
+// ============================================================================
+// Conversations
+// ============================================================================
+
+/**
+ * Transform raw message from API to frontend format.
+ */
+function transformMessage(msg) {
+  return {
+    ...msg,
+    sender_name: msg.sender?.display_name || 'Unknown',
+    sender: msg.sender?.display_name || 'Unknown',
+    sender_id: msg.sender?.contact_id || msg.sender?.identity_id || null,
+    is_from_me: msg.sender?.is_me || false,
+    text: msg.content,
+    message_type: msg.type,
+  };
+}
+
+/**
+ * Normalize conversation object from API to frontend format.
+ * Adds camelCase aliases and ensures consistent property names.
+ */
+function normalizeConversation(conv) {
+  return {
+    ...conv,
+    // Ensure id is always the primary identifier (no legacy fallbacks needed)
+    id: conv.id,
+    // Add camelCase aliases for snake_case properties
+    contactName: conv.contact_name,
+    contactId: conv.contact_id,
+    groupName: conv.group_name,
+    identityValue: conv.identity_value,
+    // Computed display name for convenience
+    displayName: conv.contact_name || conv.group_name || conv.identity_value,
+  };
+}
+
+/**
+ * Check if a contact's conversations are shown as one: only if all are iMessage
+ * (one contact with several phone numbers or emails).
+ */
+function isCombined(details) {
+  const conversations = details.platform_conversations || [];
+  return conversations.length > 1 && conversations.every((c) => c.platform === 'imessage');
+}
+
+async function fetchMessages(conversationId, combined, params) {
+  const query = new URLSearchParams(params);
+  if (combined) query.set('include_contact_conversations', 'true');
+  const response = await fetch(
+    `${API_BASE_URL}/conversations/${encodeURIComponent(conversationId)}/messages?${query}`
+  );
+  return handleResponse(response);
+}
+
+/**
+ * Get a conversation with its newest messages, or those around one message.
+ * @param {string} conversationId - The conversation ID
+ * @param {Object} options
+ * @param {number} options.limit - Number of messages to fetch
+ * @param {string} options.around - Message ID to center on
+ * @returns {Promise<Object>} The conversation with messages (oldest first), whether it is
+ *   combined, and olderCursor and newerCursor (null at either end)
+ */
+export async function getConversation(conversationId, { limit = 50, around = null } = {}) {
+  const response = await fetch(
+    `${API_BASE_URL}/conversations/${encodeURIComponent(conversationId)}`
+  );
+  const details = await handleResponse(response);
+  const combined = isCombined(details);
+  const data = await fetchMessages(conversationId, combined, { limit, ...(around && { around }) });
+  const messages = data.items.map(transformMessage);
+  // Pages are newest first, except around a message (if it exists)
+  if (!around || !messages.some((message) => message.id === around)) {
+    messages.reverse();
+  }
+  
+  return normalizeConversation({
+    ...details,
+    messages,
+    combined,
+    total_messages: combined
+      ? details.platform_conversations.reduce((sum, c) => sum + c.message_count, 0)
+      : details.message_count || 0,
+    olderCursor: data.next_cursor,
+    newerCursor: data.newer_cursor,
+  });
+}
+
+/**
+ * Fetch the next messages of a conversation.
+ * @param {Object} conversation - Conversation from getConversation
+ * @param {string} direction - 'older' or 'newer'
+ * @param {number} limit - Number of messages to fetch
+ * @returns {Promise<{messages: Array, cursor: string|null}>} Messages, oldest first
+ */
+export async function fetchMoreMessages(conversation, direction, limit = 50) {
+  const data = await fetchMessages(conversation.id, conversation.combined, {
+    limit,
+    direction,
+    cursor: direction === 'older' ? conversation.olderCursor : conversation.newerCursor,
+  });
+  return { messages: data.items.map(transformMessage).reverse(), cursor: data.next_cursor };
+}
+
+/**
+ * Find the newest messages in a conversation that contain some text.
+ * @param {Object} conversation - Conversation from getConversation
+ * @param {string} query - Text to find
+ * @returns {Promise<{ids: string[], hasMore: boolean}>} Message IDs, oldest first
+ */
+export async function searchConversation(conversation, query) {
+  const data = await fetchMessages(conversation.id, conversation.combined, {
+    limit: 100,
+    search: query,
+  });
+  return { ids: data.items.map((message) => message.id).reverse(), hasMore: data.has_more };
+}
+
+/**
+ * List all conversations.
+ * @param {string} search - Optional search filter for participants/chat name
+ * @param {number} limit - Maximum number of results
+ * @param {string} sort - Sort order: 'recent' or 'alphabetical'
+ * @param {string} platform - Optional platform filter
+ * @param {string} type - Optional type filter: 'direct' or 'group'
+ * @param {number} offset - Pagination offset
+ * @param {boolean} groupByContact - Group direct conversations by contact (default true)
+ */
+export async function listConversations(search = '', limit = 50, sort = 'recent', platform = null, type = null, offset = 0, groupByContact = true) {
+  const params = new URLSearchParams({ limit: String(limit), sort, offset: String(offset) });
+  if (search) {
+    params.append('search', search);
+  }
+  if (platform) {
+    params.append('platform', platform);
+  }
+  if (type) {
+    params.append('type', type);
+  }
+  if (groupByContact) {
+    params.append('group_by_contact', 'true');
+  }
+  const response = await fetch(`${API_BASE_URL}/conversations?${params}`);
+  const data = await handleResponse(response);
+  
+  // Normalize each conversation item for consistent property names
+  return {
+    ...data,
+    items: (data.items || []).map(normalizeConversation),
+  };
+}
+
+// ============================================================================
+// Stats & Health
+// ============================================================================
+
+/**
+ * Get database statistics.
+ */
+export async function getStats() {
+  const response = await fetch(`${API_BASE_URL}/stats`);
+  return handleResponse(response);
+}
+
+// ============================================================================
+// Contacts
+// ============================================================================
+
+/**
+ * Get list of contacts with filtering options.
+ * @param {Object} options - Filter options
+ * @param {string} options.search - Search term for name/identity
+ * @param {string} options.platform - Filter by platform (imessage, instagram, etc.)
+ * @param {boolean} options.hasMessages - Only contacts with messages
+ * @param {boolean} options.unresolved - Only contacts without display name
+ * @param {string} options.messageCountType - Message count type for sorting: 'both', 'dm', 'group'
+ * @param {number} options.offset - Pagination offset
+ * @param {number} options.limit - Results per page
+ */
+export async function listContacts(options = {}) {
+  const params = new URLSearchParams();
+  if (options.search) params.append('search', options.search);
+  if (options.platform) params.append('platform', options.platform);
+  if (options.hasMessages) params.append('has_messages', 'true');
+  if (options.unresolved) params.append('unresolved', 'true');
+  if (options.sort) params.append('sort', options.sort);
+  if (options.messageCountType && options.messageCountType !== 'both') {
+    params.append('message_count_type', options.messageCountType);
+  }
+  if (options.offset) params.append('offset', String(options.offset));
+  params.append('limit', String(options.limit || 50));
+  
+  const response = await fetch(`${API_BASE_URL}/contacts?${params}`);
+  return handleResponse(response);
+}
+
+/**
+ * Search contacts for autocomplete.
+ * @param {string} query - Search query
+ * @param {number} limit - Maximum results
+ * @param {boolean} hasMedia - Only return contacts with media attachments
+ */
+export async function searchContacts(query, limit = 10, hasMedia = false) {
+  const params = new URLSearchParams({
+    q: query,
+    limit: String(limit),
+  });
+  if (hasMedia) {
+    params.append('has_media', 'true');
+  }
+  const response = await fetch(`${API_BASE_URL}/contacts/search?${params}`);
+  return handleResponse(response);
+}
+
+/**
+ * Get a single contact by ID.
+ */
+export async function getContact(contactId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}`);
+  return handleResponse(response);
+}
+
+/**
+ * Update contact display name.
+ */
+export async function updateContact(contactId, updates) {
+  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Merge two contacts.
+ */
+export async function mergeContacts(sourceId, targetId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Unmerge an identity from a contact.
+ */
+export async function unmergeIdentity(contactId, identityId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}/unmerge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identity_id: identityId }),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Claim an identity as belonging to "Me".
+ * Moves the identity from its current contact to the Me contact.
+ * @param {string} identityId - Identity ID to claim
+ */
+export async function claimIdentityAsMe(identityId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/claim-as-me`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identity_id: identityId }),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Set a contact as "Me".
+ * Designates the specified contact as the primary "Me" contact.
+ * If another "Me" contact exists, its identities are merged into this contact.
+ * @param {string} contactId - Contact ID to designate as Me
+ */
+export async function setContactAsMe(contactId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}/set-as-me`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Upload a photo for a contact.
+ * @param {string} contactId - Contact ID
+ * @param {File} file - Image file to upload
+ */
+export async function uploadContactPhoto(contactId, file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}/photo`, {
+    method: 'POST',
+    body: formData,
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Update an identity's display name.
+ * @param {string} identityId - Identity ID
+ * @param {string} displayName - New display name
+ */
+export async function updateIdentity(identityId, displayName) {
+  const response = await fetch(`${API_BASE_URL}/identities/${identityId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ display_name: displayName }),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Recalculate message stats for all contacts.
+ */
+export async function recalculateContactStats() {
+  const response = await fetch(`${API_BASE_URL}/contacts/recalculate-stats`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Get suggested contact matches for merging.
+ */
+export async function getSuggestedMatches() {
+  const response = await fetch(`${API_BASE_URL}/contacts/suggested-matches`);
+  return handleResponse(response);
+}
+
+/**
+ * Get suggested matches for a specific contact.
+ * @param {string} contactId - Contact ID
+ */
+export async function getContactSuggestedMatches(contactId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}/suggested-matches`);
+  return handleResponse(response);
+}
+
+/**
+ * Accept a suggested contact match (merge contacts).
+ * @param {string} suggestionId - Suggestion ID
+ */
+export async function acceptSuggestedMatch(suggestionId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/suggested-matches/${suggestionId}/accept`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Reject a suggested contact match.
+ * @param {string} suggestionId - Suggestion ID
+ */
+export async function rejectSuggestedMatch(suggestionId) {
+  const response = await fetch(`${API_BASE_URL}/contacts/suggested-matches/${suggestionId}/reject`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Regenerate suggested contact matches.
+ * Scans all contacts and creates new suggestions.
+ */
+export async function regenerateSuggestedMatches() {
+  const response = await fetch(`${API_BASE_URL}/contacts/suggested-matches/regenerate`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Consolidate contacts with exact same names.
+ * Automatically merges all duplicate-name contacts.
+ */
+export async function consolidateContacts() {
+  const response = await fetch(`${API_BASE_URL}/contacts/consolidate`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Get the connection to Weaver: {connected, url, last_synced_at}.
+ */
+export async function getWeaverStatus() {
+  const response = await fetch(`${API_BASE_URL}/weaver`);
+  return handleResponse(response);
+}
+
+/**
+ * Connect to Weaver. Fails if it can't be read with the token.
+ */
+export async function connectWeaver(url, token) {
+  const response = await fetch(`${API_BASE_URL}/weaver`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, token }),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Forget the address and token of Weaver.
+ */
+export async function disconnectWeaver() {
+  const response = await fetch(`${API_BASE_URL}/weaver`, { method: 'DELETE' });
+  return handleResponse(response);
+}
+
+/**
+ * Update names, phones, emails and photos from Weaver.
+ */
+export async function syncFromWeaver() {
+  const response = await fetch(`${API_BASE_URL}/weaver/sync`, { method: 'POST' });
+  return handleResponse(response);
+}
+
+/**
+ * Get merge history entries.
+ * @param {Object} options - Filter options
+ * @param {number} options.offset - Pagination offset
+ * @param {number} options.limit - Results per page
+ * @param {string} options.triggeredBy - Filter by 'import' or 'user'
+ * @param {string} options.mergeType - Filter by merge type
+ */
+export async function getMergeHistory(options = {}) {
+  const params = new URLSearchParams();
+  if (options.offset) params.append('offset', String(options.offset));
+  params.append('limit', String(options.limit || 50));
+  if (options.triggeredBy) params.append('triggered_by', options.triggeredBy);
+  if (options.mergeType) params.append('merge_type', options.mergeType);
+  
+  const response = await fetch(`${API_BASE_URL}/merge-history?${params}`);
+  return handleResponse(response);
+}
+
+/**
+ * Get export statistics (counts of what will be exported).
+ */
+export async function getExportStats() {
+  const response = await fetch(`${API_BASE_URL}/contacts/export`);
+  return handleResponse(response);
+}
+
+/**
+ * Export all contacts as a VCF file.
+ * Triggers a file download.
+ */
+export function exportAllContactsVCF() {
+  // Create a link and trigger download
+  const link = document.createElement('a');
+  link.href = `${API_BASE_URL}/contacts/export.vcf`;
+  link.download = 'contacts_export.vcf';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+/**
+ * Export a single contact as a VCF file.
+ * Triggers a file download.
+ * @param {string} contactId - Contact ID to export
+ * @param {string} contactName - Contact name for filename
+ */
+export function exportContactVCF(contactId, contactName) {
+  const link = document.createElement('a');
+  link.href = `${API_BASE_URL}/contacts/${contactId}/export.vcf`;
+  // Use contact name for filename, sanitized
+  const safeName = (contactName || 'contact').replace(/[^a-zA-Z0-9]/g, '_');
+  link.download = `${safeName}.vcf`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+// ============================================================================
+// Import
+// ============================================================================
+
+/**
+ * Scan for available exports in the import directory.
+ * @returns {Promise<{exports: Array, total_estimated_messages: number, warnings: Array}>}
+ */
+export async function scanExports() {
+  const response = await fetch(`${API_BASE_URL}/import/scan`);
+  return handleResponse(response);
+}
+
+/**
+ * Start import process.
+ * @param {boolean} dryRun - If true, scan but don't import
+ * @param {boolean} fullReimport - If true, clear existing data first
+ * @param {string[]|null} exportPaths - If specified, only import these exports
+ */
+export async function startImport(dryRun = false, fullReimport = false, exportPaths = null) {
+  const body = { dry_run: dryRun, full_reimport: fullReimport };
+  if (exportPaths && exportPaths.length > 0) {
+    body.export_paths = exportPaths;
+  }
+  const response = await fetch(`${API_BASE_URL}/import/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Get current import status.
+ */
+export async function getImportStatus() {
+  const response = await fetch(`${API_BASE_URL}/import/status`);
+  return handleResponse(response);
+}
+
+/**
+ * Get import history.
+ */
+export async function getImportHistory() {
+  const response = await fetch(`${API_BASE_URL}/import/history`);
+  return handleResponse(response);
+}
+
+/**
+ * Cancel current import.
+ */
+export async function cancelImport() {
+  const response = await fetch(`${API_BASE_URL}/import/cancel`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Clear all data, including contacts, settings and history.
+ */
+export async function clearData() {
+  const response = await fetch(`${API_BASE_URL}/import/clear`, {
+    method: 'POST',
+  });
+  return handleResponse(response);
+}
+
+// ============================================================================
+// Settings
+// ============================================================================
+
+/**
+ * Get all settings.
+ */
+export async function getSettings() {
+  const response = await fetch(`${API_BASE_URL}/settings`);
+  return handleResponse(response);
+}
+
+/**
+ * Update settings.
+ */
+export async function updateSettings(updates) {
+  const response = await fetch(`${API_BASE_URL}/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  return handleResponse(response);
+}
+
+// ============================================================================
+// Media Gallery
+// ============================================================================
+
+/**
+ * Get media gallery items with filtering.
+ * @param {Object} options - Filter options
+ * @param {string} options.platform - Filter by platform
+ * @param {string} options.type - Filter by type: 'photo' or 'video'
+ * @param {string} options.contactId - Filter by contact ID
+ * @param {string} options.search - Search by contact name
+ * @param {string} options.dateFrom - ISO date string
+ * @param {string} options.dateTo - ISO date string
+ * @param {number} options.limit - Items per page
+ * @param {number} options.offset - Pagination offset
+ * @param {string} options.sort - 'newest' or 'oldest'
+ */
+export async function getMediaGallery(options = {}) {
+  const params = new URLSearchParams();
+  if (options.platform) params.append('platform', options.platform);
+  if (options.type) params.append('type', options.type);
+  if (options.contactId) params.append('contact_id', options.contactId);
+  if (options.search) params.append('search', options.search);
+  if (options.dateFrom) params.append('date_from', options.dateFrom);
+  if (options.dateTo) params.append('date_to', options.dateTo);
+  if (options.limit) params.append('limit', String(options.limit));
+  if (options.offset) params.append('offset', String(options.offset));
+  if (options.sort) params.append('sort', options.sort);
+
+  const response = await fetch(`${API_BASE_URL}/media/gallery?${params}`);
+  return handleResponse(response);
+}
+
+/**
+ * Get media item details with message context.
+ * @param {string} attachmentId - Attachment ID
+ */
+export async function getMediaDetail(attachmentId) {
+  const response = await fetch(`${API_BASE_URL}/media/gallery/${attachmentId}`);
+  return handleResponse(response);
+}
+
+/**
+ * Get media statistics for filter badges.
+ */
+export async function getMediaStats() {
+  const response = await fetch(`${API_BASE_URL}/media/gallery/stats`);
+  return handleResponse(response);
+}

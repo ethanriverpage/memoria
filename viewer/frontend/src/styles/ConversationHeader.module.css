@@ -1,0 +1,94 @@
+.header {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--separator);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 0 16px 0 12px;
+}
+
+.contact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-right: auto;
+  padding: 5px 12px 5px 6px;
+  border-radius: var(--radius);
+  transition: background-color var(--fast) var(--ease-out);
+}
+
+.contact:hover {
+  background: var(--fill);
+}
+
+.names {
+  min-width: 0;
+}
+
+.name {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px 10px;
+  overflow-x: auto;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px 10px 18px;
+  animation: reveal var(--medium) var(--ease-out);
+}
+
+.searchField {
+  flex: 1;
+  min-width: 0;
+}
+
+.searchStatus {
+  min-width: 72px;
+  padding: 0 6px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@media (max-width: 768px) {
+  .top {
+    padding: 0 8px 0 4px;
+  }
+
+  .search {
+    padding-inline: 12px 8px;
+  }
+}

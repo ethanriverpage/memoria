@@ -11,6 +11,7 @@ Usage:
     memoria.py <input_dir> [-o output_dir] [-v] [--threads N]
     memoria.py --originals <dir> --parallel
     memoria.py --list-processors
+    memoria.py serve
 """
 
 import argparse
@@ -1941,6 +1942,11 @@ def upload_only_mode(
 
 def main():
     """Main entry point"""
+    if sys.argv[1:2] == ["serve"]:
+        from viewer.serve import main as serve
+
+        return serve(sys.argv[2:])
+
     parser = argparse.ArgumentParser(
         description="Process media exports. Automatically detects and runs all applicable processors.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

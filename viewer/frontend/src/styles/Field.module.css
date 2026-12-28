@@ -1,0 +1,139 @@
+.field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: var(--fill);
+  font-size: var(--text-sm);
+  transition: border-color var(--fast) var(--ease-out);
+}
+
+.input:focus-visible {
+  border-color: var(--accent-text);
+  outline: 2px solid var(--accent-tint);
+  outline-offset: 0;
+}
+
+.field .input {
+  padding-inline: 32px;
+}
+
+.input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.clear {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+}
+
+.clear:hover {
+  color: var(--text);
+}
+
+.select {
+  min-height: 34px;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius);
+  background: var(--fill);
+  font-size: var(--text-sm);
+}
+
+.select option {
+  background: var(--bg-raised);
+}
+
+.checkbox {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+/* Segmented control */
+.segments {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+
+.segment {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  padding: 3px 14px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--medium) var(--ease-out), color var(--medium) var(--ease-out);
+}
+
+.segment:hover {
+  color: var(--text);
+}
+
+.segment[aria-current='page'],
+.segment:has(input:checked) {
+  background: var(--control);
+  color: var(--text);
+  box-shadow: var(--shadow-control);
+}
+
+.segment:has(input:focus-visible) {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+.segment input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Keep iOS from zooming in on focus */
+@media (pointer: coarse) {
+  .input,
+  .select {
+    min-height: 40px;
+    font-size: 1rem;
+  }
+
+  .segment {
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 480px) {
+  .segment {
+    padding-inline: 10px;
+  }
+}

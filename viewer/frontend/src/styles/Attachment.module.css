@@ -1,0 +1,154 @@
+.image {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 120px;
+  min-height: 80px;
+  max-width: min(300px, 100%);
+  border-radius: var(--radius-bubble);
+  overflow: hidden;
+  background: var(--fill);
+}
+
+.image img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  opacity: 0;
+  transition: opacity var(--medium) var(--ease-out);
+}
+
+.image img.loaded {
+  opacity: 1;
+}
+
+.video {
+  position: relative;
+  display: block;
+  width: 320px;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: var(--radius-bubble);
+  background: var(--stage);
+}
+
+.lightboxBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  color: var(--on-stage);
+}
+
+.lightboxName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightbox {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 16px 24px;
+}
+
+.lightbox img {
+  max-width: 100%;
+  max-height: calc(100dvh - 90px);
+  object-fit: contain;
+}
+
+/* Audio */
+.audio {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 260px;
+  max-width: 100%;
+  padding: 6px 13px 6px 6px;
+  border-radius: 24px;
+  background: var(--bubble);
+}
+
+.play {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--fill-strong);
+}
+
+.scrubber {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.audioTime {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.audio.sent {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.sent .play {
+  background: color-mix(in oklch, var(--on-accent) 20%, transparent);
+}
+
+.sent .scrubber {
+  accent-color: var(--on-accent);
+}
+
+/* Files */
+.file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 280px;
+  max-width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--radius-bubble);
+  background: var(--bubble);
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color var(--fast) var(--ease-out);
+}
+
+a.file:hover {
+  background: var(--fill-strong);
+}
+
+.missing {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--text-secondary);
+}
+
+.fileInfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.fileName,
+.fileDetail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileDetail {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}

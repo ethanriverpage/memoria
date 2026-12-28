@@ -1,0 +1,11 @@
+.dateSeparator {
+  margin: 28px 0 12px;
+  text-align: center;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.dateSeparator:first-child {
+  margin-top: 4px;
+}

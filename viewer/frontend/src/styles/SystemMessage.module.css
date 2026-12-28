@@ -1,0 +1,9 @@
+.systemMessage {
+  margin: 14px auto;
+  max-width: 48ch;
+  text-align: center;
+  text-wrap: balance;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

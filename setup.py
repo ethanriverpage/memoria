@@ -27,6 +27,11 @@ if requirements_file.exists():
             if line and not line.startswith("#") and not line.startswith("-"):
                 requirements.append(line)
 
+def read_requirements(name):
+    lines = (Path(__file__).parent / name).read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 setup(
     name="memoria",
     version="0.1.0",
@@ -37,11 +42,23 @@ setup(
     author_email="ethan@ethanriver.page",
     url="https://github.com/your_username/memoria",
     packages=find_packages(
-        include=["common", "common.*", "processors", "processors.*"]
+        include=[
+            "common",
+            "common.*",
+            "processors",
+            "processors.*",
+            "viewer",
+            "viewer.*",
+        ]
     ),
     py_modules=["memoria"],
     python_requires=">=3.7",
     install_requires=requirements,
+    extras_require={"viewer": read_requirements("requirements-viewer.txt")},
+    package_data={
+        "viewer": ["frontend/dist/*", "frontend/dist/assets/*"],
+        "viewer.db": ["schema.sql"],
+    },
     entry_points={
         "console_scripts": [
             "memoria=memoria:main",
