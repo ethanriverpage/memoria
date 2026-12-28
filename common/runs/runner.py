@@ -7,7 +7,7 @@ import os
 import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from common.config.dependencies import check_immich_cli, print_immich_error
 from common.config.runtime import (
@@ -18,6 +18,7 @@ from common.config.runtime import (
 )
 from common.dedup.config import is_dedup_enabled
 from common.output.logging import add_export_log_handler, remove_export_log_handler
+from common.runs.check import check_uploaded
 from common.runs.dedup import run_phased_dedup_processing
 from common.runs.events import EventSink, NullEvents, ProcessorEvents, warn
 from common.runs.exports import _process_export_worker, process_single_export
@@ -70,7 +71,7 @@ def execute_run(
         exports=[d.name for d in exports],
         parallel=options.parallel,
         dedup=_mode(options) == "process" and is_dedup_enabled(),
-        upload=not options.skip_upload and not options.remember_uploaded,
+        upload=not options.skip_upload and _mode(options) in ("process", "upload_only"),
         processor=options.processor,
     )
 
@@ -84,7 +85,9 @@ def execute_run(
         if reason:
             result = RunResult(reason=reason)
         elif options.remember_uploaded:
-            result = _remember_uploaded(options, events)
+            result = _compare(remember_uploaded, options.remember_uploaded, options, events)
+        elif options.check_uploaded:
+            result = _compare(check_uploaded, options.check_uploaded, options, events)
         elif options.processor and not is_known_processor(registry, options.processor):
             result = RunResult(reason="unknown_processor")
         else:
@@ -111,20 +114,24 @@ def execute_run(
 def _mode(options: RunOptions) -> str:
     if options.remember_uploaded:
         return "remember_uploaded"
+    if options.check_uploaded:
+        return "check_uploaded"
     return "upload_only" if options.upload_only else "process"
 
 
-def _remember_uploaded(options: RunOptions, events: EventSink) -> RunResult:
-    """Learn which files of processed output are in Immich already."""
+def _compare(
+    work: Callable[..., RunResult], path: str, options: RunOptions, events: EventSink
+) -> RunResult:
+    """Compare processed output with Immich, with one of the functions for that."""
     url = options.immich_url or os.environ.get("IMMICH_INSTANCE_URL")
     key = options.immich_key or os.environ.get("IMMICH_API_KEY")
     if not url or not key:
-        logger.error("--remember-uploaded needs the Immich URL and API key")
+        logger.error("Comparing files with Immich needs its URL and API key")
         warn(events, "immich_not_configured")
         return RunResult(unit="file", reason="immich_unavailable")
     threads = options.threads or parse_int_env(os.environ.get("MEMORIA_THREADS"))
-    return remember_uploaded(
-        Path(options.remember_uploaded or "").resolve(),
+    return work(
+        Path(path).resolve(),
         url,
         key,
         threads or default_thread_count(),
@@ -139,7 +146,7 @@ def _find_exports(options: RunOptions) -> Tuple[List[Path], Optional[str]]:
         Tuple of (exports, reason). reason is a short code if the run can't start.
         There are no exports for processed output, which is checked later.
     """
-    if options.upload_only or options.remember_uploaded:
+    if _mode(options) != "process":
         return [], None
 
     if options.originals:
@@ -176,7 +183,8 @@ def _find_exports(options: RunOptions) -> Tuple[List[Path], Optional[str]]:
 
     if not options.input_dir:
         raise ValueError(
-            "Set one of input_dir, originals, upload_only and remember_uploaded"
+            "Set one of input_dir, originals, upload_only, remember_uploaded and "
+            "check_uploaded"
         )
 
     input_path = Path(options.input_dir).resolve()

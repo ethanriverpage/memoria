@@ -119,6 +119,23 @@ class UploadMemory:
             self._db.close()
             raise
 
+    @classmethod
+    def open_read_only(cls, path: Path, server: str, account: str) -> "UploadMemory":
+        """Open an existing database for find(). Nothing can be written to it.
+
+        Raises:
+            sqlite3.Error: If it can't be read.
+        """
+        memory = cls.__new__(cls)
+        memory._path, memory._server, memory._account = path, server, account
+        memory._db = sqlite3.connect(
+            f"{path.absolute().as_uri()}?mode=ro",
+            uri=True,
+            timeout=60,
+            check_same_thread=False,
+        )
+        return memory
+
     def close(self) -> None:
         """Close the database."""
         self._db.close()

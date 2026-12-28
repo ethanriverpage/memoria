@@ -77,6 +77,9 @@ Examples:
   # Upload only what Immich doesn't have yet, also from another backup
   %(prog)s /path/to/export -o /path/to/output --skip-uploaded
 
+  # Check that everything arrived in Immich
+  %(prog)s --check-uploaded /path/to/output
+
   # Process multiple exports sequentially
   %(prog)s --originals /path/to/originals_folder -o /path/to/output
   
@@ -163,6 +166,12 @@ Examples:
         "--skip-uploaded recognizes them. Uploads and changes nothing in Immich",
     )
     parser.add_argument(
+        "--check-uploaded",
+        metavar="PATH",
+        help="Check that everything in processed output, or in a folder of them, is in "
+        "Immich. Changes nothing. Add -v to list the files that are missing",
+    )
+    parser.add_argument(
         "--immich-url",
         help="Immich server URL (overrides env/.env IMMICH_INSTANCE_URL)",
     )
@@ -221,12 +230,19 @@ Examples:
             )
             return 1
 
-    if args.remember_uploaded and (
-        args.input_dir or args.originals or args.upload_only or args.skip_upload
+    # These only compare processed output with Immich
+    compares = args.remember_uploaded or args.check_uploaded
+    if compares and (
+        args.input_dir
+        or args.originals
+        or args.upload_only
+        or args.skip_upload
+        or (args.remember_uploaded and args.check_uploaded)
     ):
+        option = "--remember-uploaded" if args.remember_uploaded else "--check-uploaded"
         parser.error(
-            "--remember-uploaded only takes a folder with processed output. It can't be "
-            "combined with input_dir, --originals, --upload-only or --skip-upload"
+            f"{option} only takes a folder with processed output. It can't be combined "
+            "with other folders or --skip-upload"
         )
 
     # Load .env early (CLI > env > .env precedence is enforced later when reading values)
@@ -234,7 +250,7 @@ Examples:
 
     # Resolve parallel enabled: CLI > env > default false
     # Skip parallel for --upload-only mode (it doesn't do any processing)
-    if args.upload_only or args.remember_uploaded:
+    if args.upload_only or compares:
         parallel_enabled = False
     else:
         parallel_enabled = args.parallel
@@ -295,9 +311,7 @@ Examples:
         return 0
 
     # Require input_dir or --originals if not listing processors or uploading
-    if not (
-        args.input_dir or args.originals or args.upload_only or args.remember_uploaded
-    ):
+    if not (args.input_dir or args.originals or args.upload_only or compares):
         parser.error("either input_dir or --originals is required")
         return 1
 
@@ -311,6 +325,7 @@ Examples:
         originals=args.originals,
         upload_only=args.upload_only,
         remember_uploaded=args.remember_uploaded,
+        check_uploaded=args.check_uploaded,
         output=args.output,
         processor=args.processor,
         parallel=parallel_enabled,
@@ -331,9 +346,13 @@ Examples:
     try:
         result = execute_run(options, events, registry=registry)
     except KeyboardInterrupt:
-        if not args.remember_uploaded:
+        if not compares:
             raise
-        console.print("Stopped. What was found until now is remembered.")
+        console.print(
+            "Stopped. What was found until now is remembered."
+            if args.remember_uploaded
+            else "Stopped. The check isn't finished, so it says nothing."
+        )
         return 130
     return 0 if result.ok else 1
 

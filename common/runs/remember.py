@@ -5,18 +5,14 @@ import sqlite3
 from pathlib import Path
 
 from common.files.scanner import iter_all_files
-from common.output.progress import progress_bar
 from common.runs.events import EventSink, report_activity
 from common.runs.options import RunResult
 from common.upload.immich_api import ImmichAPIClient, ImmichAPIError
-from common.upload.media_hash import PHASE_UPLOAD, read_media
+from common.upload.media_hash import read_media
 from common.upload.memory import Confirmed
-from common.upload.new_files import checksums, open_memory
+from common.upload.new_files import checksums, in_batches, open_memory
 
 logger = logging.getLogger(__name__)
-
-# Stored after each of these, so that an interrupted run keeps what it found
-_BATCH_SIZE = 500
 
 
 def remember_uploaded(
@@ -47,13 +43,11 @@ def remember_uploaded(
     try:
         extensions = set(client.get_media_extensions())
         files = [p for p in iter_all_files(path) if p.suffix.lower() in extensions]
-        batches = [
-            files[i : i + _BATCH_SIZE] for i in range(0, len(files), _BATCH_SIZE)
-        ]
         memory = open_memory(client, url)
         try:
             with report_activity(events, export=None, processor=None):
-                for batch in _by_file(batches):
+                # Stored after each batch, so that an interrupted run keeps what it found
+                for batch in in_batches(files, "Looking for files in Immich"):
                     sha1s = checksums(batch, threads)
                     existing = client.find_by_checksum(list(sha1s.values()))
                     uploaded = [p for p in batch if sha1s.get(p) in existing]
@@ -78,14 +72,3 @@ def remember_uploaded(
         "Immich has %d of %d files. %d were not remembered yet.", found, len(files), new
     )
     return RunResult(succeeded=found, unit="file")
-
-
-def _by_file(batches):
-    """Show the progress in files, not in batches."""
-    total = sum(map(len, batches))
-    bar = progress_bar(range(total), PHASE_UPLOAD, "Looking for files in Immich", total)
-    for batch in batches:
-        yield batch
-        for _ in batch:
-            next(bar)
-    bar.close()

@@ -362,3 +362,26 @@ python standalone/test_immich_api.py --test setup-platform-tags
 
 - [Usage](Usage) - Command-line options
 - [Parallel Processing](Parallel-Processing) - Parallel export processing
+
+## Checking that everything arrived
+
+```bash
+./memoria.py --check-uploaded /path/to/processed/output
+```
+
+This looks up every file that an upload of the output would send, and changes nothing: not in Immich, not in the output and not in the list of uploads. The path can also be a folder with several outputs.
+
+| Result | Meaning |
+|--------|---------|
+| found | Immich has the file, or it has the same photo or video from another backup, as `--skip-uploaded` found. The hidden video of a Live Photo counts too |
+| missing | Immich said that it doesn't have it. Upload the output again |
+| in the trash | It is only in the trash of Immich, which deletes it after a while. Restore it there if you want to keep it |
+| of a type that Immich doesn't take | It was never uploaded, such as some voice messages |
+| couldn't be checked | The file can't be read |
+| not in the album | It was found, but isn't in the album of its export |
+
+- Files in `issues` and the other ignored folders are left out, as in uploads.
+- If Immich doesn't answer, refuses the key or answers for only some files, memoria says that it couldn't check. It never calls those files missing.
+- The exit code is 0 only if nothing is missing and everything could be checked. Files in the trash or outside the album don't change it.
+- Add `-v` to list the missing files.
+- The key needs permission to read assets, albums and the user, and to upload, as Immich asks for that to compare checksums.

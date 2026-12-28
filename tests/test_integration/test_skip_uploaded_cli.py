@@ -262,8 +262,9 @@ def test_ignored_folders_without_the_option(immich, memoria, two_outputs, patter
     assert len(immich.assets) == 40 + (patterns == "**/issues/**")
 
 
+@pytest.mark.parametrize("mode", ["--remember-uploaded", "--check-uploaded"])
 @pytest.mark.parametrize("option", ["--skip-upload", "--originals=x", "--upload-only=x"])
-def test_remember_uploaded_stands_alone(start, option):
-    run = start("--remember-uploaded", ".", option)
+def test_comparing_stands_alone(start, option, mode):
+    run = start(mode, ".", option)
     output, _ = run.communicate(timeout=60)
     assert run.returncode == 2 and "only takes a folder" in output

@@ -9,7 +9,7 @@ This is a production client extracted from the test client patterns.
 """
 
 import logging
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set
 
 import requests
 
@@ -497,6 +497,33 @@ class ImmichAPIClient:
             )
         if failed:
             raise ImmichAPIError(f"{failed} asset(s) could not be added to the album")
+
+    def get_album_asset_ids(self, album_name: str) -> Set[str]:
+        """Return the IDs of what is in the albums with a name.
+
+        This includes the hidden videos of the Live Photos there. No album is the same
+        as an empty one.
+
+        Raises:
+            ImmichAPIError: If Immich didn't list everything.
+        """
+        found: Set[str] = set()
+        try:
+            for album in self._request_json("GET", "/albums"):
+                if album["albumName"] != album_name:
+                    continue
+                details = self._request_json("GET", f"/albums/{album['id']}")
+                # Newer versions leave the assets out
+                assets = details.get("assets")
+                if assets is None or (not assets and details.get("assetCount")):
+                    assets = self._search_album_assets(album["id"])
+                for asset in assets:
+                    found.add(asset["id"])
+                    if asset.get("livePhotoVideoId"):
+                        found.add(asset["livePhotoVideoId"])
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise ImmichAPIError("The album could not be listed completely") from e
+        return found
 
     def get_album(self, album_id: str) -> Optional[Dict[str, Any]]:
         """Get album details including assets.

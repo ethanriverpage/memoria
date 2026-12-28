@@ -436,7 +436,7 @@ class TestRememberUploaded:
         assert upload(by_hand[1]) == ("succeeded", 1, 1, 1)
 
     def test_interrupted(self, immich, remember, by_hand, monkeypatch):
-        monkeypatch.setattr("common.runs.remember._BATCH_SIZE", 1)
+        monkeypatch.setattr("common.upload.new_files.CHECK_BATCH_SIZE", 1)
         asked = []
 
         def fail(method, path):

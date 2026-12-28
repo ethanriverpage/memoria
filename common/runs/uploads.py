@@ -7,11 +7,12 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from queue import Empty as QueueEmpty
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from common.output.logging import get_logs_dir
 from common.runs.events import EventSink, NullEvents, report_activity, warn
 from common.runs.options import RunResult
+from common.upload.archive_check import AlbumFiles
 from common.upload.immich import upload as immich_upload
 from common.upload.immich_api import ImmichAPIError
 from common.upload.new_files import NewFileUploader
@@ -331,7 +332,11 @@ def upload_worker_thread(
     logger.info("[Upload Worker] Stopped")
 
 
-def _collect_upload_files(path: Path, ignore_patterns: list[str]) -> list[Path]:
+def _collect_upload_files(
+    path: Path,
+    ignore_patterns: list[str],
+    on_error: Optional[Callable[[OSError], None]] = None,
+) -> list[Path]:
     """Collect all files that will be uploaded from a directory.
 
     Uses common/files/scanner.iter_all_files for consistent file scanning.
@@ -339,6 +344,7 @@ def _collect_upload_files(path: Path, ignore_patterns: list[str]) -> list[Path]:
     Args:
         path: Path to scan for files
         ignore_patterns: List of glob patterns to ignore
+        on_error: Called for each folder that can't be read
 
     Returns:
         List of file paths that will be uploaded
@@ -351,7 +357,11 @@ def _collect_upload_files(path: Path, ignore_patterns: list[str]) -> list[Path]:
     if path.is_file():
         return [path]
 
-    return list(iter_all_files(path, ignore_patterns=ignore_patterns, skip_hidden=True))
+    return list(
+        iter_all_files(
+            path, ignore_patterns=ignore_patterns, skip_hidden=True, on_error=on_error
+        )
+    )
 
 
 def _scan_platform_username_service_structure(
@@ -509,6 +519,45 @@ def list_upload_only_albums(output: Path) -> list[str]:
         ]
     except OSError:
         return []
+
+
+def is_processed_output(path: Path) -> bool:
+    """Whether a folder has the structure of processed output.
+
+    Raises:
+        OSError: If the folders of the platforms and accounts can't be listed.
+    """
+    return bool(_find_upload_folders(path))
+
+
+def _find_upload_folders(output: Path) -> List[Tuple[str, Optional[str]]]:
+    folders: List[Tuple[str, Optional[str]]] = [*_build_upload_only_targets(output)]
+    # Exports that were processed together. The folder doesn't say which album they
+    # went to
+    together = sorted(output.glob("*_consolidated"))
+    return folders + [(str(p), None) for p in together if p.is_dir()]
+
+
+def list_upload_groups(
+    output: Path, on_error: Optional[Callable[[OSError], None]] = None
+) -> List[AlbumFiles]:
+    """List what an upload of a processed output would send, by album.
+
+    Args:
+        output: Processed output.
+        on_error: Called for each folder that can't be read.
+
+    Returns:
+        Files with their album. Nothing if the folder isn't processed output.
+
+    Raises:
+        OSError: If the folders of the platforms and accounts can't be listed.
+    """
+    patterns = _ignore_patterns()
+    return [
+        AlbumFiles(_collect_upload_files(Path(path), patterns, on_error), album)
+        for path, album in _find_upload_folders(output)
+    ]
 
 
 def upload_only_mode(

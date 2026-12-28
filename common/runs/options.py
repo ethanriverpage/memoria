@@ -15,7 +15,7 @@ RUN_ID_VARIABLE = "MEMORIA_RUN_ID"
 def new_run_id() -> str:
     """Return a unique ID for a run, or the one chosen by the program that started it."""
     chosen = os.environ.get(RUN_ID_VARIABLE, "")
-    if re.fullmatch(r"run_[0-9a-f]{12}", chosen):
+    if re.fullmatch(r"(run|check)_[0-9a-f]{12}", chosen):
         return chosen
     return f"run_{uuid.uuid4().hex[:12]}"
 
@@ -24,8 +24,8 @@ def new_run_id() -> str:
 class RunOptions:
     """Everything that decides what a run does.
 
-    Set exactly one of input_dir, originals, upload_only and remember_uploaded.
-    Options left at None are read from the environment, or else get the defaults of
+    Set exactly one of input_dir, originals, upload_only, remember_uploaded and
+    check_uploaded. Options left at None are read from the environment, or else get the defaults of
     the command line.
 
     Attributes:
@@ -33,6 +33,7 @@ class RunOptions:
         originals: Folder whose subfolders are exports to process.
         upload_only: Processed output to upload, without processing anything.
         remember_uploaded: Processed output to compare with Immich, without uploading.
+        check_uploaded: Processed output to look up in Immich, without changing anything.
         output: Base output folder.
         processor: Only run the processor with this name (case-insensitive).
         parallel: Process several exports at once. Needs originals.
@@ -52,6 +53,7 @@ class RunOptions:
     originals: Optional[str] = None
     upload_only: Optional[str] = None
     remember_uploaded: Optional[str] = None
+    check_uploaded: Optional[str] = None
     output: Optional[str] = None
     processor: Optional[str] = None
     parallel: bool = False
@@ -76,7 +78,7 @@ class RunResult:
         failed: Number of units that failed. Decides whether the run is ok.
         unit: What succeeded and failed count: "export", "processor" (when removing
             duplicates across processors), "upload" (upload_only) or "file"
-            (remember_uploaded).
+            (remember_uploaded and check_uploaded).
         results: (name, status) of each unit.
         uploads_succeeded: Number of albums uploaded.
         uploads_failed: Number of albums that could not be uploaded completely.

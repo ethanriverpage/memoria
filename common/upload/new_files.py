@@ -15,11 +15,16 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set
 
 from common.files.types import VIDEO_EXTENSIONS
-from common.upload.immich_api import ExistingAsset, ImmichAPIClient
-from common.upload.media_hash import Media, read_media
+from common.output.progress import progress_bar
+from common.upload.immich_api import (
+    CHECK_BATCH_SIZE,
+    ExistingAsset,
+    ImmichAPIClient,
+)
+from common.upload.media_hash import PHASE_UPLOAD, Media, read_media
 from common.upload.memory import Confirmed, UploadMemory, database_path, server_name
 from common.upload.platform_tagging import immich_checksum
 
@@ -76,6 +81,17 @@ class _Group:
     def is_half(self, *, video: bool) -> bool:
         """Whether this is the video, or the photo, of a Live Photo."""
         return self.media.content_id is not None and self.is_video == video
+
+
+def in_batches(files: Sequence[Path], description: str) -> Iterator[Sequence[Path]]:
+    """Split files into batches of the size that Immich takes. Reports the progress."""
+    bar = progress_bar(range(len(files)), PHASE_UPLOAD, description, len(files))
+    for start in range(0, len(files), CHECK_BATCH_SIZE):
+        batch = files[start : start + CHECK_BATCH_SIZE]
+        yield batch
+        for _ in batch:
+            next(bar)
+    bar.close()
 
 
 def checksums(files: Sequence[Path], threads: int) -> Dict[Path, str]:
@@ -165,7 +181,7 @@ class NewFileUploader:
                 asset = existing.get(sha1)
                 if asset and asset.id != asset_id:
                     confirmed.append(Confirmed(media_hash, sha1, asset.id))
-            by_hash[media_hash].asset = _best(existing.get(e.sha1) for e in entries)
+            by_hash[media_hash].asset = best_asset(existing.get(e.sha1) for e in entries)
 
         # Uploaded before there was a memory, or not at all
         missing = [group for group in by_hash.values() if group.asset is None]
@@ -174,7 +190,7 @@ class NewFileUploader:
         existing = self._client.find_by_checksum(list(sha1s.values()))
         for group in missing:
             own = [sha1s[path] for path in group.files if path in sha1s]
-            group.asset = _best(existing.get(sha1) for sha1 in own)
+            group.asset = best_asset(existing.get(sha1) for sha1 in own)
             confirmed += [
                 Confirmed(group.media.hash or "", sha1, existing[sha1].id)
                 for sha1 in dict.fromkeys(own)
@@ -291,7 +307,7 @@ class NewFileUploader:
         return returncode
 
 
-def _best(assets: Any) -> Optional[ExistingAsset]:
+def best_asset(assets: Any) -> Optional[ExistingAsset]:
     """Choose the asset that counts: one in the trash only if there is no other."""
     found = [asset for asset in assets if asset]
     return min(found, key=lambda asset: asset.is_trashed) if found else None

@@ -85,6 +85,7 @@ class FakeImmich:
         self.live_photos = live_photos
         self.fail = lambda method, path: None  # Returns a status to answer with
         self.uploads_left = None  # Further uploads fail
+        self.new_albums = False  # Leave the assets out of albums, as Immich 3 does
         self.lock = threading.RLock()
         self._log = folder / "immich-calls.jsonl"
         self._bin = folder / "immich-bin"
@@ -141,6 +142,13 @@ class FakeImmich:
     def find(self, name: str) -> dict:
         (asset,) = [a for a in self.assets.values() if a["name"] == name]
         return asset
+
+    def remove(self, name: str) -> None:
+        """Delete an asset for good."""
+        asset_id = self.find(name)["id"]
+        del self.assets[asset_id]
+        for album in self.albums.values():
+            album["assets"].discard(asset_id)
 
     def writes(self) -> list:
         """Requests that could change something."""
@@ -212,6 +220,13 @@ class FakeImmich:
             if method == "GET" and parts[0] == "assets":
                 asset = self.assets.get(parts[1])
                 return (200, asset) if asset else (400, {"message": "Not found"})
+            if (method, path) == ("POST", "/search/metadata"):
+                assets = [a for i in data["albumIds"] for a in self.albums[i]["assets"]]
+                start = (data["page"] - 1) * data["size"]
+                end = start + data["size"]
+                more = str(data["page"] + 1) if end < len(assets) else None
+                items = [self.assets[i] for i in sorted(assets)[start:end]]
+                return 200, {"assets": {"items": items, "nextPage": more}}
             if parts[0] == "albums":
                 return self._albums(method, parts, data)
             if parts[0] == "tags":
@@ -228,6 +243,8 @@ class FakeImmich:
             self.albums[album_id] = {"name": data["albumName"], "assets": set()}
             return 201, {"id": album_id, "albumName": data["albumName"]}
         assets = self.albums[parts[1]]["assets"]
+        if method == "GET" and self.new_albums:
+            return 200, {"id": parts[1], "assetCount": len(assets)}
         if method == "GET":
             return 200, {"id": parts[1], "assets": [self.assets[i] for i in assets]}
         return 200, self._add(assets, data["ids"])

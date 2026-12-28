@@ -386,6 +386,7 @@ def iter_all_files(
     ignore_patterns: Optional[list[str]] = None,
     skip_hidden: bool = True,
     recursive: bool = True,
+    on_error: Optional[Callable[[OSError], None]] = None,
 ) -> Iterator[Path]:
     """
     Iterate over all files in a directory with glob-based ignore patterns.
@@ -404,6 +405,8 @@ def iter_all_files(
         ignore_patterns: List of glob patterns for files/directories to ignore
         skip_hidden: Skip files/dirs starting with . (default: True)
         recursive: Walk subdirectories (default: True)
+        on_error: Called for each folder that can't be read when walking. Otherwise
+            those are left out without a word
 
     Yields:
         Path objects for each matching file (sorted)
@@ -450,7 +453,7 @@ def iter_all_files(
 
     try:
         if recursive:
-            for root, dirs, filenames in os.walk(directory):
+            for root, dirs, filenames in os.walk(directory, onerror=on_error):
                 root_path = Path(root)
 
                 # Filter out ignored and hidden directories in-place
