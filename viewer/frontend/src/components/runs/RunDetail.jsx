@@ -265,7 +265,7 @@ function RunDetail({
     const active = isActive(run);
     const status = describeStatus(run);
     const explanations = active ? [] : explainOutcome(run);
-    const isDone = run.state === 'succeeded' && !isUploadProblem(run);
+    const isDone = run.state === 'succeeded' && !isUploadProblem(run) && !run.files_missing;
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';
     else if (run.state === 'running' && run.upload_of) headline = 'Uploading';

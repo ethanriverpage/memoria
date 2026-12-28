@@ -58,7 +58,7 @@ It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-
 
 - Runs and checks don't work at the same time. A waiting check goes before waiting runs, as it is short. You can cancel it, and it goes on if the site stops.
 - There is no automatic check after an upload that you cancelled, or one that sent nothing. "Check archive" works after a cancelled upload too.
-- If files are missing, the lists of runs and exports say so too, such as "Uploaded, 3 missing", until a later upload of the output is complete. A check without a result changes nothing there.
+- If files are missing, the lists of runs and exports say so too, such as "Uploaded, 3 missing", and the details start with them, until a later upload of the output is complete. A check without a result changes nothing there.
 - "Couldn't check" means that nothing is known, for example because Immich didn't answer. It never means that files are missing.
 - The check needs the output. If you deleted it, the page keeps the last result, but can't check again.
 - The page shows only numbers. To see which files are missing, use `--check-uploaded` with `-v` on the folder of the output.

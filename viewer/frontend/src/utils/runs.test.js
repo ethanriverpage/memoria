@@ -285,22 +285,51 @@ test('missing files can be uploaded again, also after a complete upload', () => 
     upload: true,
     upload_result: 'complete',
     check,
+    files_missing: 3,
+    files_expected: 8,
     upload_again: { status: 'available', albums: ['x'], missing: 3 },
   });
+  const advice = 'Upload again to send what is missing.';
   assert.equal(canUploadAgain(run), true);
-  assert.match(explainOutcome(run)[0], /3 files are missing in Immich. Upload again/);
+  assert.ok(explainOutcome(run).includes(advice));
   const complete = { state: 'succeeded', upload_result: 'complete' };
   assert.equal(canUploadAgain({ ...run, later_upload: complete }), true);
   // Still known while the next check is under way
   const checking = { ...run, check: { state: 'running', counts: null }, earlier_check: check };
-  assert.match(explainOutcome(checking)[0], /3 files are missing/);
+  assert.ok(explainOutcome(checking).includes(advice));
   const uploading = { ...run, later_upload: { state: 'running' } };
   assert.equal(canUploadAgain(uploading), false);
-  assert.deepEqual(explainOutcome(uploading), []);
+  assert.ok(!explainOutcome(uploading).includes(advice));
+  // The reason of a failed upload already says what to do
+  const failed = { ...run, upload_result: 'incomplete', upload_reason: 'upload_failed' };
+  assert.equal(explainOutcome(failed).filter((text) => /upload again/i.test(text)).length, 1);
   const gone = { ...run, upload_again: { status: 'output_missing', missing: 3 } };
   assert.equal(explainOutcome(gone).filter((text) => /run (this|the) export again/i.test(text)).length, 1);
   // Such as exports that were processed together
-  assert.match(explainOutcome({ ...run, upload_again: null })[0], /Run this export again/);
+  assert.ok(explainOutcome({ ...run, upload_again: null })
+    .includes('Run this export again to send what is missing.'));
+});
+
+test('the headline starts with missing files', () => {
+  const files = { succeeded: 81, failed: 0, total: 81 };
+  const uploads = [{ album: 'x', files: 76, status: 'succeeded', new: 76, already_uploaded: 0 }];
+  const make = (fields) => makeRun({
+    upload: true, upload_result: 'complete', files_missing: 3, files_expected: 76, ...fields,
+  }, { files, uploads });
+  const run = make({ files_set_aside: 5 });
+  assert.equal(describeOutcome(run), '3 of 76 files are missing in Immich.');
+  assert.equal(
+    explainOutcome(run)[0],
+    'Processed 81 files, and the upload reported 76 new. 5 were left out because of problems.'
+  );
+  assert.equal(explainOutcome(make({ upload_of: 'run_1' }))[0], 'The upload reported 76 new.');
+  assert.match(explainOutcome(make({ state: 'cancelled', upload_result: 'incomplete' }))[0], /was cancelled/);
+  assert.equal(describeOutcome(make({ files_missing: 1 })), '1 of 76 files is missing in Immich.');
+  assert.equal(describeOutcome(make({ files_missing: 76 })), 'All 76 files are missing in Immich.');
+  assert.equal(
+    describeOutcome(make({ files_missing: 1, files_expected: 1 })), 'The file is missing in Immich.'
+  );
+  assert.match(describeOutcome(make({ files_missing: 0 })), /the upload is complete/);
 });
 
 test('what else a check found', () => {

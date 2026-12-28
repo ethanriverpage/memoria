@@ -133,8 +133,24 @@ function describeUpload({ files, uploads }) {
   return `${uploaded.toLocaleString()} of them to ${albums}`;
 }
 
-/** How a finished run went, in a sentence that also covers its upload. */
+/**
+ * How a finished run went, in a sentence that also covers its upload.
+ *
+ * Files that are missing in Immich are all that matters then. explainOutcome has the rest.
+ */
 export function describeOutcome(run) {
+  const { files_missing: missing, files_expected: expected } = run;
+  if (!missing) return describeRun(run);
+  if (missing < expected) {
+    return `${missing.toLocaleString()} of ${plural(expected, 'file')} ${are(missing)} missing in Immich.`;
+  }
+  return missing === 1
+    ? 'The file is missing in Immich.' : `All ${plural(missing, 'file')} are missing in Immich.`;
+}
+
+const are = (count) => (count === 1 ? 'is' : 'are');
+
+function describeRun(run) {
   const sentence = describeResult(run);
   const count = run.files_set_aside;
   if (!count || run.state !== 'succeeded') return sentence;
@@ -146,7 +162,7 @@ function describeResult(run) {
     const { uploads } = run.progress;
     if (run.state === 'succeeded') {
       const counts = describeCounts(uploads);
-      if (counts) return `The upload is complete: ${counts}.`;
+      if (counts) return `The upload ${run.files_missing ? 'reported' : 'is complete:'} ${counts}.`;
       const uploaded = countUploaded(uploads);
       const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
       return `Uploaded ${uploaded === null ? 'the files' : plural(uploaded, 'file')} to ${albums}.`;
@@ -162,7 +178,7 @@ function describeResult(run) {
     const processed = describeFiles(files);
     const counts = describeCounts(run.progress.uploads);
     if (result === 'complete' && counts) {
-      return `${processed}, and the upload is complete: ${counts}.`;
+      return `${processed}, and the upload ${run.files_missing ? 'reported' : 'is complete:'} ${counts}.`;
     }
     if (result === 'complete') return `${processed} and uploaded ${describeUpload(run.progress)}.`;
     if (result === 'incomplete') return `${processed}, but the upload is incomplete.`;
@@ -227,16 +243,14 @@ export function canUploadAgain(run) {
 
 /** What to do about files that a check didn't find in Immich. */
 function explainMissing(run) {
-  const check = run.check?.counts ? run.check : run.earlier_check;
   const isUploading = run.later_upload && isActive(run.later_upload);
-  if (!check?.counts?.missing || isUploading) return null;
-  const { title } = describeCheck(check);
-  if (canUploadAgain(run)) return `${title}. Upload again to send what is missing.`;
-  if (run.upload_again?.status === 'output_missing') return `${title}.`; // Said below
-  return `${title}. Run this export again to send what is missing.`;
+  if (!run.files_missing || isUploading) return null;
+  // The reason of a failed upload already says so
+  if (isUploadProblem(run) && UPLOAD_REASONS[run.upload_reason]?.includes('{retry}')) return null;
+  if (canUploadAgain(run)) return 'Upload again to send what is missing.';
+  if (run.upload_again?.status === 'output_missing') return null; // Said below
+  return 'Run this export again to send what is missing.';
 }
-
-const are = (count) => (count === 1 ? 'is' : 'are');
 
 /**
  * The result of a check in one phrase.
@@ -324,6 +338,7 @@ function explainUpload(run) {
 export function explainOutcome(run) {
   const uploadReason = explainUpload(run);
   return [
+    run.files_missing > 0 && describeRun(run),
     run.message,
     // Goes without saying if nothing was uploaded at all
     (uploadReason !== SOME_FAILED || run.upload_result === 'incomplete') && uploadReason,
