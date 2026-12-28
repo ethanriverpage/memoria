@@ -19,8 +19,8 @@ Important behaviors and surprises you should know before processing your exports
 
 ```
 google-john.doe-20251122/
-mac-messages-20251122/
-iphone14-messages-20251122/
+imessage-mac-20251122/
+imessage-iphone14-20251122/
 instagram-personal-20251122/
 snapchat-username-20251122/
 ```
@@ -127,7 +127,7 @@ snapchat-username-20251122/
 
 **Why it matters**: Unlike other platforms where your username is embedded in filenames, iMessage files use the device name from your export directory.
 
-**The reason**: The iMessage database doesn't contain the device owner's name or Apple ID. The directory naming convention (`mac-messages-YYYYMMDD` or `iphone14-messages-YYYYMMDD`) is the only source of device identification.
+**The reason**: The iMessage database doesn't contain the device owner's name or Apple ID. The directory naming convention (`imessage-mac-YYYYMMDD` or `imessage-iphone14-YYYYMMDD`) is the only source of device identification.
 
 **What to do**: Name your export directories descriptively based on the source device.
 
