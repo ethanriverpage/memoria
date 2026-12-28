@@ -287,7 +287,7 @@ class RunManager:
         is_processed = run.state == states.SUCCEEDED or (run.upload_of and run.is_over)
         if not is_processed:
             return None
-        missing = self._count_missing(run)
+        missing = self._count_missing(run)[0]
         has_failed = (
             run.upload_result in ("incomplete", "not_attempted")
             and run.upload_reason not in _NOTHING_TO_UPLOAD
@@ -306,21 +306,29 @@ class RunManager:
             "missing": missing,
         }
 
-    def _count_missing(self, run: Run) -> int:
-        """Return how many files of an output are missing, as far as is known."""
+    def _count_missing(self, run: Run) -> Tuple[int, int]:
+        """Return how many files of an output are missing, as far as is known.
+
+        Returns:
+            Tuple of (missing files, files that should be in Immich). Both are 0 if no
+            file is known to be missing.
+        """
         with self._lock:
             original = run.upload_of or run.id
             check = self._db.last_check(original, with_counts=True)
             if check is None or check.counts is None or check.started_at is None:
-                return 0
+                return 0, 0
+            if not check.counts["missing"]:
+                return 0, 0
             for other in self._db.runs_of(original):
                 # They have probably arrived since then. The next check will tell
                 if (
                     other.upload_result == "complete"
                     and (other.finished_at or "") > check.started_at
                 ):
-                    return 0
-            return check.counts["missing"]
+                    return 0, 0
+            expected = check.counts["files"] - check.counts["unsupported"]
+            return check.counts["missing"], expected
 
     def start_check(self, id: str) -> Dict[str, Any]:
         """Check whether the output of a run is in Immich. Returns the run.
@@ -508,6 +516,8 @@ class RunManager:
                 for other in self._db.active()
                 if other.state == states.RUNNING or other.number < run.number
             )
+        missing, expected = self._count_missing(run)
+        last_check = self._db.last_check(run.upload_of or run.id)
         return {
             "id": run.id,
             "state": run.state,
@@ -517,6 +527,9 @@ class RunManager:
             "upload_result": run.upload_result,
             "upload_reason": run.upload_reason,
             "files_set_aside": _set_aside(run) or 0,
+            "files_missing": missing,
+            "files_expected": expected,
+            "is_checking": last_check is not None and not last_check.is_over,
             "reason": run.reason,
             "message": MESSAGES.get(run.reason) if run.reason else None,
             "runs_ahead": ahead,

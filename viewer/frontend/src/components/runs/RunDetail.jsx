@@ -243,7 +243,7 @@ function RunDetail({
     }
   }, [phase]);
 
-  const state = run && `${run.state} ${run.cancelling}`;
+  const state = run && `${run.state} ${run.cancelling} ${run.check?.id} ${run.is_checking}`;
   const stateRef = useRef(null);
   useEffect(() => {
     if (stateRef.current && stateRef.current !== state) onChange();

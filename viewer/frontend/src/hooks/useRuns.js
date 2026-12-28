@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getRun, listRuns } from '../services/api';
-import { isActive } from '../utils/runs';
+import { isChanging } from '../utils/runs';
 
 const POLL_INTERVAL = 2000;
 const PAGE_SIZE = 50;
@@ -45,7 +45,7 @@ function mergeRuns(prev, runs, limit) {
 }
 
 /**
- * All runs, newest first, up to date while one of them is active. Has the same
+ * All runs, newest first, up to date while one of them is active or being checked. Has the same
  * fields as usePagedList.
  */
 export function useRunHistory(watching) {
@@ -92,7 +92,7 @@ export function useRunHistory(watching) {
     }
   }, [update]);
 
-  usePolling(refresh, watching, list.items.some(isActive));
+  usePolling(refresh, watching, list.items.some(isChanging));
   return { ...list, refresh, loadMore };
 }
 
@@ -123,8 +123,6 @@ export function useRun(id, watching) {
     if (idRef.current === id) setState(next);
   }, [id]);
 
-  const { run } = state;
-  const isChanging = Boolean(run && (isActive(run) || (run.check && isActive(run.check))));
-  usePolling(refresh, watching, isChanging);
+  usePolling(refresh, watching, Boolean(state.run && isChanging(state.run)));
   return { ...state, refresh };
 }

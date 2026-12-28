@@ -167,6 +167,59 @@ class TestResults:
         assert not list((folders.data / "runs").glob("check_*"))
 
 
+class TestLists:
+    """The list of runs and the exports page."""
+
+    def missing(self, manager, run):
+        """Return what the lists say, which has to be the same everywhere."""
+        listed = {r["id"]: r for r in manager.recent(9)}[run["id"]]
+        found = {
+            (r["files_missing"], r["files_expected"])
+            for r in (listed, manager.get(run["id"]))
+        }
+        (found,) = found
+        return found
+
+    def test_follows_the_same_rule_as_uploading_again(
+        self, manager, set_mode, uploaded
+    ):
+        assert self.missing(manager, uploaded) == (0, 0)
+        set_mode("2")
+        assert manager.start_check(uploaded["id"])["is_checking"]
+        wait_until_checked(manager, uploaded)
+        assert self.missing(manager, uploaded) == (2, 3)
+        last = manager.last_runs()["uploaded"]
+        assert (last["files_missing"], last["is_checking"]) == (2, False)
+
+        # Nothing new is known after a check without a result
+        set_mode("unavailable")
+        wait_until_checked(manager, manager.start_check(uploaded["id"]))
+        assert self.missing(manager, uploaded) == (2, 3)
+
+        # The upload is complete, but the check after it has no result either
+        again = manager.upload_again(uploaded["id"])
+        wait_until_over(manager, again)
+        wait_until_checked(manager, again)
+        assert self.missing(manager, uploaded) == (0, 0)
+        assert self.missing(manager, again) == (0, 0)
+        assert manager.get(uploaded["id"])["upload_again"] is None
+
+    def test_still_missing_after_uploading_again(self, manager, set_mode, uploaded):
+        set_mode("1")
+        wait_until_checked(manager, manager.start_check(uploaded["id"]))
+        again = manager.upload_again(uploaded["id"])
+        wait_until_over(manager, again)
+        wait_until_checked(manager, again)
+        assert self.missing(manager, uploaded) == (1, 3)
+        assert self.missing(manager, again) == (1, 3)
+
+    def test_types_that_immich_does_not_take_are_not_expected(self, manager, uploaded):
+        check = manager._db.last_check(uploaded["id"])
+        counts = {**check.counts, "missing": 1, "found": 1, "unsupported": 1}
+        manager._db.update_check(check.id, counts=counts)
+        assert self.missing(manager, uploaded) == (1, 2)
+
+
 class TestQueue:
     def test_one_at_a_time(self, manager, folders, set_mode, uploaded):
         """Runs and checks wait for each other. Checks are short, so they go first."""

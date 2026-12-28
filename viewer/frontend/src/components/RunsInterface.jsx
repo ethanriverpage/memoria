@@ -21,7 +21,7 @@ function Runs({ status, watching, visits, runId, showExports, onOpen }) {
   const history = useRunHistory(watching);
   const { items, refresh } = history;
   // The exports have their last run, so they change with the runs
-  const states = items.map((run) => `${run.id} ${run.state} ${run.cancelling}`).join();
+  const states = items.map((run) => `${run.id} ${run.state} ${run.cancelling} ${run.files_missing}`).join();
   const exports = useLoad(getRunExports, `${visits} ${states}`);
   const [selected, setSelected] = useState([]);
   // Props of the open StartRunDialog

@@ -6,6 +6,9 @@ import { plural } from './format.js';
 
 export const isActive = (run) => run.state === 'queued' || run.state === 'running';
 
+/** Whether a run, or the check of its output, is still going to change. */
+export const isChanging = (run) => isActive(run) || Boolean(run.is_checking);
+
 export const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
 
 /** The exports of a run, such as "imessage-mac" or "imessage-mac and 2 more". */
@@ -36,6 +39,9 @@ const UPLOAD_LABELS = {
 export function describeStatus(run) {
   const status = STATES[run.state];
   if (run.cancelling) return { ...status, label: 'Stopping' };
+  if (run.files_missing && !isActive(run)) {
+    return { label: `${describeMissingStatus(run, status)}, ${run.files_missing.toLocaleString()} missing`, icon: 'alert', tone: 'danger' };
+  }
   if (run.upload_of) return describeUploadStatus(run, status);
   const label = status.label + (UPLOAD_LABELS[run.upload_result] || '');
   // Files that were processed but not uploaded are not what was asked for
@@ -49,6 +55,12 @@ export function describeStatus(run) {
     return { label: `${done}, ${count} ${run.upload ? 'left out' : 'set aside'}`, icon: 'alert' };
   }
   return { ...status, label };
+}
+
+/** What a run did before a check found files missing. */
+function describeMissingStatus(run, status) {
+  if (run.state === 'succeeded') return run.upload_result === 'complete' ? 'Uploaded' : status.label;
+  return run.upload_of && run.state === 'failed' ? 'Upload incomplete' : status.label;
 }
 
 /** The same for a run that only uploads. */

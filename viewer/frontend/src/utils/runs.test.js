@@ -242,6 +242,26 @@ test('results of a check', () => {
   );
 });
 
+test('lists say how many files are missing', () => {
+  const label = (fields) => {
+    const status = describeStatus(makeRun({ upload: true, files_missing: 3, ...fields }));
+    assert.deepEqual([status.icon, status.tone], ['alert', 'danger']);
+    return status.label;
+  };
+  assert.equal(label({ upload_result: 'complete' }), 'Uploaded, 3 missing');
+  // More important than files that were left out
+  assert.equal(label({ upload_result: 'complete', files_set_aside: 5 }), 'Uploaded, 3 missing');
+  assert.equal(label({ upload_result: 'complete', files_missing: 1200 }), 'Uploaded, 1,200 missing');
+  assert.equal(label({ upload_result: 'incomplete' }), 'Processed, 3 missing');
+  assert.equal(label({ state: 'failed', upload_result: 'incomplete' }), 'Failed, 3 missing');
+  const again = { upload_of: 'run_1' };
+  assert.equal(label({ ...again, upload_result: 'complete' }), 'Uploaded, 3 missing');
+  assert.equal(label({ ...again, state: 'failed', upload_result: 'incomplete' }), 'Upload incomplete, 3 missing');
+  assert.equal(label({ ...again, state: 'cancelled', upload_result: 'incomplete' }), 'Cancelled, 3 missing');
+  const uploading = makeRun({ ...again, state: 'running', files_missing: 3 });
+  assert.equal(describeStatus(uploading).label, 'Uploading');
+});
+
 test("couldn't check never looks like missing files or a success", () => {
   for (const check of [
     makeCheck('unchecked', null, { reason: 'immich_unavailable' }),

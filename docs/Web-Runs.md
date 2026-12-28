@@ -58,10 +58,13 @@ It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-
 
 - Runs and checks don't work at the same time. A waiting check goes before waiting runs, as it is short. You can cancel it, and it goes on if the site stops.
 - There is no automatic check after an upload that you cancelled, or one that sent nothing. "Check archive" works after a cancelled upload too.
+- If files are missing, the lists of runs and exports say so too, such as "Uploaded, 3 missing", until a later upload of the output is complete. A check without a result changes nothing there.
 - "Couldn't check" means that nothing is known, for example because Immich didn't answer. It never means that files are missing.
 - The check needs the output. If you deleted it, the page keeps the last result, but can't check again.
 - The page shows only numbers. To see which files are missing, use `--check-uploaded` with `-v` on the folder of the output.
 - The output of several exports that were processed together can be checked, but not their albums, and it can't be uploaded again. Neither can partial output. Run the export again then.
+
+`files_missing` in a run says how many files are missing by that rule, and `files_expected` how many should be in Immich. Both are 0 if none are known to be missing. `is_checking` says whether a check is waiting or under way.
 
 `check` in a run is the newest check of its output, or `null`. Its `state` is `queued`, `running`, `finished`, `failed`, `cancelled` or `interrupted`. Only a `finished` one has a `status`: `complete`, `missing` or `unchecked`. `counts` and `reason` are those of [`output_checked`](Run-Events). `counts` is `null` if nothing is known about any file. `earlier_check` is the newest one with counts, if that is another one. `can_check` is `available`, `output_missing`, or `null` if nothing was uploaded.
 
