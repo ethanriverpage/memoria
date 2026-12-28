@@ -4,6 +4,12 @@ import { getPlatformName } from '../../utils/platformTheme';
 import { PlatformIcon } from '../common/PlatformIcon';
 import { Group, Row } from '../ui/Group';
 
+/** Where an identity is from, such as "iMessage and Weaver". */
+function describeSource(platform, identity) {
+  const name = getPlatformName(platform);
+  return identity.in_weaver && platform !== 'weaver' ? `${name} and ${getPlatformName('weaver')}` : name;
+}
+
 /** The type of an identity, and the name it uses if that is another one. */
 function describeIdentity(identity, contactName, value) {
   const name = identity.display_name;
@@ -30,7 +36,7 @@ function IdentityGroups({ contact, renderActions }) {
             key={identity.id || index}
             leading={<PlatformIcon platform={platform} showTooltip />}
             label={value}
-            detail={`${getPlatformName(platform)}, ${
+            detail={`${describeSource(platform, identity)}, ${
               describeIdentity(identity, contact.display_name, value).replace(/^\w/, (c) => c.toLowerCase())
             }`}
             value={renderActions?.(identity)}

@@ -1,7 +1,7 @@
 """Contact endpoints using the ContactService."""
 
 from io import BytesIO
-from typing import Optional, List
+from typing import Iterable, Optional, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query, Depends, UploadFile, File
 from fastapi.responses import Response
@@ -15,6 +15,9 @@ from viewer.api.utils.http import content_disposition, like_contains, split_list
 from viewer.contacts.vcard_exporter import VCardExporter
 
 router = APIRouter()
+
+# Stands for Weaver among the platforms of a contact. It has no messages.
+WEAVER = "weaver"
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 
@@ -30,6 +33,7 @@ class IdentityInfo(BaseModel):
     identity_type: str
     value: str
     display_name: Optional[str] = None
+    in_weaver: bool = False
 
 
 class ContactListItem(BaseModel):
@@ -280,7 +284,7 @@ def export_single_contact_vcf(
 @router.get("/api/contacts", response_model=ContactListResponse)
 def list_contacts(
     search: Optional[str] = Query(None, description="Search term for name/identity"),
-    platform: Optional[str] = Query(None, description="Filter by platforms (comma-separated)"),
+    platform: Optional[str] = Query(None, description="Filter by platforms, or weaver (comma-separated)"),
     has_messages: bool = Query(False, description="Only contacts with messages"),
     unresolved: bool = Query(False, description="Only contacts without display name"),
     has_suggested_match: bool = Query(False, description="Only contacts with suggested matches"),
@@ -321,7 +325,8 @@ def list_contacts(
         )
     
     try:
-        platforms = [Platform(value) for value in split_list(platform)]
+        sources = split_list(platform)
+        platforms = [Platform(value) for value in sources if value != WEAVER]
     except ValueError:
         raise HTTPException(
             status_code=400,
@@ -337,6 +342,7 @@ def list_contacts(
     contacts, total = service.list_contacts(
         search=search,
         platforms=platforms,
+        in_weaver=WEAVER in sources,
         has_messages=has_messages,
         unresolved=unresolved,
         has_suggested_match=has_suggested_match,
@@ -1091,11 +1097,27 @@ def _is_image(content: bytes) -> bool:
         return False
 
 
+def _list_sources(identities: Iterable[tuple[str, bool]]) -> List[str]:
+    """
+    Where a contact is from, with Weaver last.
+
+    Args:
+        identities: The platform of each identity, and whether it is in Weaver
+    """
+    platforms = set()
+    in_any_weaver = False
+    for platform, in_weaver in identities:
+        in_any_weaver |= in_weaver
+        # Contacts from Weaver are read as vCards
+        if not (in_weaver and platform == Platform.VCARD.value):
+            platforms.add(platform)
+    return sorted(platforms) + ([WEAVER] if in_any_weaver else [])
+
+
 def _contact_to_list_item(contact, dm_count: int = 0, group_count: int = 0) -> ContactListItem:
     """Convert ContactWithIdentities to ContactListItem."""
     
-    # Get unique platforms
-    platforms = sorted(set(i.platform.value for i in contact.identities))
+    platforms = _list_sources((i.platform.value, i.in_weaver) for i in contact.identities)
     
     # Build identity info list
     identities = [
@@ -1105,6 +1127,7 @@ def _contact_to_list_item(contact, dm_count: int = 0, group_count: int = 0) -> C
             identity_type=i.identity_type,
             value=i.identity_value,
             display_name=i.display_name,
+            in_weaver=i.in_weaver,
         )
         for i in contact.identities
     ]
@@ -1129,7 +1152,9 @@ def _contact_to_list_item(contact, dm_count: int = 0, group_count: int = 0) -> C
 def _dict_to_list_item(data: dict) -> ContactListItem:
     """Convert dict from get_suggested_matches to ContactListItem."""
     
-    platforms = sorted(set(i['platform'] for i in data.get('identities', [])))
+    platforms = _list_sources(
+        (i['platform'], i['in_weaver']) for i in data.get('identities', [])
+    )
     
     identities = [
         IdentityInfo(
@@ -1138,6 +1163,7 @@ def _dict_to_list_item(data: dict) -> ContactListItem:
             identity_type=i['identity_type'],
             value=i['identity_value'],
             display_name=i.get('display_name'),
+            in_weaver=i['in_weaver'],
         )
         for i in data.get('identities', [])
     ]

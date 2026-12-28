@@ -51,8 +51,9 @@ class VCardImporter:
         Import contacts from the content of a vCard file.
         
         Returns:
-            Dict with import stats, and in `card_contacts` the IDs of the contacts
-            that each card's phones and emails belong to
+            Dict with import stats, in `card_contacts` the IDs of the contacts
+            that each card's phones and emails belong to, and in `card_identities`
+            the (type, normalized value) of all those phones and emails
         """
         stats = {
             "contacts_created": 0,
@@ -62,6 +63,7 @@ class VCardImporter:
             "skipped_no_identifiers": 0,
             "errors": 0,
             "card_contacts": [],
+            "card_identities": set(),
         }
         
         vcards, skipped = self._parse_vcards(content)
@@ -80,6 +82,7 @@ class VCardImporter:
                 if result['photo_imported']:
                     stats['photos_imported'] += 1
                 stats['card_contacts'].append(result['contact_ids'])
+                stats['card_identities'].update(result['identities'])
             except Exception as e:
                 logger.warning(f"Failed to import vCard: {e}")
                 stats['errors'] += 1
@@ -220,13 +223,15 @@ class VCardImporter:
             
         Returns:
             Dict with created, identities_added, photo_imported, and contact_ids: the
-            contact of the card first, then others that have a phone or email of it
+            contact of the card first, then others that have a phone or email of it.
+            Also identities, the (type, normalized value) of its phones and emails.
         """
         result = {
             'created': False,
             'identities_added': 0,
             'photo_imported': False,
             'contact_ids': [],
+            'identities': [],
         }
         
         # Check for existing contact by phone or email
@@ -292,6 +297,7 @@ class VCardImporter:
             # Add phone identities
             for phone in vcard['phones']:
                 normalized, _ = self.normalizer.normalize(phone, IdentityType.PHONE)
+                result['identities'].append(('phone', normalized))
                 # Check if identity already exists
                 existing = conn.execute(
                     """SELECT contact_id FROM contact_identities 
@@ -313,6 +319,7 @@ class VCardImporter:
             # Add email identities
             for email in vcard['emails']:
                 normalized, _ = self.normalizer.normalize(email, IdentityType.EMAIL)
+                result['identities'].append(('email', normalized))
                 existing = conn.execute(
                     """SELECT contact_id FROM contact_identities 
                        WHERE identity_type = 'email' AND identity_value = ?""",

@@ -155,6 +155,8 @@ def import_vcards(content: str) -> dict:
     """
     stats = VCardImporter().import_text(content)
     cards = stats.pop("card_contacts")
+    # A card that failed is still in Weaver, so then only add to what is known
+    _mark_identities(stats.pop("card_identities"), replace_all=not stats["errors"])
     card_counts = Counter(contact_id for card in cards for contact_id in card)
     separate = _load_rejected_pairs()
     me = _get_me()
@@ -183,6 +185,18 @@ def import_vcards(content: str) -> dict:
         ]
     stats["matches_suggested"] = ContactMatcher().save_suggestions(suggestions)
     return stats
+
+
+def _mark_identities(identities: set[tuple[str, str]], replace_all: bool) -> None:
+    """Remember which phones and emails, given as (type, value), are in Weaver."""
+    with get_transaction() as conn:
+        if replace_all:
+            conn.execute("UPDATE contact_identities SET in_weaver = 0 WHERE in_weaver = 1")
+        conn.executemany(
+            """UPDATE contact_identities SET in_weaver = 1
+               WHERE identity_type = ? AND identity_value = ?""",
+            identities,
+        )
 
 
 def _merge(source_id: str, target_id: str) -> bool:

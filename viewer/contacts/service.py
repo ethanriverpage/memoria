@@ -58,6 +58,7 @@ class ContactService:
                     identity_value=row["identity_value"],
                     display_name=row["display_name"],
                     is_primary=bool(row["is_primary"]),
+                    in_weaver=bool(row["in_weaver"]),
                 )
                 for row in identities_rows
             ]
@@ -81,6 +82,7 @@ class ContactService:
         self,
         search: Optional[str] = None,
         platforms: Sequence[Platform] = (),
+        in_weaver: bool = False,
         has_messages: bool = False,
         unresolved: bool = False,
         has_suggested_match: bool = False,
@@ -92,6 +94,8 @@ class ContactService:
         """List contacts with filtering and sorting.
         
         Args:
+            platforms: Only contacts with an identity on any of these
+            in_weaver: Also contacts that are in Weaver, or only those without platforms
             sort: Sorting mode - 'alphabetical', 'identity_count', 'message_count'
             message_count_type: When sort='message_count', which count to use:
                 None/'both' = total message_count (default)
@@ -122,12 +126,13 @@ class ContactService:
                 search_pattern = f"%{escaped}%"
                 params.extend([search_pattern, search_pattern, search_pattern])
 
-            if platforms:
+            if platforms or in_weaver:
                 where_clauses.append(
                     f"""EXISTS (
                     SELECT 1 FROM contact_identities ci 
                     WHERE ci.contact_id = c.id
-                    AND ci.platform IN ({",".join("?" * len(platforms))})
+                    AND (ci.platform IN ({",".join("?" * len(platforms))})
+                         OR ci.in_weaver = {"1" if in_weaver else "NULL"})
                 )"""
                 )
                 params.extend(platform.value for platform in platforms)
@@ -209,6 +214,7 @@ class ContactService:
                         identity_value=i["identity_value"],
                         display_name=i["display_name"],
                         is_primary=bool(i["is_primary"]),
+                        in_weaver=bool(i["in_weaver"]),
                     )
                     identities_by_contact[i["contact_id"]].append(identity)
 

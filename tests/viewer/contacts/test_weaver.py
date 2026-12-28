@@ -1,6 +1,8 @@
 """Tests for contacts from Weaver, on a real database and a local web server."""
 
+import sqlite3
 import threading
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -159,6 +161,61 @@ def test_contacts_on_one_card_are_merged(client, connected):
     assert _suggestions(client) == []
     [merge] = client.get("/api/merge-history").json()["items"]
     assert (merge["merge_type"], merge["reason"]) == ("auto:weaver", "Same person in Weaver")
+
+
+def _sources(client, contact_id):
+    return client.get(f"/api/contacts/{contact_id}").json()["platforms"]
+
+
+def test_shows_what_is_in_weaver(client, connected):
+    _add(("other", "email", "other@example.com"))
+    _sync(client)
+
+    alex = client.get("/api/contacts/phone").json()
+    assert alex["platforms"] == ["google_chat", "imessage", "weaver"]
+    assert all(identity["in_weaver"] for identity in alex["identities"])
+    # Only known from Weaver, so not shown as a vCard
+    assert _sources(client, _owner("sam@example.com")) == ["weaver"]
+    assert _sources(client, "other") == ["imessage"]
+
+
+@pytest.mark.parametrize(
+    "platform, total", [("weaver", 2), ("weaver,imessage", 3), ("imessage", 2), ("snapchat", 0)]
+)
+def test_filters_by_weaver(client, connected, platform, total):
+    _add(("other", "email", "other@example.com"))
+    _sync(client)
+
+    assert client.get(f"/api/contacts?platform={platform}").json()["total"] == total
+
+
+def test_forgets_what_is_no_longer_in_weaver(client, connected):
+    _sync(client)
+    _reply(connected, _card("Sam Lee", "EMAIL:sam@example.com"))
+    _sync(client)
+
+    assert _sources(client, "phone") == ["google_chat", "imessage"]
+    assert _sources(client, _owner("sam@example.com")) == ["weaver"]
+
+
+def test_suggestions_show_weaver(client, connected, monkeypatch):
+    monkeypatch.setattr("viewer.contacts.weaver._merge", lambda *args: False)
+    _sync(client)
+
+    [suggestion] = _suggestions(client)
+    assert suggestion["contact_a"]["platforms"][-1] == "weaver"
+
+
+def test_adds_the_column_to_older_databases(tmp_path, monkeypatch):
+    monkeypatch.setattr(connection, "_DATABASE_PATH", None)
+    path = tmp_path / "old.db"
+    init_database(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ALTER TABLE contact_identities DROP COLUMN in_weaver")
+    init_database(path)
+    with closing(sqlite3.connect(path)) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(contact_identities)")}
+    assert "in_weaver" in columns
 
 
 def test_updating_again_changes_nothing(client, connected):

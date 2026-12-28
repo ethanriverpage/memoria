@@ -221,6 +221,7 @@ ADDED_COLUMNS = {
         "collapsed_name": "TEXT",
         "photo_source": "TEXT",
     },
+    "contact_identities": {"in_weaver": "BOOLEAN NOT NULL DEFAULT FALSE"},
     "conversations": {"export_id": "TEXT REFERENCES exports(id)"},
     "messages": {"export_id": "TEXT REFERENCES exports(id)"},
     "attachments": {"thumbnail_data": "BLOB"},

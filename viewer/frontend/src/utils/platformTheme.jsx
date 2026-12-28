@@ -8,6 +8,7 @@ export const Platform = {
   SNAPCHAT: 'snapchat',
   GOOGLE_CHAT: 'google_chat',
   VCARD: 'vcard',
+  WEAVER: 'weaver',
   CONTACTS: 'contacts',
 };
 
@@ -77,6 +78,19 @@ const vcardIcon = (
   </svg>
 );
 
+const weaverIcon = (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="100%" height="100%">
+    <rect x="4" y="4" width="40" height="40" rx="9" fill="#5b5bd6" />
+    <path
+      d="M17 11v13M17 31v6M31 11v6M31 24v13M11 17h13M31 17h6M11 31h6M24 31h13"
+      fill="none"
+      stroke="#fff"
+      strokeWidth="4.5"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
 const defaultIcon = (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor">
     <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z"/>
@@ -103,6 +117,10 @@ export const platformConfig = {
   [Platform.VCARD]: {
     name: 'Contacts',
     icon: vcardIcon,
+  },
+  [Platform.WEAVER]: {
+    name: 'Weaver',
+    icon: weaverIcon,
   },
   [Platform.CONTACTS]: {
     name: 'Contacts (vCard)',
@@ -136,7 +154,12 @@ export function getPlatformName(platform) {
   return getPlatformConfig(platform).name;
 }
 
+const toOption = (platform) => ({ value: platform, label: getPlatformName(platform), platform });
+
 /** Platforms with messages, as options of a filter menu. */
 export const PLATFORM_OPTIONS = [
   Platform.IMESSAGE, Platform.INSTAGRAM, Platform.SNAPCHAT, Platform.GOOGLE_CHAT,
-].map((platform) => ({ value: platform, label: getPlatformName(platform), platform }));
+].map(toOption);
+
+/** Where contacts can be from: also Weaver, which has no messages. */
+export const CONTACT_SOURCE_OPTIONS = [...PLATFORM_OPTIONS, toOption(Platform.WEAVER)];
