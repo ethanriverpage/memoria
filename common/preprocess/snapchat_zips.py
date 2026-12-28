@@ -213,14 +213,12 @@ def _select(entries: Iterator[_Entry]) -> Dict[str, _Entry]:
     chosen: Dict[str, _Entry] = {}
     for name, same in versions.items():
         stem, suffix = os.path.splitext(name)
-        number = 1
         for entry in sorted(same.values(), key=lambda e: (e.time, e.content)):
-            unique = name
+            unique, number = name, 1
             while unique in chosen or (number > 1 and unique in versions):
                 number += 1
                 unique = f"{stem}-{number}{suffix}"
             chosen[unique] = entry
-            number = max(number, 2)
     return chosen
 
 
