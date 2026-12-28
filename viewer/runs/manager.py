@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 STOP_SECONDS = 15.0
 # What was added has to be completed, which takes longer if there are many messages
 IMPORT_STOP_SECONDS = 600.0
+_ASK_AGAIN_SECONDS = 1.0
 
 # What to tell the user about each reason
 MESSAGES = {
@@ -189,6 +190,7 @@ class RunManager:
         self._progress: Dict[str, RunProgress] = {}
         self._seen_alive = False
         self._stop_started: Optional[float] = None
+        self._ask_again_at = 0.0
         self._signals: Set[int] = set()
 
     # Life of the site
@@ -1264,6 +1266,10 @@ class RunManager:
         patience = self._stop_seconds
         if isinstance(run, Run) and run.is_importing:
             patience = max(patience, IMPORT_STOP_SECONDS)
+            # It can miss a signal while it starts, and is only forced after minutes
+            if waited >= self._ask_again_at:
+                self._ask_again_at = waited + _ASK_AGAIN_SECONDS
+                self._signals.discard(first)
         number = signal.SIGKILL if waited >= patience else first
         if number in self._signals and number != signal.SIGKILL:
             return

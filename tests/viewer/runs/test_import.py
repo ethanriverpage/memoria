@@ -281,6 +281,14 @@ class TestCancel:
             assert wait_until_over(manager, run)["state"] == "cancelled"
         assert count() == 0
 
+    def test_while_it_starts(self, make, mac, folders, slow):
+        slow("deaf")
+        manager = make()
+        run = importing(manager)
+        wait_for((folders.data / "runs" / run["id"] / "starting").exists)
+        manager.cancel(run["id"])
+        assert wait_until_over(manager, run)["state"] == "cancelled"
+
     def test_before_it_starts(self, make, mac, folders, slow):
         slow()
         manager = make()
