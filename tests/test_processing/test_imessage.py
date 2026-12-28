@@ -11,8 +11,9 @@ Tests cover edge cases including:
 - Cross-export deduplication
 """
 
+import shutil
 import sqlite3
-
+from pathlib import Path
 
 from tests.fixtures.generators import (
     create_imessage_mac_export,
@@ -736,6 +737,70 @@ class TestIMessageOrphanDetection:
         # No orphans should be found
         assert len(orphaned_media) == 0
         assert len(preprocessor.failure_tracker.orphaned_media) == 0
+
+
+    def test_unreadable_video_has_a_reason_of_its_own(
+        self, temp_export_dir, temp_output_dir
+    ):
+        """A video of scrambled data is not a file that someone could still use."""
+        from processors.imessage.preprocess import IMessagePreprocessor
+        from tests.fixtures.media_samples import write_media_file
+
+        folder = temp_export_dir / "Attachments/00"
+        folder.mkdir(parents=True)
+        (folder / "scrambled.mov").write_bytes(b"\x00\x01\x02\x03" * 5000)
+        write_media_file(folder / "photo.jpg", "jpeg")
+        preprocessor = IMessagePreprocessor(
+            export_paths=[temp_export_dir], output_dir=temp_output_dir
+        )
+
+        preprocessor._detect_orphaned_media([])
+
+        reasons = {
+            Path(entry["file_path"]).name: entry["reason"]
+            for entry in preprocessor.failure_tracker.orphaned_media
+        }
+        assert reasons == {
+            "scrambled.mov": "Unreadable video not referenced in iMessage database",
+            "photo.jpg": "Media file not referenced in iMessage database",
+        }
+
+
+class TestIMessageLetterCase:
+    """The database of a Mac can have file names in another letter case."""
+
+    def test_attachment_is_processed_and_not_a_problem(
+        self, temp_export_dir, temp_output_dir
+    ):
+        from tests.helpers.sample_exports import SAMPLES
+        from processors.imessage.preprocess import IMessagePreprocessor
+
+        export = temp_export_dir.parent / "imessage-mac-20251202"
+        shutil.copytree(SAMPLES / "imessage-mac-20251202", export)
+
+        def run(name):
+            preprocessor = IMessagePreprocessor(
+                export_paths=[export], output_dir=temp_output_dir / name
+            )
+            assert preprocessor.run()
+            tracker = preprocessor.failure_tracker
+            return (
+                len(preprocessor._query_attachments(export)),
+                len(tracker.orphaned_media),
+                len(tracker.orphaned_metadata),
+            )
+
+        before = run("before")
+        conn = sqlite3.connect(export / "chat.db")
+        changed = conn.execute(
+            "UPDATE attachment SET filename = replace(filename, '.jpg', '.JPG')"
+            " WHERE filename LIKE '%.jpg'"
+        ).rowcount
+        conn.commit()
+        conn.close()
+
+        assert changed
+        assert run("after") == before
 
 
 class TestIMessageRealisticFixtures:

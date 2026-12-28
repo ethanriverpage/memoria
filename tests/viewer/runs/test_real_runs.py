@@ -38,7 +38,11 @@ pytestmark = [
 
 @pytest.fixture
 def exports(folders):
-    return copy_sample_exports(folders.exports, NAMES)
+    root = copy_sample_exports(folders.exports, NAMES)
+    # A photo that is set aside, as no details can be added to it
+    photo = min((root / NAMES[0] / "Voice/Calls").glob("*.jpg"))
+    photo.write_bytes(b"\xff\xd8\xff\xe0" + bytes(2000))
+    return root
 
 
 @pytest.fixture

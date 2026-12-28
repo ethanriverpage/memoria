@@ -525,6 +525,17 @@ class TestIMessageAttachmentPathResolution:
         
         assert result == tmp_path / "Attachments" / "test.jpg"
 
+    def test_name_on_disk_in_another_letter_case(self, tmp_path):
+        """Macs ignore letter case, so the database can have another one."""
+        (tmp_path / "Attachments").mkdir()
+        (tmp_path / "Attachments/IMG_1.MOV").touch()
+
+        result = IMessageProcessor()._resolve_attachment_path(
+            "~/Library/Messages/Attachments/IMG_1.mov", tmp_path, is_iphone=False
+        )
+
+        assert str(result) == str(tmp_path / "Attachments/IMG_1.MOV")
+
 
 class TestIMessageConversationExtraction:
     """Tests for conversation extraction."""

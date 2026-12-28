@@ -260,6 +260,7 @@ class ImportCoordinator:
             # conversations need stats, participants and contacts too
             self.progress.set_phase("finalizing")
             self._notify_progress(on_progress)
+            self.media_processor.recheck_missing()
             self.message_writer.link_unresolved_reactions()
             self.message_writer.update_all_conversation_stats()
             self.message_writer.populate_conversation_participants()

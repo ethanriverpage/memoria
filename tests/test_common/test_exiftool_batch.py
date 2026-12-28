@@ -10,6 +10,8 @@ Focuses on:
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from common.files.types import MediaType
 from common.media.exiftool import (
@@ -401,9 +403,14 @@ class TestDatetimeAndGPS:
 class TestUnsupportedFormatsSkipped:
     """Test that ExifTool-unsupported write formats are skipped (not failed)."""
 
-    def test_mp3_is_skipped_without_invoking_exiftool(self, tmp_path: Path) -> None:
-        """MP3 files should be skipped since ExifTool cannot write metadata to them."""
-        test_file = tmp_path / "audio.mp3"
+    @pytest.mark.parametrize(
+        "name", ["a.mp3", "a.caf", "a.CAF", "a.wav", "a.aac", "a.mkv", "a.avi"]
+    )
+    def test_is_skipped_without_invoking_exiftool(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """Files should be skipped if ExifTool cannot write metadata to them."""
+        test_file = tmp_path / name
         test_file.touch()
 
         request = MetadataWriteRequest(
