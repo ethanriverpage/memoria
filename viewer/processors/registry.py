@@ -54,20 +54,7 @@ class ProcessorRegistry:
         Returns:
             ExportInfo if a processor matched, None otherwise
         """
-        if not path.is_dir():
-            return None
-        
-        best_match: Optional[tuple[Processor, float, Platform]] = None
-        
-        for platform, processor in self._processors.items():
-            try:
-                can_handle, confidence = processor.detect(path)
-                if can_handle and confidence > 0.5:
-                    if best_match is None or confidence > best_match[1]:
-                        best_match = (processor, confidence, platform)
-            except Exception as e:
-                logger.warning(f"Processor {processor.platform_name} failed detection on {path}: {e}")
-        
+        best_match = self._detect_platform(path)
         if best_match is None:
             return None
         
@@ -93,14 +80,32 @@ class ProcessorRegistry:
             me_identity=me_identity,
         )
     
+    def _detect_platform(self, path: Path) -> Optional[tuple[Processor, float, Platform]]:
+        """Find the best processor for an export, its confidence and its platform."""
+        if not path.is_dir():
+            return None
+        
+        best_match: Optional[tuple[Processor, float, Platform]] = None
+        
+        for platform, processor in self._processors.items():
+            try:
+                can_handle, confidence = processor.detect(path)
+                if can_handle and confidence > 0.5:
+                    if best_match is None or confidence > best_match[1]:
+                        best_match = (processor, confidence, platform)
+            except Exception as e:
+                logger.warning(f"Processor {processor.platform_name} failed detection on {path}: {e}")
+        
+        return best_match
+    
     def scan_import_directory(self, import_root: Path) -> list[ExportInfo]:
         """
         Scan the import directory for all valid exports.
         
-        Expected structure:
+        Exports can be direct children, as for runs, or sorted into folders:
         import/
-        ├── imessage/
-        │   └── export1/
+        ├── imessage-mac-20240101/
+        ├── google-alexrivera-20240101/
         ├── instagram/
         │   └── export1/
         └── ...
@@ -109,43 +114,57 @@ class ProcessorRegistry:
             import_root: Path to import/ directory
             
         Returns:
-            List of detected exports, sorted by platform then path name
+            List of detected exports, sorted by platform then path name. Each is
+            listed once, also if there are links to it
         """
-        exports: list[ExportInfo] = []
-        
         if not import_root.exists():
             logger.warning(f"Import directory does not exist: {import_root}")
-            return exports
+            return []
         
-        # Scan each platform subdirectory
-        for platform_dir in sorted(import_root.iterdir()):
-            if not platform_dir.is_dir():
-                continue
-            if platform_dir.name.startswith('.'):
-                continue
-            
-            # Scan each export within the platform directory
-            for export_dir in sorted(platform_dir.iterdir()):
-                if not export_dir.is_dir():
-                    continue
-                if export_dir.name.startswith('.'):
-                    continue
-                
-                # Detect the export
-                export_info = self.detect_export(export_dir)
-                if export_info:
-                    exports.append(export_info)
-                    logger.info(
-                        f"Detected {export_info.platform.value} export: {export_dir.name} "
-                        f"(~{export_info.estimated_messages:,} messages)"
-                    )
-                else:
-                    logger.warning(f"Could not identify export type: {export_dir}")
+        exports: dict[Path, ExportInfo] = {}
+        for folder in self._list_folders(import_root):
+            for export_info in self._scan_folder(folder):
+                exports.setdefault(export_info.path.resolve(), export_info)
+                logger.info(
+                    f"Detected {export_info.platform.value} export: {export_info.path.name} "
+                    f"(~{export_info.estimated_messages:,} messages)"
+                )
         
         # Sort: by platform, then by folder name (which typically includes date)
-        exports.sort(key=lambda e: (e.platform.value, e.path.name))
+        return sorted(
+            exports.values(), key=lambda e: (e.platform.value, e.path.name, str(e.path))
+        )
+    
+    def _scan_folder(self, folder: Path) -> list[ExportInfo]:
+        """
+        Find the exports of a folder that is one itself, or that holds some.
         
-        return exports
+        Parts of an export can look like an export too, such as Takeout/ in one from
+        Google, or messages/ in one from Snapchat. So what is in an export is only
+        listed if the folder is named after a platform, or if there are several.
+        """
+        inside = [p for p in self._list_folders(folder) if self._detect_platform(p)]
+        is_export = self._detect_platform(folder) is not None
+        if is_export and len(inside) < 2 and not (inside and self._is_platform_folder(folder)):
+            inside = [folder]
+        return [info for info in map(self.detect_export, inside) if info]
+    
+    @staticmethod
+    def _is_platform_folder(folder: Path) -> bool:
+        """Whether a folder has the name of a platform, such as "Google Chat"."""
+        name = folder.name.lower().replace(" ", "_").replace("-", "_")
+        return name in {platform.value for platform in Platform} | {"google"}
+    
+    @staticmethod
+    def _list_folders(path: Path) -> list[Path]:
+        """List the visible folders in a folder. Those that can't be read are left out."""
+        try:
+            return sorted(
+                p for p in path.iterdir() if not p.name.startswith('.') and p.is_dir()
+            )
+        except OSError as e:
+            logger.warning(f"Could not look into {path}: {e}")
+            return []
 
 
 # Global registry instance
