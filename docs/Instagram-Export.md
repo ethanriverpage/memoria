@@ -477,7 +477,7 @@ See [Immich Upload](Immich-Upload) for configuration options.
 `memoria serve` can import several exports of the same account. Instagram's exports have no message IDs, and show the current name of everyone, also in folder names. So the viewer finds the same message in two exports like this:
 
 - **Conversations** are recognized by the number at the end of their folder name, if it has at least 10 digits. A shorter one can be part of a username, so then the whole folder name counts. A conversation can be renamed, and can move from `message_requests/` to `inbox/`.
-- **Messages** are the same if the time, the text and the attachments fit, and the same person can have sent them. If only one export has a photo, the viewer keeps it, whichever export was imported first.
+- **Messages** are the same if the time, the text and the attachments fit, and the same person can have sent them. If only one export has a photo, the viewer keeps it, whichever export was imported first. The link of a shared post can change, so it only has to fit if somebody shared several posts in the same second.
 - **People** who changed their name stay one contact. In a direct conversation that is certain. In a group, their messages have to show it: the viewer only links two names if they never appear in the same export and at least two messages agree. Contacts that you merged, renamed or separated stay as they are.
 
 If it isn't clear whether two messages are the same, the viewer keeps both. This can happen if several people in a group changed their names, or if Instagram replaced a deleted post with other text.

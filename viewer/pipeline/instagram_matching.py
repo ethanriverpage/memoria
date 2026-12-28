@@ -412,8 +412,44 @@ def match(stored: List[Copy], incoming: List[Copy], people: People) -> Dict[int,
 
     matches: Dict[int, int] = {}
     for ours, theirs in shared:
-        matches.update(_assign(stored, incoming, ours, theirs, people.same))
+        found = _assign(stored, incoming, ours, theirs, people.same)
+        found.update(_changed_links(stored, incoming, ours, theirs, found, people))
+        matches.update(found)
     return matches
+
+
+def _changed_links(
+    stored: List[Copy],
+    incoming: List[Copy],
+    ours: List[int],
+    theirs: List[int],
+    found: Dict[int, int],
+    people: People,
+) -> Dict[int, int]:
+    """
+    Pair shared posts whose link is another one in a newer export.
+
+    Only if each side has just one left from that second and person. Two posts
+    that were really shared at once are in both exports, and each has its pair.
+    """
+    used = set(found.values())
+    left = [s for s in ours if s not in used and stored[s].link()]
+    new = [i for i in theirs if i not in found and incoming[i].link()]
+
+    def fits(s: int, i: int) -> bool:
+        a, b = stored[s], incoming[i]
+        return (
+            a.time[:19] == b.time[:19]
+            and people.same(a.sender, b.sender)
+            and not (a.files and b.files)
+        )
+
+    pairs = {}
+    for i in new:
+        candidates = [s for s in left if fits(s, i)]
+        if len(candidates) == 1 and sum(fits(candidates[0], n) for n in new) == 1:
+            pairs[i] = candidates[0]
+    return pairs
 
 
 def _assign(

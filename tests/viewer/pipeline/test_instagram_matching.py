@@ -383,6 +383,38 @@ def test_shared_posts(tmp_path):
         )
 
 
+def test_link_of_a_shared_post_changed(tmp_path):
+    """One post on each side is the same one, but two are unclear."""
+    at, post = "2022-05-01 10:00", "https://www.instagram.com/{}/"
+
+    def chat(*posts):
+        return [
+            Chat(
+                "alex_1234567890",
+                "Alex",
+                [Msg(who, at, link=post.format(name)) for who, name in posts],
+            )
+        ]
+
+    for number, (old, new, expected) in enumerate(
+        [
+            ([("Alex", "p/AAA")], [("Alex", "p/BBB")], 1),
+            (
+                [("Alex", "p/AAA"), ("Alex", "p/C")],
+                [("Alex", "p/B"), ("Alex", "p/C")],
+                2,
+            ),
+            ([("Alex", "p/AAA"), (ME, "p/C")], [("Alex", "p/B"), (ME, "p/D")], 2),
+            ([("Alex", "p/AAA")], [(ME, "p/BBB"), ("Alex", "p/AAA")], 2),
+            ([("Alex", "p/A"), ("Alex", "p/B")], [("Alex", "p/C"), ("Alex", "p/D")], 4),
+        ]
+    ):
+        for archive in import_in_orders(
+            tmp_path / str(number), (OLD, chat(*old)), (NEW, chat(*new))
+        ):
+            assert len(archive.messages()) == expected
+
+
 def test_reactions(tmp_path):
     def chat(name, *more, time="2022-05-02 08:00"):
         return [
