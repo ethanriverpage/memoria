@@ -6,7 +6,7 @@ import { plural } from './format.js';
 
 export const isActive = (run) => run.state === 'queued' || run.state === 'running';
 
-const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
+export const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
 
 /** The exports of a run, such as "imessage-mac" or "imessage-mac and 2 more". */
 export function getRunName({ exports: names }) {
@@ -41,6 +41,11 @@ export function describeStatus(run) {
   if (run.state === 'succeeded' && isUploadProblem(run)) {
     return { label, icon: 'alert', tone: 'danger' };
   }
+  // Neither a success nor a failure
+  if (run.state === 'succeeded' && run.files_set_aside) {
+    const count = run.files_set_aside.toLocaleString();
+    return { label: `${label}, ${count} ${run.upload ? 'left out' : 'set aside'}`, icon: 'alert' };
+  }
   return { ...status, label };
 }
 
@@ -62,16 +67,33 @@ function describeFiles({ succeeded, failed }) {
   return succeeded ? `Processed ${plural(succeeded, 'file')}` : 'Found no files to process';
 }
 
-/** How a finished run went, in one sentence that also covers its upload. */
+/** How many files went to Immich, or null if it isn't known. */
+function countUploaded(uploads) {
+  const files = uploads.filter(({ status }) => status === 'succeeded').map((item) => item.files);
+  return files.includes(null) ? null : files.reduce((sum, count) => sum + count, 0);
+}
+
+function describeUpload({ files, uploads }) {
+  const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
+  const uploaded = countUploaded(uploads);
+  if (uploaded === null || uploaded === files.succeeded) return `them to ${albums}`;
+  return `${uploaded.toLocaleString()} of them to ${albums}`;
+}
+
+/** How a finished run went, in a sentence that also covers its upload. */
 export function describeOutcome(run) {
-  const { files, uploads } = run.progress;
+  const sentence = describeResult(run);
+  const count = run.files_set_aside;
+  if (!count || run.state !== 'succeeded') return sentence;
+  return `${sentence} ${count.toLocaleString()} ${count === 1 ? 'was' : 'were'} ${run.upload ? 'left out' : 'set aside'} because of ${count === 1 ? 'a problem' : 'problems'}.`;
+}
+
+function describeResult(run) {
+  const { files } = run.progress;
   const result = run.upload_result;
   if (run.state === 'succeeded') {
     const processed = describeFiles(files);
-    if (result === 'complete') {
-      const albums = new Set(uploads.map(({ album }) => album)).size;
-      return `${processed} and uploaded them to ${plural(albums, 'album')}.`;
-    }
+    if (result === 'complete') return `${processed} and uploaded ${describeUpload(run.progress)}.`;
     if (result === 'incomplete') return `${processed}, but the upload is incomplete.`;
     if (result === 'not_attempted') {
       return `${processed}, ${files.succeeded ? 'but' : 'so'} nothing was uploaded.`;
@@ -125,6 +147,8 @@ export function explainOutcome(run) {
     run.message,
     // Goes without saying if nothing was uploaded at all
     (uploadReason !== SOME_FAILED || run.upload_result === 'incomplete') && uploadReason,
+    run.files_set_aside > 0
+      && 'Files with problems are in the "issues/failed-processing" folders of the output. They are never uploaded.',
     run.output_is_partial
       && 'The output is only partial. Its folder has what was made until then, so don\'t rely on it as a full copy.',
   ].filter(Boolean);

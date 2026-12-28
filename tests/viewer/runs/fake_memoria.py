@@ -1,5 +1,6 @@
 """Stands in for memoria.py. The file "mode" in the export says what to do."""
 
+import json
 import os
 import signal
 import subprocess
@@ -47,6 +48,12 @@ def main() -> int:
     events.emit("run_started", exports=[export.name], upload=upload)
     events.emit("processor_started", **who)
     (Path(args[args.index("-o") + 1]) / "file.jpg").write_text("x")
+    if mode == "set-aside":
+        issues = Path(args[args.index("-o") + 1]) / "iMessage/x/messages/issues"
+        issues.mkdir(parents=True)
+        entry = {"file_path": "a", "context": {"moved_to": "b"}}
+        report = {"processor_name": "P", "failed_processing": [entry]}
+        (issues / "failure-report.json").write_text(json.dumps(report))
     if mode == "crash":
         os._exit(1)
     if mode == "foreign":
@@ -75,7 +82,8 @@ def main() -> int:
         except KeyboardInterrupt:
             finish("interrupted")
             return 0  # As memoria can do
-    events.emit("processor_finished", **who, status="succeeded", files=None)
+    files = {"succeeded": 3, "failed": 0, "total": 3} if mode == "set-aside" else None
+    events.emit("processor_finished", **who, status="succeeded", files=files)
     failed = 0
     if upload:
         failed = int(mode == "upload-fails")

@@ -132,6 +132,13 @@ class RunStore:
             "WHERE number < ? ORDER BY number DESC LIMIT ?", before, limit
         )
 
+    def without_set_aside(self) -> List[Run]:
+        """List finished runs that don't say how many files were set aside."""
+        return self._select(
+            "WHERE progress IS NOT NULL"
+            " AND json_type(progress, '$.files.set_aside') IS NULL"
+        )
+
     def last_by_export(self) -> Dict[str, Run]:
         """Return the newest run of every export."""
         with self._lock:

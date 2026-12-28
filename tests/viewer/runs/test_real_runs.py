@@ -95,7 +95,11 @@ def test_uploads_without_showing_the_key(folders, make_real, tmp_path, monkeypat
         time.sleep(0.1)
     run = manager.get(run["id"])
     assert (run["state"], run["upload_result"]) == ("succeeded", "complete")
-    assert run["progress"]["files"]["succeeded"] > 0
+    # What was set aside is not uploaded, and nothing else is missing
+    files = run["progress"]["files"]
+    assert run["files_set_aside"] == files["set_aside"] > 0
+    uploaded = sum(u["files"] for u in run["progress"]["uploads"])
+    assert uploaded == files["succeeded"] - files["set_aside"]
     albums = {u["album"] for u in run["progress"]["uploads"]}
     assert "iMessage/iph13p" in albums and "Google/alexrivera/photos" in albums
     # The page promises these before the run

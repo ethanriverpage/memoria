@@ -39,6 +39,8 @@ Runs are off if one of these is missing, or with `--no-login`.
 | `cancelled` | You cancelled it |
 | `interrupted` | It ended while the site was off, or something else stopped it |
 
+Files that memoria could process only in part, for example because they are damaged, are in the `issues/failed-processing` folders of the output. They count as processed, but they are never uploaded. `files_set_aside` in a run says how many there are, and the page shows such a run as done with problems.
+
 The upload has its own result, as memoria also succeeds if files were processed but not uploaded:
 
 | Upload result | Meaning |

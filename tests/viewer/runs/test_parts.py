@@ -10,7 +10,12 @@ import pytest
 from tests.helpers.sample_exports import copy_sample_exports
 from viewer.runs import processes
 from viewer.runs.exports import ExportError, ExportFolder
-from viewer.runs.problems import OTHER, describe_reason, summarize_problems
+from viewer.runs.problems import (
+    OTHER,
+    count_set_aside,
+    describe_reason,
+    summarize_problems,
+)
 from viewer.runs.progress import RunProgress, read_events
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -247,6 +252,32 @@ class TestProblems:
         text = json.dumps(problems)
         assert not any(s in text for s in ("SECRET", "private", "IMG_1", ".jpg"))
         assert summarize_problems(tmp_path / "missing") == []
+
+    def test_files_that_were_set_aside(self, tmp_path):
+        def report(folder, processor, *entries, name="failure-report.json"):
+            issues = tmp_path / folder / "issues"
+            issues.mkdir(parents=True, exist_ok=True)
+            content = {"processor_name": processor, "failed_processing": entries}
+            (issues / name).write_text(json.dumps(content))
+
+        moved = {"moved_to": "issues/failed-processing/x"}
+        missing = {"move_error": "Source file not found"}
+        report(
+            "iMessage/mac/messages",
+            "iMessage",
+            {"file_path": "a", "reason": "format_error", "context": moved},
+            {"file_path": "b", "reason": "format_error", "context": moved},
+            # The same file with a second problem
+            {"file_path": "b", "reason": "overlay_corrupt", "context": missing},
+            {"file_path": "c", "reason": "exif_target_missing", "context": missing},
+            # Still in its place, so it is uploaded
+            {"file_path": "d", "reason": "format_error", "context": {"move_error": "x"}},
+        )
+        entry = {"file_path": "a", "reason": "format_error", "context": moved}
+        report("iMessage/mac/messages", "iMessage", entry, name="failure-report__b.json")
+        report("Discord/me/messages", "Discord")
+        assert count_set_aside(tmp_path) == {"iMessage": 4}
+        assert count_set_aside(tmp_path / "missing") == {}
 
     def test_every_reason_in_the_code_is_known(self):
         found = set()

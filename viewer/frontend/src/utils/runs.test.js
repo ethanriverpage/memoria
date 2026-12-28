@@ -25,7 +25,7 @@ test('a run without upload', () => {
 });
 
 test('a complete upload counts each album once', () => {
-  const uploads = [{ album: 'x' }, { album: 'x' }, { album: 'y' }];
+  const uploads = ['x', 'x', 'y'].map((album) => ({ album, files: 400, status: 'succeeded' }));
   const run = makeRun({ upload_result: 'complete' }, { uploads });
   assert.equal(describeOutcome(run), 'Processed 1,200 files and uploaded them to 2 albums.');
   assert.equal(describeStatus(run).tone, 'success');
@@ -43,6 +43,37 @@ test('a problem with the upload never looks like a success', () => {
     assert.match(describeStatus(run).label, /upload/);
     assert.match(explainOutcome(run)[0], /Immich refused/);
   }
+});
+
+test('files that were left out are never a full success', () => {
+  const uploads = [{ album: 'x', files: 76, status: 'succeeded' }];
+  const files = { succeeded: 81, failed: 0, total: 81 };
+  const run = makeRun(
+    { upload: true, upload_result: 'complete', files_set_aside: 5 }, { files, uploads }
+  );
+  assert.equal(
+    describeOutcome(run),
+    'Processed 81 files and uploaded 76 of them to 1 album. 5 were left out because of problems.'
+  );
+  assert.deepEqual(
+    describeStatus(run), { label: 'Processed, uploaded, 5 left out', icon: 'alert' }
+  );
+  const local = makeRun({ files_set_aside: 1 });
+  assert.equal(
+    describeOutcome(local),
+    'Processed 1,200 files without uploading them. 1 was set aside because of a problem.'
+  );
+  assert.deepEqual(describeStatus(local), { label: 'Processed, 1 set aside', icon: 'alert' });
+  assert.match(explainOutcome(local)[0], /failed-processing/);
+  const failed = makeRun({ upload: true, upload_result: 'incomplete', files_set_aside: 5 });
+  assert.match(describeOutcome(failed), /upload is incomplete\. 5 were left out/);
+  assert.equal(describeStatus(failed).tone, 'danger');
+});
+
+test('an unknown number of uploaded files is not made up', () => {
+  const uploads = [{ album: 'x', files: null, status: 'succeeded' }];
+  const run = makeRun({ upload_result: 'complete' }, { uploads });
+  assert.equal(describeOutcome(run), 'Processed 1,200 files and uploaded them to 1 album.');
 });
 
 test('files that failed are in the sentence', () => {

@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 OTHER = "Other problem"
 
+# The file is gone, so it can't be moved to the other failed files
+_LOST = ("exif_target_missing", "file_missing")
+
 # Start of the reason in the report -> what to show. The first match counts.
 REASONS = {
     "Attachment file not found in filesystem": "The attachment is not in the export",
@@ -89,6 +92,31 @@ def summarize_problems(output: Path) -> List[Dict[str, Any]]:
             counts.items(), key=lambda item: (-item[1], item[0])
         )
     ]
+
+
+def count_set_aside(output: Path) -> Dict[str, int]:
+    """Count the files that processors made, but took out again because of problems.
+
+    They are in issues/failed-processing, and are never uploaded. The processors count
+    them as processed all the same.
+
+    Returns:
+        Number of files for each processor that has any.
+    """
+    counts: Counter = Counter()
+    for path in _find_reports(output):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            files = {
+                entry["file_path"]
+                for entry in report["failed_processing"]
+                if (entry.get("context") or {}).get("moved_to")
+                or entry.get("reason") in _LOST
+            }
+            counts[str(report["processor_name"])] += len(files)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logger.warning("A failure report can't be read")
+    return dict(+counts)
 
 
 def _find_reports(output: Path) -> Iterator[Path]:

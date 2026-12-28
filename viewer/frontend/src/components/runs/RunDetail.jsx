@@ -6,7 +6,7 @@ import { formatDateShort, formatMessageTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
   describeActivity, describeOutcome, describeStatus, explainOutcome, getRunName, groupProblems,
-  isActive,
+  isActive, isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/Dialog';
@@ -50,6 +50,7 @@ const RESULTS = {
   succeeded: { label: 'Done', icon: 'check', tone: 'success' },
   failed: { label: 'Failed', icon: 'alert', tone: 'danger' },
   interrupted: { label: 'Stopped', icon: 'close' },
+  withProblems: { label: 'Done with problems', icon: 'alert' },
 };
 
 function Result({ status }) {
@@ -70,8 +71,11 @@ function describeProcessor({ status, progress, files }) {
     return total ? `${action}: ${done.toLocaleString()} of ${total.toLocaleString()}` : action;
   }
   if (!files) return WITHOUT_FILES[status];
-  const processed = `${plural(files.succeeded, 'file')} processed`;
-  return files.failed ? `${processed}, ${files.failed.toLocaleString()} failed` : processed;
+  return [
+    `${plural(files.succeeded, 'file')} processed`,
+    files.failed && `${files.failed.toLocaleString()} failed`,
+    files.set_aside && `${files.set_aside.toLocaleString()} set aside`,
+  ].filter(Boolean).join(', ');
 }
 
 /** What each processor did. */
@@ -91,7 +95,12 @@ function ProcessorGroup({ run }) {
               {describeProcessor(item)}
             </>
           }
-          value={<Result status={item.status} />}
+          value={
+            <Result
+              status={item.status === 'succeeded' && item.files?.set_aside
+                ? 'withProblems' : item.status}
+            />
+          }
         />
       ))}
     </Group>
@@ -173,6 +182,9 @@ function FactsGroup({ run }) {
         />
       )}
       {files.total > 0 && <Row label="Files processed" value={files.succeeded.toLocaleString()} />}
+      {run.files_set_aside > 0 && (
+        <Row label="Files set aside" value={run.files_set_aside.toLocaleString()} />
+      )}
       {files.failed > 0 && <Row label="Files failed" value={files.failed.toLocaleString()} />}
       {run.output && (
         <Row label={run.output_is_partial ? 'Partial output' : 'Output'} value={run.output} />
@@ -221,7 +233,7 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
     const active = isActive(run);
     const status = describeStatus(run);
     const explanations = active ? [] : explainOutcome(run);
-    const wentWell = status.tone === 'success';
+    const isDone = run.state === 'succeeded' && !isUploadProblem(run);
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';
     else if (run.state === 'running' && run.upload) headline = 'Processing and uploading';
@@ -237,7 +249,7 @@ function RunDetail({ runId, watching, canRunAgain, onRunAgain, onChange, onBack 
               <span dir="auto">{getRunName(run)}</span>, {formatTime(run.created_at)}
             </p>
             {explanations.map((text) => <p key={text} className={styles.explanation}>{text}</p>)}
-            {!active && !wentWell && canRunAgain(run) && (
+            {!active && !isDone && canRunAgain(run) && (
               <Button className={styles.again} onClick={() => onRunAgain(run)}>Run again</Button>
             )}
           </div>

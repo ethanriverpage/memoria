@@ -22,7 +22,7 @@ from common.runs.options import RUN_ID_VARIABLE, new_run_id
 from common.runs.registry import REPO_ROOT
 from viewer.runs import store as states
 from viewer.runs.exports import ExportError, ExportFolder
-from viewer.runs.problems import summarize_problems
+from viewer.runs.problems import count_set_aside, summarize_problems
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
 from viewer.runs.store import Run, RunStore, now
@@ -66,6 +66,10 @@ class RunError(Exception):
 
 class DataFolderInUse(Exception):
     """Another site looks after the runs in this data folder."""
+
+
+def _set_aside(run: Run) -> Optional[int]:
+    return run.progress["files"].get("set_aside") if run.progress else None
 
 
 class RunManager:
@@ -288,6 +292,7 @@ class RunManager:
             "upload": run.upload,
             "upload_result": run.upload_result,
             "upload_reason": run.upload_reason,
+            "files_set_aside": _set_aside(run) or 0,
             "reason": run.reason,
             "message": MESSAGES.get(run.reason) if run.reason else None,
             "runs_ahead": ahead,
@@ -304,6 +309,10 @@ class RunManager:
     # Work in the background
 
     def _work(self) -> None:
+        try:
+            self._count_older_runs()
+        except Exception:
+            logger.exception("Counting the files of older runs failed")
         while not self._stopping:
             self._wake.clear()
             try:
@@ -523,10 +532,20 @@ class RunManager:
             upload_result=upload[0],
             upload_reason=upload[1],
             events_end=progress.position,
-            progress=progress.to_dict(),
+            progress=progress.to_dict(count_set_aside(self._output / run.output)),
         )
         if run.state == states.RUNNING:
             self._forget()
+
+    def _count_older_runs(self) -> None:
+        """Count the files that were set aside in runs from before this was stored."""
+        for run in self._db.without_set_aside():
+            if self._stopping:
+                return
+            counts = count_set_aside(self._output / run.output)
+            assert run.progress is not None
+            files = {**run.progress["files"], "set_aside": sum(counts.values())}
+            self._db.update(run.id, progress={**run.progress, "files": files})
 
     def _delete_temporary_files(self) -> None:
         """Delete what finished runs left in their own temporary folders."""

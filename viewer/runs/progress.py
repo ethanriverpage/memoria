@@ -166,8 +166,20 @@ class RunProgress:
                 return item
         return None
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Return the progress for the API."""
+    def to_dict(self, set_aside: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+        """Return the progress for the API.
+
+        Args:
+            set_aside: Number of processed files that each processor took out again,
+                once the run is over.
+        """
+        set_aside = set_aside or {}
+        names = [p["processor"] for p in self.processors]
+        for processor in self.processors:
+            name = processor["processor"]
+            # With several exports it isn't known which of them the files are from
+            if processor["files"] and names.count(name) == 1:
+                processor["files"]["set_aside"] = set_aside.get(name, 0)
         files = [p["files"] for p in self.processors if p["files"]]
         return {
             "current": self.current,
@@ -177,7 +189,8 @@ class RunProgress:
             "files": {
                 key: sum(f.get(key) or 0 for f in files)
                 for key in ("succeeded", "failed", "total")
-            },
+            }
+            | {"set_aside": sum(set_aside.values())},
         }
 
     def upload_result(self) -> Tuple[str, Optional[str]]:
