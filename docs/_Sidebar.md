@@ -22,6 +22,7 @@
 - [Deduplication](Deduplication)
 - [Failure Handling](Failure-Handling)
 - [Logging](Logging)
+- [Run Events](Run-Events)
 
 ### Reference
 

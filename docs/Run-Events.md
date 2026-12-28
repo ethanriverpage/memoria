@@ -1,0 +1,70 @@
+# Run Events
+
+`--events-file PATH` makes memoria write down what it is doing, so that another program can follow a run:
+
+```bash
+./memoria.py /path/to/export -o /output --events-file /path/to/events.jsonl
+```
+
+Each line is one JSON object. New lines are added at the end, so several runs can share a file: use `run_id` to tell them apart. If the file can't be written, memoria says so once and the run continues.
+
+Events contain counts, processor names, export folder names and album names. They never contain message text, contact names, media file names or error details. Only you can read a file that memoria creates.
+
+## Fields of every event
+
+| Field | Meaning |
+|-------|---------|
+| `v` | Version of the format, now `1` |
+| `time` | UTC time in ISO 8601 |
+| `run_id` | ID of the run |
+| `type` | One of the types below |
+
+Ignore types and fields that you don't know. They may be added without a new version.
+
+## Types
+
+| Type | Fields |
+|------|--------|
+| `run_started` | `mode` (`process` or `upload_only`), `exports`, `parallel`, `dedup`, `upload` (whether uploading was asked for), `processor` (the `--processor` filter or `null`) |
+| `export_started` | `export` |
+| `processor_started` | `export`, `processor` |
+| `progress` | `export`, `processor`, `step`, `action`, `done`, `total` |
+| `processor_finished` | `export`, `processor`, `status`, `files` |
+| `upload_started` | `album`, `processor`, `files` |
+| `upload_finished` | `album`, `processor`, `files`, `status` |
+| `warning` | `code`, `message`, and `export`, `exports`, `processor` or `album` if it is about one |
+| `run_finished` | `status`, `reason`, `unit`, `succeeded`, `failed`, `uploads_succeeded`, `uploads_failed` |
+
+- `status` is `succeeded` or `failed`. A processor or run can also be `interrupted`.
+- Exports that are processed together have no `export_started`. Their `processor_started` has `export: null` and a list in `exports`.
+- `progress` counts items within one `action`, such as "Copying files". The next action starts at 0 again. `total` is `null` if it isn't known. There are about two of these per second for each processor.
+- `progress` with `export: null` and `processor: null` is about the whole run, while memoria compares files between exports.
+- `files` in `processor_finished` has `succeeded`, `failed` and `total`. It is `null` if the processor stopped before it handled any files, or had none to handle.
+- `files` in the upload events is the number of files offered to Immich. It includes files that Immich already had, and is `null` if they could not be counted.
+- `unit` says what `succeeded` and `failed` count: `export`, `processor` (with cross-processor deduplication) or `upload` (with `--upload-only`).
+- A failed upload doesn't make a run fail, except with `--upload-only`. Check `uploads_failed`.
+- `run_finished` ends everything that is still open. It is missing if memoria was killed.
+
+There are no events if the command itself is wrong, for example because of an unknown processor name.
+
+## Warning codes
+
+| Code | Meaning |
+|------|---------|
+| `catalog_failed` | The files of an export could not be listed, so its duplicates may be kept |
+| `consolidation_failed` | Several exports could not be processed together. They are processed one by one instead |
+| `export_failed` | An export stopped with an error |
+| `immich_auth_failed` | Immich refused the connection |
+| `immich_cli_missing` | The Immich command line tool is not installed |
+| `immich_not_configured` | The Immich URL or key is missing |
+| `no_processor_matched` | No processor recognizes the export |
+| `no_upload_targets` | There is nothing to upload |
+| `output_not_writable` | The output folder could not be created |
+| `preprocessing_failed` | The export could not be prepared |
+| `processor_not_in_export` | The processor chosen with `--processor` doesn't match the export |
+| `tagging_failed` | Files were uploaded, but not tagged with their platform |
+| `uploads_unfinished` | Uploads were still running an hour after processing, and were stopped |
+
+## Reasons
+
+`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `nothing_to_upload` or `unexpected_error`.

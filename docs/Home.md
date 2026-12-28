@@ -89,6 +89,7 @@ For all command-line options, see the [Usage Guide](Usage).
 - **[Parallel Processing](Parallel-Processing)** - Process multiple exports in parallel
 - **[Deduplication](Deduplication)** - Within-processor and cross-processor deduplication
 - **[Logging](Logging)** - Logging configuration and verbose mode
+- **[Run Events](Run-Events)** - Follow a run from another program
 
 ### Reference
 

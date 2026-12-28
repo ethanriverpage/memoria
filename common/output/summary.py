@@ -8,6 +8,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from common.output.activity import current_listener
 from common.output.console import console, is_subprocess
 
 
@@ -19,6 +20,10 @@ def print_processing_summary(
     extra_stats: Optional[Dict[str, int]] = None,
 ) -> None:
     """Print formatted processing summary with success/failure counts."""
+    listener = current_listener()
+    if listener is not None:
+        listener.on_summary(success, failed, total)
+
     # Build content with styled lines
     content = Text()
 

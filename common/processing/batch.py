@@ -2,7 +2,7 @@
 """Batch parallel processing utilities.
 
 All functions in this module use threading (ThreadPoolExecutor) for within-export
-parallelism. Cross-export parallelism uses ProcessPoolExecutor directly in memoria.py.
+parallelism. Cross-export parallelism uses ProcessPoolExecutor in common/runs.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +11,7 @@ from typing import Any, Callable, List, Optional, TypeVar
 from common.output.progress import (
     PHASE_PREPROCESS,
     PHASE_PROCESS,
+    chunked_progress,
     futures_progress,
     progress_bar,
 )
@@ -47,29 +48,24 @@ def process_batches_threaded(
     if not tasks:
         return []
 
-    # Group tasks into batches
-    batched_tasks = []
-    for i in range(0, len(tasks), batch_size):
-        batched_tasks.append(tasks[i : i + batch_size])
-
     # Process batches (sequentially when num_threads <= 1)
     if num_threads <= 1:
         batch_results = [
             worker_fn(batch)
-            for batch in progress_bar(
-                batched_tasks,
-                phase,
-                description,
-                total=len(batched_tasks),
-            )
+            for batch in chunked_progress(tasks, batch_size, phase, description)
         ]
     else:
+        batched_tasks = [
+            tasks[i : i + batch_size] for i in range(0, len(tasks), batch_size)
+        ]
         with ThreadPoolExecutor(max_workers=num_threads) as executor:
             future_to_batch = {
                 executor.submit(worker_fn, batch): batch for batch in batched_tasks
             }
             batch_results = []
-            for future in futures_progress(future_to_batch, phase, description):
+            for future in futures_progress(
+                future_to_batch, phase, description, batched=True
+            ):
                 batch_results.append(future.result())
 
     # Flatten results

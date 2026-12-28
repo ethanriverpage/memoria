@@ -19,6 +19,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
+from common.output.activity import current_listener
 from common.output.console import console, is_subprocess
 
 # Phase constants for consistent naming
@@ -63,6 +64,13 @@ def _create_progress() -> Progress:
     return _last_progress
 
 
+def _report(phase: str, action: str, done: int, total: Optional[int]) -> None:
+    """Pass progress on to whoever follows this run, if anyone does."""
+    listener = current_listener()
+    if listener is not None:
+        listener.on_progress(phase, action, done, total)
+
+
 def progress_bar(
     iterable: Iterable[T],
     phase: str,
@@ -91,15 +99,18 @@ def progress_bar(
 
     with _create_progress() as progress:
         task = progress.add_task(description, total=total)
-        for item in items:
+        _report(phase, action, 0, total)
+        for done, item in enumerate(items, 1):
             yield item
             progress.advance(task)
+            _report(phase, action, done, total)
 
 
 def futures_progress(
     futures_dict: Dict[Future, Any],
     phase: str,
     action: str,
+    batched: bool = False,
 ) -> Generator[Future, None, None]:
     """Progress bar for concurrent.futures.as_completed pattern.
 
@@ -107,6 +118,8 @@ def futures_progress(
         futures_dict: Dictionary mapping futures to identifiers
         phase: Phase name (use PHASE_* constants)
         action: Action description (e.g., "Parsing albums")
+        batched: Each identifier is a list of items. The bar counts batches, but
+            listeners are told about items.
 
     Yields:
         Completed futures with progress updates
@@ -114,11 +127,18 @@ def futures_progress(
     description = f"[{phase}] {action}"
     total = len(futures_dict)
 
+    sizes = {f: len(ids) if batched else 1 for f, ids in futures_dict.items()}
+    total_items = sum(sizes.values())
+    done = 0
+
     with _create_progress() as progress:
         task = progress.add_task(description, total=total)
+        _report(phase, action, done, total_items)
         for future in as_completed(futures_dict):
             yield future
             progress.advance(task)
+            done += sizes[future]
+            _report(phase, action, done, total_items)
 
 
 def chunked_progress(
@@ -143,9 +163,13 @@ def chunked_progress(
 
     with _create_progress() as progress:
         task = progress.add_task(description, total=len(chunks))
+        done = 0
+        _report(phase, action, done, len(items))
         for chunk in chunks:
             yield chunk
             progress.advance(task)
+            done += len(chunk)
+            _report(phase, action, done, len(items))
 
 
 def streaming_progress(
@@ -173,6 +197,8 @@ def streaming_progress(
 
     with _create_progress() as progress:
         task = progress.add_task(description, total=total)
-        for item in iterable:
+        _report(phase, action, 0, total)
+        for done, item in enumerate(iterable, 1):
             yield item
             progress.advance(task)
+            _report(phase, action, done, total)

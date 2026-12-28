@@ -136,6 +136,13 @@ Set the log file verbosity level. Choices: `debug`, `info`. Default: `debug`.
 ./memoria.py /path/to/export --file-log-level info
 ```
 
+**`--events-file PATH`**
+Append what the run is doing to a file, as one JSON object per line, so that another program can follow it. See [Run Events](Run-Events).
+
+```bash
+./memoria.py /path/to/export --events-file events.jsonl
+```
+
 ### Upload Options
 
 **`--skip-upload`**
