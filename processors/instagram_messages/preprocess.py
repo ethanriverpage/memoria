@@ -75,7 +75,7 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
         if requests_dir.is_dir():
             self.conversation_roots.append(requests_dir)
 
-        # No context merger needed - first occurrence wins
+        # No context merger needed - the processor combines the messages of a file
         # (no accumulating fields like albums)
 
         # Statistics specific to this preprocessor (preserves shared keys from base)

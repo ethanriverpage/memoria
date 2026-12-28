@@ -619,6 +619,32 @@ def build_description(entry: SourceEntry, max_content: int = 100) -> str:
     return "&#xa;".join(lines)
 
 
+def build_messages_description(
+    entries: List[SourceEntry], max_content: int = 100
+) -> str:
+    """Build the description of a file that was sent in one or more messages.
+
+    Format:
+        Source: {platform}/{username}[/{service}]
+          - {sender} in "{conversation}": "{content}"
+          - {sender} in "{other conversation}": "{content}"
+
+    Args:
+        entries: One entry per message, all from the same source.
+        max_content: Maximum characters for the content of each message.
+
+    Returns:
+        Complete description string with &#xa; line separators. Messages that would
+        look the same are listed once.
+    """
+    lines = [build_source_line(entries[0])]
+    for entry in entries:
+        line = format_message_line(entry, max_content)
+        if line and line not in lines:
+            lines.append(line)
+    return "&#xa;".join(lines)
+
+
 def format_primary_source(entry: SourceEntry, max_chars: int = 100) -> str:
     """Format the primary source line using unified format.
 

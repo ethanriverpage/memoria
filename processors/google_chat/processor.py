@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from common.config.runtime import default_thread_count
 from common.dedup.description import (
     SourceEntry,
-    build_description,
+    build_messages_description,
     PLATFORM_GOOGLE,
     SERVICE_CHAT,
 )
@@ -35,6 +35,7 @@ from common.output.logging import get_processor_logger
 from common.output.paths import OutputInfo
 from common.output.summary import print_processing_summary
 from common.processing import process_batches_threaded
+from common.processing.occurrences import Occurrence, group_by_media
 from processors.base import MediaCopyTask, ProcessorBase
 from processors.google_chat.preprocess import GoogleChatPreprocessor
 
@@ -217,12 +218,14 @@ class GoogleChatProcessor(ProcessorBase):
 
 
 def _build_metadata_requests(
-    file_info: List[Tuple[str, dict, str, str, Optional[str], Optional[str]]],
+    file_info: List[
+        Tuple[str, dict, List[Occurrence], str, Optional[str], Optional[str]]
+    ],
 ) -> List[MetadataWriteRequest]:
     """Build MetadataWriteRequest objects for Google Chat files.
 
     Args:
-        file_info: List of (file_path, message_data, conversation_name, export_username,
+        file_info: List of (file_path, message_data, occurrences, export_username,
                    content_hash, original_filename) tuples
 
     Returns:
@@ -233,7 +236,7 @@ def _build_metadata_requests(
     for (
         file_path,
         message_data,
-        conversation_name,
+        occurrences,
         export_username,
         content_hash,
         original_filename,
@@ -242,14 +245,20 @@ def _build_metadata_requests(
         datetime_tags = build_datetime_tags(message_data["canonical_timestamp"])
 
         # Build description using unified format
-        entry = SourceEntry(
-            processor=PLATFORM_GOOGLE,
-            username=export_username,
-            service=SERVICE_CHAT,
-            sender=message_data["sender"],
-            conversation=conversation_name,
+        default_description = build_messages_description(
+            [
+                SourceEntry(
+                    processor=PLATFORM_GOOGLE,
+                    username=export_username,
+                    service=SERVICE_CHAT,
+                    sender=occurrence.message["sender"],
+                    conversation=occurrence.conversation.get(
+                        "conversation_name", "unknown"
+                    ),
+                )
+                for occurrence in occurrences
+            ]
         )
-        default_description = build_description(entry)
 
         requests.append(
             MetadataWriteRequest(
@@ -401,73 +410,68 @@ def _process_working_directory(
     skipped_secondary_files: list[str] = []
     missing_source_path = 0
     missing_examples: list[str] = []
-    for conversation in conversations:
-        conversation_name = conversation.get("conversation_name", "unknown")
-        messages = conversation.get("messages", [])
+    for media_file, occurrences in group_by_media(conversations, file_hashes):
+        content_hash = file_hashes.get(media_file)
 
-        for message in messages:
-            media_files = message.get("media_files", [])
+        # The file is written once, for the earliest message that isn't left out
+        kept = []
+        for occurrence in occurrences:
+            if not occurrence.source_path:
+                missing_source_path += 1
+                if len(missing_examples) < 5:
+                    missing_examples.append(media_file)
+            # Skip secondary files based on dedup manifest (using hash-based lookup)
+            elif GoogleChatProcessor.should_skip_for_dedup(
+                dedup_manifest, content_hash, "Google Chat", occurrence.source_path
+            ):
+                skipped_dedup += 1
+                skipped_secondary_files.append(occurrence.source_path)
+            else:
+                kept.append(occurrence)
+        if not kept:
+            continue
 
-            for media_file in media_files:
-                # Skip secondary files based on dedup manifest (using hash-based lookup)
-                # Use cached file_hashes from preprocessing when available
-                content_hash = file_hashes.get(media_file)
+        message = kept[0].message
+        full_source_path = kept[0].source_path
+        source_file_name = os.path.basename(full_source_path)
 
-                # Get source path from metadata
-                source_paths = message.get("source_paths", {})
-                full_source_path = source_paths.get(media_file)
-                if not full_source_path:
-                    missing_source_path += 1
-                    if len(missing_examples) < 5:
-                        missing_examples.append(media_file)
-                    continue
+        # Get file extension
+        file_ext = os.path.splitext(media_file)[1].lower()
 
-                source_file_name = os.path.basename(full_source_path)
+        # Canonical timestamp (dedup merged earliest preferred)
+        canonical_ts = get_canonical_timestamp(
+            dedup_manifest, content_hash, message.get("timestamp")
+        )
+        if GoogleChatProcessor.track_missing_timestamp(
+            failure_tracker, full_source_path, canonical_ts
+        ):
+            continue
+        # Attachments of one message can have different dates: don't share the dict
+        dated_message = {**message, "canonical_timestamp": canonical_ts}
 
-                if GoogleChatProcessor.should_skip_for_dedup(
-                    dedup_manifest, content_hash, "Google Chat", full_source_path
-                ):
-                    skipped_dedup += 1
-                    skipped_secondary_files.append(full_source_path)
-                    continue
+        # Generate output filename using shared FilenameGenerator
+        output_filename = filename_gen.generate(
+            canonical_ts, file_ext, content_hash=content_hash
+        )
 
-                # Get file extension
-                file_ext = os.path.splitext(media_file)[1].lower()
+        # Get original filename for XMP:PreservedFileName embedding
+        original_filename = source_file_name
 
-                # Canonical timestamp (dedup merged earliest preferred)
-                canonical_ts = get_canonical_timestamp(
-                    dedup_manifest, content_hash, message.get("timestamp")
-                )
-                if GoogleChatProcessor.track_missing_timestamp(
-                    failure_tracker, full_source_path, canonical_ts
-                ):
-                    continue
-                # Attachments of one message can have different dates: don't share the dict
-                dated_message = {**message, "canonical_timestamp": canonical_ts}
-
-                # Generate output filename using shared FilenameGenerator
-                output_filename = filename_gen.generate(
-                    canonical_ts, file_ext, content_hash=content_hash
-                )
-
-                # Get original filename for XMP:PreservedFileName embedding
-                original_filename = source_file_name
-
-                # Create task for shared worker (include content_hash and original_filename)
-                processing_tasks.append(
-                    MediaCopyTask(
-                        source_path=full_source_path,
-                        dest_path=os.path.join(output_dir, output_filename),
-                        info_rest=(
-                            dated_message,
-                            conversation_name,
-                            export_username,
-                            content_hash,
-                            original_filename,
-                        ),
-                        timestamp_str=message.get("timestamp"),
-                    )
-                )
+        # Create task for shared worker (include content_hash and original_filename)
+        processing_tasks.append(
+            MediaCopyTask(
+                source_path=full_source_path,
+                dest_path=os.path.join(output_dir, output_filename),
+                info_rest=(
+                    dated_message,
+                    occurrences,
+                    export_username,
+                    content_hash,
+                    original_filename,
+                ),
+                timestamp_str=message.get("timestamp"),
+            )
+        )
 
     if skipped_dedup > 0:
         log.skipped_secondary(skipped_dedup)

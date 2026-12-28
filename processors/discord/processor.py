@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from common.dedup.description import (
     SourceEntry,
-    build_description,
+    build_messages_description,
     PLATFORM_DISCORD,
 )
 from common.config.runtime import default_thread_count
@@ -35,6 +35,7 @@ from common.media.exiftool import (
 from common.output.logging import get_processor_logger
 from common.output.paths import OutputInfo
 from common.output.summary import print_processing_summary
+from common.processing.occurrences import Occurrence, group_by_media
 from processors.base import ProcessorBase
 from processors.discord.preprocess import DiscordPreprocessor
 
@@ -207,11 +208,20 @@ class DiscordProcessor(ProcessorBase):
 
 
 def _build_description(message_info: dict, export_username: str) -> str:
-    """Build the description string for a Discord message using unified format."""
-    message = message_info.get("message", {})
-    channel_type = message_info.get("channel_type", "unknown")
-    channel_title = message_info.get("channel_title", "Unknown")
-    guild_name = message_info.get("guild_name")
+    """Build the description of a Discord file, with every message it was sent in."""
+    return build_messages_description(
+        [
+            _source_entry(occurrence, export_username)
+            for occurrence in message_info["occurrences"]
+        ]
+    )
+
+
+def _source_entry(occurrence: Occurrence, export_username: str) -> SourceEntry:
+    """Describe one Discord message in the unified format."""
+    channel_type = occurrence.conversation.get("type", "unknown")
+    channel_title = occurrence.conversation.get("title", "Unknown")
+    guild_name = occurrence.conversation.get("guild_name")
 
     # Build conversation name based on channel type
     if channel_type == "dm":
@@ -236,14 +246,12 @@ def _build_description(message_info: dict, export_username: str) -> str:
     else:
         conv_name = channel_title
 
-    # Build description using unified format
-    entry = SourceEntry(
+    return SourceEntry(
         processor=PLATFORM_DISCORD,
         username=export_username,
         conversation=conv_name,
-        content=message.get("content", ""),
+        content=occurrence.message.get("content", ""),
     )
-    return build_description(entry)
 
 
 def _build_metadata_requests(
@@ -299,22 +307,16 @@ def _build_metadata_requests(
 
 
 def build_filename_index(metadata: dict) -> Dict[str, dict]:
-    """Build index mapping media filename to message metadata."""
-
-    def _discord_context_builder(conversation: dict, message: dict) -> dict:
-        """Build Discord-specific context with channel information."""
-        return {
-            "message": message,
-            "channel_type": conversation.get("type"),
-            "channel_title": conversation.get("title"),
-            "guild_name": conversation.get("guild_name"),
-        }
-
-    return ProcessorBase.build_media_filename_index(
-        metadata,
-        media_keys=["media_files"],
-        context_builder=_discord_context_builder,
-    )
+    """Map each media filename to its earliest message and all its occurrences."""
+    conversations = metadata.get("conversations", {})
+    if isinstance(conversations, dict):
+        conversations = conversations.values()
+    return {
+        media_file: {"message": occurrences[0].message, "occurrences": occurrences}
+        for media_file, occurrences in group_by_media(
+            conversations, metadata.get("file_hashes", {})
+        )
+    }
 
 
 def _process_file_worker(args_tuple):
