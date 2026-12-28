@@ -304,7 +304,11 @@ def _handler(immich: FakeImmich):
         disable_nagle_algorithm = True
 
         def _handle(self) -> None:
-            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            size = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(size)
+            if len(body) < size:  # The sender was killed. Immich doesn't keep half a file
+                self.close_connection = True
+                return
             path = self.path.removeprefix("/api")
             immich.requests.append((self.command, path))
             status = immich.fail(self.command, path)
