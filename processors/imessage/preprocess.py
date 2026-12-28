@@ -11,26 +11,41 @@ Processes iMessage exports from Mac and iPhone backups:
 - Generates metadata.json matching Snapchat messages structure
 """
 
-import json
 import logging
 import re
-import shutil
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-import xxhash
-
-from common.failure_tracker import FailureTracker
-from common.file_utils import detect_and_correct_extension
-from common.progress import PHASE_PREPROCESS, progress_bar
-from common.filter_banned_files import BannedFilesFilter
-from common.utils import get_media_type
+from common.detection import resolve_username, DetectionResult
+from common.files.scanner import iter_media_files
+from common.media.probe import (
+    quick_isobmff_header_check,
+    get_video_metadata_with_failure,
+)
+from common.dedup import compute_content_hash
+from common.files.types import (
+    LIVE_PHOTO_IMAGE_EXTENSIONS,
+    LIVE_PHOTO_VIDEO_EXTENSIONS,
+    MediaType,
+    get_media_type,
+)
+from common.output.logging import get_processor_logger
+from common.output.progress import PHASE_PREPROCESS, progress_bar, streaming_progress
+from common.output.summary import print_preprocessing_stats
+from common.preprocess.context_mergers import merge_imessage_context
+from common.processing import process_parallel_threaded
 from processors.imessage.vcard_parser import VCardParser
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
+# Video extensions that may be iCloud placeholder attachments
+_ISOBMFF_EXTENSIONS = {".mov", ".mp4", ".m4v"}
+
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
 # Apple Cocoa epoch offset: seconds between Unix epoch (1970) and Apple epoch (2001)
@@ -57,17 +72,19 @@ def convert_apple_timestamp(apple_timestamp: int) -> Optional[datetime]:
 
 
 def format_timestamp(dt: Optional[datetime]) -> Optional[str]:
-    """Format datetime as 'YYYY-MM-DD HH:MM:SS UTC' to match Snapchat format.
+    """Format datetime as canonical ISO 8601 format.
 
     Args:
         dt: datetime object
 
     Returns:
-        Formatted string or None
+        Formatted string in 'YYYY-MM-DDTHH:MM:SSZ' format, or None
     """
+    from common.text.parse import CANONICAL_TIMESTAMP_FORMAT
+
     if not dt:
         return None
-    return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+    return dt.strftime(CANONICAL_TIMESTAMP_FORMAT)
 
 
 def decode_attributed_body(blob: bytes) -> Tuple[Optional[str], dict]:
@@ -199,7 +216,7 @@ def has_meaningful_text(text: Optional[str]) -> bool:
     return len(strip_placeholders(text)) > 0
 
 
-class IMessagePreprocessor:
+class IMessagePreprocessor(PreprocessorBase):
     """Preprocessor for iMessage exports.
 
     Handles both Mac (chat.db) and iPhone (SMS/sms.db) export formats.
@@ -214,88 +231,107 @@ class IMessagePreprocessor:
         export_paths: List of export directories to process
         output_dir: Directory for processed output
         handle_to_name: Mapping of handle IDs to display names
-        content_hashes: Registry of file hashes for deduplication
     """
 
     def __init__(
         self,
         export_paths: Union[Path, List[Path]],
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         owner_name: Optional[str] = None,
+        final_output_dir: Optional[Path] = None,
     ):
         """Initialize preprocessor.
 
         Args:
             export_paths: Single path or list of paths to iMessage exports
             output_dir: Output directory for processed files
-            workers: Number of parallel workers for hashing/copying (default: 8)
+            threads: Number of parallel threads for hashing/copying (default: auto)
             owner_name: Override for device owner name
+            final_output_dir: Final output directory for failure tracking
         """
         # Normalize to list for unified handling
         if isinstance(export_paths, Path):
-            self.export_paths = [export_paths]
+            export_paths_list = [export_paths]
         else:
-            self.export_paths = list(export_paths)
+            export_paths_list = list(export_paths)
 
-        # Output directories
-        if output_dir:
-            self.output_dir = Path(output_dir)
-        else:
-            # Default: create output in first export's parent directory
-            self.output_dir = self.export_paths[0].parent / "imessage-processed"
+        # Handle default output_dir before calling super().__init__
+        if output_dir is None:
+            output_dir = export_paths_list[0].parent / "imessage-processed"
 
-        self.media_dir = self.output_dir / "media"
-        self.metadata_file = self.output_dir / "metadata.json"
+        super().__init__(
+            processor_name="iMessage",
+            export_path=export_paths_list[0],
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
 
-        # Parallel processing worker count
-        self.workers = workers or 8
+        # Store all export paths (multi-export support)
+        self.export_paths = export_paths_list
 
         # Owner name (device owner) - extract from directory name if not provided
         self.owner_name = owner_name or self._extract_owner_name()
 
-        # Global hash registry for cross-export deduplication
-        # hash -> {output_filename, source_path, messages: []}
-        self.content_hashes: Dict[str, dict] = {}
+        # Set context merger for deduplication (accumulates messages)
+        self.set_context_merger(merge_imessage_context)
 
         # Merged contact map from all vCards
         self.handle_to_name: Dict[str, str] = {}
 
-        # Banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="iMessage",
-            export_directory=str(self.export_paths[0]),
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "exports_processed": 0,
+                "total_attachments": 0,
+                "unique_files": 0,
+                "duplicate_files": 0,
+                "live_photos": 0,
+                "contacts_loaded": 0,
+                "conversations": 0,
+            }
         )
 
-        # Statistics
-        self.stats = {
-            "exports_processed": 0,
-            "total_attachments": 0,
-            "unique_files": 0,
-            "duplicate_files": 0,
-            "live_photos": 0,
-            "files_copied": 0,
-            "contacts_loaded": 0,
-            "conversations": 0,
-            "extensions_corrected": 0,
-        }
-
     def _extract_owner_name(self) -> str:
-        """Extract owner name from export directory name.
+        """Extract owner name (device identifier) from export directory name.
+
+        Expected pattern: imessage-{device}-YYYYMMDD (e.g., imessage-iph17pm-20251121)
+
+        Uses cached detection result from run() pipeline.
 
         Returns:
-            Extracted owner name or 'unknown'
+            Extracted device name or 'unknown'
         """
-        dir_name = self.export_paths[0].name
-        # Pattern: mac-messages-YYYYMMDD or iph*-messages-YYYYMMDD
-        match = re.match(r"(mac|iph\w+)-messages-\d{8}", dir_name)
-        if match:
-            # Use the device type as a fallback
-            return match.group(1)
-        return "unknown"
+        detection = self.ensure_detection_result()
+        return detection.username or "unknown"
+
+    def detect_username(self) -> DetectionResult:
+        """Detect device identifier from export directory name.
+
+        For iMessage exports, the 'username' is actually the device identifier
+        since there's no intrinsic username in iMessage exports.
+
+        Expected pattern: imessage-{device}-YYYYMMDD
+
+        Returns:
+            DetectionResult with device identifier and source
+        """
+
+        def detect_from_imessage_dirname(path: Path) -> Optional[str]:
+            """Extract device name from imessage-{device}-YYYYMMDD pattern."""
+            dir_name = path.name
+            match = re.match(r"imessage-(\w+)-\d{8}", dir_name)
+            if match:
+                return match.group(1)
+            return None
+
+        return resolve_username(
+            self.export_paths[0],
+            [
+                ("dirname", detect_from_imessage_dirname),
+            ],
+        )
 
     def _detect_export_type(self, export_path: Path) -> str:
         """Detect whether export is from Mac or iPhone.
@@ -341,6 +377,44 @@ class IMessagePreprocessor:
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _is_placeholder_video(self, file_path: Path) -> Tuple[bool, str]:
+        """Check if a video file is an iCloud placeholder attachment.
+
+        iCloud "Optimize Storage" can leave placeholder blobs on disk that
+        appear to be MOV/MP4 files but contain encrypted or incomplete data.
+        These files exist in the filesystem and pass basic checks, but ffprobe
+        fails with "moov atom not found" because they lack a valid container.
+
+        Detection strategy (two-stage for speed + accuracy):
+        1. Fast header check: scan first 64KB for 'ftyp' atom
+        2. If suspicious, run ffprobe for authoritative verdict
+
+        Args:
+            file_path: Path to the video file
+
+        Returns:
+            (is_placeholder, reason_code)
+            - is_placeholder: True if this is a placeholder (should be skipped)
+            - reason_code: Diagnostic code for failure tracking
+        """
+        # Stage 1: Fast header heuristic
+        header_ok, header_reason = quick_isobmff_header_check(file_path)
+
+        if header_ok:
+            # Header looks normal, assume it's a real video
+            return False, header_reason
+
+        # Stage 2: Header is suspicious, confirm with ffprobe (short timeout)
+        metadata, failure = get_video_metadata_with_failure(file_path, timeout=2)
+
+        if metadata is not None:
+            # ffprobe succeeded despite suspicious header - it's a real video
+            return False, "ffprobe_ok_despite_header"
+
+        # ffprobe failed - this is a placeholder
+        reason = failure.reason_code if failure else "unknown_failure"
+        return True, reason
 
     def _resolve_attachment_path(
         self, db_path: str, export_path: Path
@@ -499,101 +573,25 @@ class IMessagePreprocessor:
 
         return None
 
-    def _compute_file_hash(self, file_path: Path) -> str:
-        """Compute xxHash64 of file for deduplication.
-
-        Args:
-            file_path: Path to file
+    def validate_export(self) -> bool:
+        """Validate that at least one export directory exists with a database.
 
         Returns:
-            Hexadecimal hash digest
+            True if valid, False otherwise
         """
-        hasher = xxhash.xxh64()
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                hasher.update(chunk)
-        return hasher.hexdigest()
-
-    def _compute_hashes_parallel(
-        self, attachments: List[Dict], workers: int = 8
-    ) -> Dict[str, List[Dict]]:
-        """Hash files in parallel and group by content hash.
-
-        Uses ThreadPoolExecutor to parallelize I/O-bound hashing operations.
-
-        Args:
-            attachments: List of attachment dictionaries with resolved_path
-            workers: Number of parallel workers (default: 8)
-
-        Returns:
-            Dictionary mapping content hash to list of attachments with that hash
-        """
-        hash_to_attachments: Dict[str, List[Dict]] = {}
-
-        def hash_file(attachment: Dict) -> Tuple[Dict, Optional[str]]:
-            """Hash a single file, returning attachment and hash."""
-            file_path = Path(attachment["resolved_path"])
-            try:
-                return (attachment, self._compute_file_hash(file_path))
-            except Exception as e:
-                logger.warning(f"Failed to hash {file_path}: {e}")
-                return (attachment, None)
-
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(hash_file, att) for att in attachments]
-            for future in progress_bar(
-                as_completed(futures),
-                PHASE_PREPROCESS,
-                "Hashing files",
-                total=len(futures),
-                unit="file",
-            ):
-                attachment, file_hash = future.result()
-                if file_hash:
-                    attachment["content_hash"] = file_hash
-                    hash_to_attachments.setdefault(file_hash, []).append(attachment)
-
-        return hash_to_attachments
-
-    def _copy_files_parallel(
-        self, copy_tasks: List[Tuple[Path, Path]], workers: int = 8
-    ) -> Dict[Path, bool]:
-        """Copy files in parallel.
-
-        Uses ThreadPoolExecutor to parallelize I/O-bound copy operations.
-
-        Args:
-            copy_tasks: List of (source_path, dest_path) tuples
-            workers: Number of parallel workers (default: 8)
-
-        Returns:
-            Dictionary mapping dest_path to success status (True/False)
-        """
-        results: Dict[Path, bool] = {}
-
-        def copy_file(args: Tuple[Path, Path]) -> Tuple[Path, bool]:
-            """Copy a single file, returning dest path and success status."""
-            src, dst = args
-            try:
-                shutil.copy2(src, dst)
-                return (dst, True)
-            except Exception as e:
-                logger.error(f"Failed to copy {src}: {e}")
-                return (dst, False)
-
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(copy_file, task) for task in copy_tasks]
-            for future in progress_bar(
-                as_completed(futures),
-                PHASE_PREPROCESS,
-                "Copying files",
-                total=len(futures),
-                unit="file",
-            ):
-                dest, success = future.result()
-                results[dest] = success
-
-        return results
+        for export_path in self.export_paths:
+            if not self.require_exists(export_path, label="Export path"):
+                return False
+            # Check for database (either chat.db or SMS/sms.db)
+            chat_db = export_path / "chat.db"
+            sms_db = export_path / "SMS" / "sms.db"
+            if not chat_db.exists() and not sms_db.exists():
+                logger.error(
+                    "No iMessage database found in %s (checked chat.db, SMS/sms.db)",
+                    export_path,
+                )
+                return False
+        return True
 
     def _get_conversation_type(self, chat_style: int) -> str:
         """Convert chat style to conversation type.
@@ -658,12 +656,25 @@ class IMessagePreprocessor:
 
         attachments = []
         export_type = self._detect_export_type(export_path)
+        attachments_not_found = 0
+        placeholders_detected = 0
 
         for row in rows:
             # Resolve file path
             file_path = self._resolve_attachment_path(row["filename"], export_path)
             if not file_path:
-                logger.debug(f"Attachment not found: {row['filename']}")
+                attachments_not_found += 1
+                # Track as orphaned metadata (database entry with missing file)
+                self.failure_tracker.add_orphaned_metadata(
+                    metadata_entry={
+                        "attachment_id": row["attachment_id"],
+                        "filename": row["filename"],
+                        "message_date": row["message_date"],
+                        "chat_identifier": row["chat_identifier"],
+                    },
+                    reason="Attachment file not found in filesystem",
+                    context={"expected_path": row["filename"]},
+                )
                 continue
 
             # Skip banned files
@@ -674,14 +685,35 @@ class IMessagePreprocessor:
             if not get_media_type(str(file_path)):
                 continue
 
+            # Check for iCloud placeholder videos (MOV/MP4/M4V with missing container)
+            if file_path.suffix.lower() in _ISOBMFF_EXTENSIONS:
+                is_placeholder, reason = self._is_placeholder_video(file_path)
+                if is_placeholder:
+                    placeholders_detected += 1
+                    self.failure_tracker.add_orphaned_metadata(
+                        metadata_entry={
+                            "attachment_id": row["attachment_id"],
+                            "filename": row["filename"],
+                            "transfer_name": row["transfer_name"],
+                            "message_date": row["message_date"],
+                            "chat_identifier": row["chat_identifier"],
+                        },
+                        reason="Placeholder attachment (iCloud incomplete download)",
+                        context={
+                            "source_path": str(file_path),
+                            "detection_reason": reason,
+                        },
+                    )
+                    continue
+
             # Convert timestamp
             msg_date = convert_apple_timestamp(row["message_date"])
 
             # Determine conversation info
             chat_style = row["chat_style"] or 45  # Default to DM if not specified
             conversation_type = self._get_conversation_type(chat_style)
-            chat_name = row["chat_display_name"] or row["chat_identifier"]
-            chat_identifier = row["chat_identifier"]
+            chat_identifier = row["chat_identifier"] or row["chat_guid"]
+            chat_name = row["chat_display_name"] or chat_identifier
 
             # Resolve sender
             # For outgoing messages, use "me" since we don't have the owner's name
@@ -727,351 +759,496 @@ class IMessagePreprocessor:
             attachments.append(attachment)
 
             # Check for Live Photo video sidecar
-            if row["transfer_name"] == "lp_image.HEIC":
-                mov_path = file_path.parent / "lp_image.MOV"
-                if mov_path.exists():
-                    # Create linked attachment entry for the MOV
-                    mov_attachment = attachment.copy()
-                    mov_attachment["resolved_path"] = str(mov_path)
-                    mov_attachment["transfer_name"] = "lp_image.MOV"
-                    mov_attachment["mime_type"] = "video/quicktime"
-                    mov_attachment["is_live_photo_video"] = True
-                    mov_attachment["live_photo_image_id"] = row["attachment_id"]
-                    attachments.append(mov_attachment)
-                    self.stats["live_photos"] += 1
+            mov_path = self._find_live_photo_video(
+                file_path, row["transfer_name"] or ""
+            )
+            if mov_path:
+                # Compute stable pairing key from attachment directory
+                # This key is used at runtime to pair still + MOV even after dedup
+                pair_key = str(file_path.parent.resolve())
+
+                # Compute HEIC content hash for cross-export pairing
+                # This allows MOV to pair with HEIC even when processed in different exports
+                heic_hash = compute_content_hash(file_path)
+
+                # Add pair key and image hash to the still image
+                attachment["live_photo_pair_key"] = pair_key
+                attachment["live_photo_image_hash"] = heic_hash
+
+                # Create linked attachment entry for the MOV
+                mov_attachment = attachment.copy()
+                mov_attachment["resolved_path"] = str(mov_path)
+                mov_attachment["transfer_name"] = mov_path.name
+                mov_attachment["mime_type"] = "video/quicktime"
+                mov_attachment["is_live_photo_video"] = True
+                attachments.append(mov_attachment)
+                self.stats["live_photos"] += 1
 
         conn.close()
+
+        if attachments_not_found > 0:
+            logger.debug("Attachments not found: %d", attachments_not_found)
+        if placeholders_detected > 0:
+            logger.info(
+                "Detected %d placeholder attachments (iCloud incomplete downloads)",
+                placeholders_detected,
+            )
+
         return attachments
 
-    def _deduplicate_and_organize(
-        self, attachments: List[Dict]
-    ) -> Tuple[Dict[str, Dict], List[Dict]]:
+    def _find_live_photo_video(
+        self, image_path: Path, transfer_name: str
+    ) -> Optional[Path]:
+        """Find the video half of a Live Photo, stored beside its still image.
+
+        The pair shares a name, such as IMG_1234.HEIC + IMG_1234.MOV or
+        lp_image.HEIC + lp_image.MOV. The database only lists the still image.
+        """
+        if image_path.suffix.lower() not in LIVE_PHOTO_IMAGE_EXTENSIONS:
+            return None
+
+        stems = {image_path.stem.lower()}
+        if transfer_name.lower().startswith("lp_image."):
+            stems.add("lp_image")
+
+        for path in sorted(image_path.parent.iterdir()):
+            if (
+                path.suffix.lower() in LIVE_PHOTO_VIDEO_EXTENSIONS
+                and path.stem.lower() in stems
+                and path.is_file()
+                and not self._is_placeholder_video(path)[0]
+            ):
+                return path
+        return None
+
+    def _deduplicate_and_organize(self, attachments: List[Dict]) -> Dict[str, Dict]:
         """Deduplicate attachments and organize by conversation.
 
         Groups identical files and organizes into conversations structure
-        matching Snapchat messages format. Uses parallel processing for
-        file hashing and copying operations.
+        matching Snapchat messages format. Uses hash_with_dedup() for parallel
+        processing of file hashing and copying operations.
 
         Args:
             attachments: List of attachment dictionaries
 
         Returns:
-            Tuple of (conversations dict, orphaned_media list)
+            Conversations dictionary
         """
-        # Phase 1: Hash files in parallel
-        hash_to_attachments = self._compute_hashes_parallel(
-            attachments, workers=self.workers
-        )
+        # Sort attachments by date so oldest is processed first (becomes primary)
+        attachments.sort(key=lambda x: x.get("created") or "9999-99-99")
 
-        # Phase 2: Prepare copy tasks (sequential - handles filename collisions)
-        self.media_dir.mkdir(parents=True, exist_ok=True)
+        # Build CopyTask objects from attachments
+        copy_tasks: List[CopyTask] = []
+        for att in attachments:
+            source_path = Path(att["resolved_path"])
+            # Use original transfer_name or filename
+            dest_filename = att.get("transfer_name") or source_path.name
 
-        # Track copy info: file_hash -> {source_path, output_path, output_filename, group}
-        copy_info: Dict[str, Dict] = {}
-        copy_tasks: List[Tuple[Path, Path]] = []
-
-        for file_hash, group in hash_to_attachments.items():
-            # Sort by date to find oldest
-            group.sort(key=lambda x: x.get("created") or "9999-99-99")
-
-            # Use first (oldest) as the source file
-            primary = group[0]
-            source_path = Path(primary["resolved_path"])
-
-            # Generate unique output filename
-            output_filename = self._generate_output_filename(source_path, primary)
-            output_path = self.media_dir / output_filename
-
-            # Handle name collisions
-            counter = 1
-            base_stem = output_path.stem
-            while output_path.exists():
-                output_filename = f"{base_stem}_{counter}{output_path.suffix}"
-                output_path = self.media_dir / output_filename
-                counter += 1
-
-            copy_tasks.append((source_path, output_path))
-            copy_info[file_hash] = {
-                "source_path": source_path,
-                "output_path": output_path,
-                "output_filename": output_filename,
-                "group": group,
+            # Build message context for merging
+            context = {
+                "source_export": att["source_export"],
+                "conversation_id": att["conversation_id"],
+                "conversation_type": att["conversation_type"],
+                "conversation_title": att["conversation_title"],
+                "sender": att["sender"],
+                "created": att["created"],
+                "content": att["content"],
+                "is_sender": att["is_sender"],
+                "mime_type": att.get("mime_type"),
+                "is_live_photo_video": att.get("is_live_photo_video", False),
+                "live_photo_pair_key": att.get("live_photo_pair_key"),
+                "live_photo_image_hash": att.get("live_photo_image_hash"),
             }
 
-        # Phase 3: Copy files in parallel
-        copy_results = self._copy_files_parallel(copy_tasks, workers=self.workers)
+            copy_tasks.append(
+                CopyTask(
+                    source_path=source_path,
+                    dest_filename=dest_filename,
+                    context=context,
+                )
+            )
 
-        # Phase 4: Build conversations based on copy results
+        self.stats["total_attachments"] = len(copy_tasks)
+
+        # Use hash_with_dedup for parallel hashing and deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        results = self.hash_with_dedup(copy_tasks)
+
+        # Build conversations from results
         conversations: Dict[str, Dict] = {}
         unique_files_copied = 0
+        duplicate_count = 0
 
-        for file_hash, info in copy_info.items():
-            output_path = info["output_path"]
-            output_filename = info["output_filename"]
-            source_path = info["source_path"]
-            group = info["group"]
-
-            # Check if copy succeeded
-            if not copy_results.get(output_path, False):
+        for source_path, result in results.items():
+            if result.is_duplicate:
+                duplicate_count += 1
                 continue
 
             unique_files_copied += 1
-            self.stats["files_copied"] += 1
 
-            # Track duplicates
-            if len(group) > 1:
-                self.stats["duplicate_files"] += len(group) - 1
+            # Get merged context (includes all duplicate message contexts)
+            merged_contexts = self.get_contexts_list_for_file(result.dest_filename)
 
-            # Store in content hash registry
-            self.content_hashes[file_hash] = {
-                "output_filename": output_filename,
-                "source_path": str(source_path),
-            }
+            # Primary context is the first one (oldest due to sorting)
+            # If no merged contexts found, skip this result as we can't process without context
+            if not merged_contexts:
+                continue
+            primary_context = merged_contexts[0]
 
-            # Determine primary conversation (oldest message's conversation)
-            primary = group[0]
-            primary_conv_id = primary["conversation_id"]
+            primary_conv_id = primary_context.get("conversation_id")
             if not primary_conv_id:
                 continue
 
-            # Initialize primary conversation if needed
+            # Initialize conversation if needed
             if primary_conv_id not in conversations:
                 conversations[primary_conv_id] = {
-                    "type": primary["conversation_type"],
-                    "title": primary["conversation_title"],
+                    "type": primary_context.get("conversation_type"),
+                    "title": primary_context.get("conversation_title"),
                     "message_count": 0,
                     "messages": [],
                 }
 
-            # Also ensure all other conversations exist (for non-duplicate messages)
-            for att in group:
-                conv_id = att["conversation_id"]
+            # Also ensure all other conversations exist
+            for ctx in merged_contexts:
+                conv_id = ctx.get("conversation_id")
                 if conv_id and conv_id not in conversations:
                     conversations[conv_id] = {
-                        "type": att["conversation_type"],
-                        "title": att["conversation_title"],
+                        "type": ctx.get("conversation_type"),
+                        "title": ctx.get("conversation_title"),
                         "message_count": 0,
                         "messages": [],
                     }
 
-            # Handle duplicates: create single merged entry in primary conversation
-            if len(group) > 1:
-                # Create merged message with messages array (Snapchat pattern)
+            # Determine media type
+            mime_type = primary_context.get("mime_type") or ""
+            media_type = (
+                MediaType.IMAGE.value if "image" in mime_type else MediaType.VIDEO.value
+            )
+
+            # Collect live_photo_pair_keys from all merged contexts (sorted unique)
+            all_pair_keys: set[str] = set()
+            for ctx in merged_contexts:
+                pair_key = ctx.get("live_photo_pair_key")
+                if pair_key:
+                    all_pair_keys.add(pair_key)
+            live_photo_pair_keys = sorted(all_pair_keys) if all_pair_keys else None
+
+            # Get live_photo_image_hash (should be same across all contexts for same Live Photo)
+            # Use the first non-None value found
+            live_photo_image_hash = None
+            for ctx in merged_contexts:
+                img_hash = ctx.get("live_photo_image_hash")
+                if img_hash:
+                    live_photo_image_hash = img_hash
+                    break
+
+            # Check if this has merged duplicates
+            if len(merged_contexts) > 1:
+                # Create merged message with messages array
                 merged_message = {
-                    "media_file": output_filename,
-                    "primary_created": primary["created"],
+                    "media_files": [result.dest_filename],
+                    "source_paths": {result.dest_filename: str(result.source_path)},
+                    "primary_created": primary_context.get("created"),
                     "is_duplicate": True,
                     "messages": [],
-                    "media_type": (
-                        "IMAGE" if "image" in (primary["mime_type"] or "") else "VIDEO"
-                    ),
+                    "media_type": media_type,
                 }
 
                 # Add Live Photo marker if applicable
-                if primary.get("is_live_photo_video"):
+                if primary_context.get("is_live_photo_video"):
                     merged_message["is_live_photo_video"] = True
 
+                # Add live_photo_pair_keys if present
+                if live_photo_pair_keys:
+                    merged_message["live_photo_pair_keys"] = live_photo_pair_keys
+
+                # Add live_photo_image_hash for cross-export pairing
+                if live_photo_image_hash:
+                    merged_message["live_photo_image_hash"] = live_photo_image_hash
+
                 # Add all occurrences to messages array
-                for att in group:
+                for ctx in merged_contexts:
                     merged_message["messages"].append(
                         {
-                            "source_export": att["source_export"],
-                            "conversation_id": att["conversation_id"],
-                            "conversation_type": att["conversation_type"],
-                            "conversation_title": att["conversation_title"],
-                            "sender": att["sender"],
-                            "created": att["created"],
-                            "content": att["content"],
-                            "is_sender": att["is_sender"],
+                            "source_export": ctx.get("source_export"),
+                            "conversation_id": ctx.get("conversation_id"),
+                            "conversation_type": ctx.get("conversation_type"),
+                            "conversation_title": ctx.get("conversation_title"),
+                            "sender": ctx.get("sender"),
+                            "created": ctx.get("created"),
+                            "content": ctx.get("content"),
+                            "is_sender": ctx.get("is_sender"),
                         }
                     )
 
                 conversations[primary_conv_id]["messages"].append(merged_message)
                 conversations[primary_conv_id]["message_count"] += 1
-
+                duplicate_count += len(merged_contexts) - 1
             else:
                 # Single occurrence - create standard message entry
-                att = group[0]
                 message = {
-                    "source_export": att["source_export"],
-                    "conversation_id": att["conversation_id"],
-                    "conversation_type": att["conversation_type"],
-                    "conversation_title": att["conversation_title"],
-                    "sender": att["sender"],
-                    "created": att["created"],
-                    "content": att["content"],
-                    "is_sender": att["is_sender"],
-                    "media_file": output_filename,
-                    "media_type": (
-                        "IMAGE" if "image" in (att["mime_type"] or "") else "VIDEO"
-                    ),
+                    "source_export": primary_context.get("source_export"),
+                    "conversation_id": primary_context.get("conversation_id"),
+                    "conversation_type": primary_context.get("conversation_type"),
+                    "conversation_title": primary_context.get("conversation_title"),
+                    "sender": primary_context.get("sender"),
+                    "created": primary_context.get("created"),
+                    "content": primary_context.get("content"),
+                    "is_sender": primary_context.get("is_sender"),
+                    "media_files": [result.dest_filename],
+                    "source_paths": {result.dest_filename: str(result.source_path)},
+                    "media_type": media_type,
                 }
 
                 # Add Live Photo marker if applicable
-                if att.get("is_live_photo_video"):
+                if primary_context.get("is_live_photo_video"):
                     message["is_live_photo_video"] = True
+
+                # Add live_photo_pair_keys if present
+                if live_photo_pair_keys:
+                    message["live_photo_pair_keys"] = live_photo_pair_keys
+
+                # Add live_photo_image_hash for cross-export pairing
+                if live_photo_image_hash:
+                    message["live_photo_image_hash"] = live_photo_image_hash
 
                 conversations[primary_conv_id]["messages"].append(message)
                 conversations[primary_conv_id]["message_count"] += 1
 
         self.stats["unique_files"] = unique_files_copied
+        self.stats["duplicate_files"] = duplicate_count
         self.stats["conversations"] = len(conversations)
 
-        # No orphaned media in iMessage (all attachments are linked to messages)
-        orphaned_media: List[Dict] = []
+        return conversations
 
-        return conversations, orphaned_media
+    def _detect_orphaned_media(
+        self, processed_attachments: List[Dict]
+    ) -> List[Dict[str, Any]]:
+        """Detect and track orphaned media files in Attachments folder.
+
+        Scans the Attachments directory for media files not referenced in the
+        iMessage database. These files have no timestamp (no database entry),
+        so they are tracked via FailureTracker only (not unmatched_media).
+        Per Failure-Handling.md: orphaned_media = no timestamp = invalid.
+
+        Args:
+            processed_attachments: List of attachment dicts from database query
+        """
+        # Build set of processed file paths (resolved paths from database).
+        # Some call sites/tests pass "source_path" instead of "resolved_path".
+        processed_paths: set[Path] = set()
+        for attachment in processed_attachments:
+            resolved_path = attachment.get("resolved_path") or attachment.get(
+                "source_path"
+            )
+            if resolved_path:
+                processed_paths.add(Path(resolved_path).resolve())
+
+        orphaned_count = 0
+        orphaned_entries: List[Dict[str, Any]] = []
+
+        # Scan all export paths for media files not in the database
+        for export_path in self.export_paths:
+            # Find Attachments directory (Mac or iPhone format)
+            attachments_dir = None
+            if (export_path / "Attachments").is_dir():
+                attachments_dir = export_path / "Attachments"
+            elif (export_path / "SMS" / "Attachments").is_dir():
+                attachments_dir = export_path / "SMS" / "Attachments"
+
+            if not attachments_dir:
+                continue
+
+            logger.info("Scanning for orphaned media files in: %s", attachments_dir)
+            scanned_count = 0
+
+            # Scan for all media files using shared scanner
+            media_iter = iter_media_files(
+                attachments_dir,
+                banned_filter=self.banned_filter,
+                skip_hidden=True,
+                skip_overlays=False,  # iMessage doesn't have overlay concept
+                skip_thumbnails=False,  # iMessage doesn't have thumbnail files
+                recursive=True,
+            )
+            for file_path in streaming_progress(
+                media_iter,
+                PHASE_PREPROCESS,
+                "Scanning orphaned media",
+                total=None,
+            ):
+                scanned_count += 1
+
+                # Check if this file was processed from the database
+                resolved_path = file_path.resolve()
+                if resolved_path not in processed_paths:
+                    # This is an orphaned media file - no database entry means no
+                    # timestamp, so it goes to FailureTracker only (not unmatched_media).
+                    # Per Failure-Handling.md: orphaned_media = no timestamp = invalid.
+                    orphaned_count += 1
+                    orphaned_entries.append(
+                        {
+                            "filename": file_path.name,
+                            "source_path": str(file_path),
+                            "export_path": str(export_path),
+                        }
+                    )
+
+                    self.failure_tracker.add_orphaned_media(
+                        media_path=file_path,
+                        reason="Media file not referenced in iMessage database",
+                        context={
+                            "export_path": str(export_path),
+                            "original_location": str(file_path),
+                        },
+                    )
+
+            logger.info(
+                "Orphan scan complete for %s: scanned %d files, found %d orphaned",
+                attachments_dir,
+                scanned_count,
+                orphaned_count,
+            )
+
+        if orphaned_count > 0:
+            logger.info("Found %d orphaned media files", orphaned_count)
+        return orphaned_entries
 
     def _generate_output_filename(self, source_path: Path, attachment: Dict) -> str:
-        """Generate output filename with corrected extension based on actual file type.
-
-        Detects the actual file format using magic bytes and corrects the extension
-        if it doesn't match the file content. This prevents metadata write failures
-        that occur when exiftool encounters mismatched file types.
+        """Generate output filename from attachment metadata.
 
         Args:
             source_path: Path to source file
             attachment: Attachment metadata
 
         Returns:
-            Output filename with correct extension
+            Output filename
         """
         # Use original transfer_name or filename
-        original_name = attachment.get("transfer_name") or source_path.name
-        original_path = Path(original_name)
-        original_ext = original_path.suffix.lower()
+        return attachment.get("transfer_name") or source_path.name
 
-        # Detect actual file type and get correct extension using shared utility
-        correct_ext = detect_and_correct_extension(
-            source_path,
-            source_path.name,
-            log_callback=lambda msg, details: logger.debug(f"EXTENSION_CORRECTED: {msg} ({details})"),
-        )
+    def get_content_key(self) -> str:
+        """Return the content key for iMessage metadata."""
+        return "conversations"
 
-        # Check if extension needs correction
-        if original_ext != correct_ext:
-            # Extension mismatch - correct it
-            new_name = original_path.stem + correct_ext
-            logger.debug(
-                f"Correcting extension: {original_name} -> {new_name} "
-                f"(was {original_ext}, actually {correct_ext})"
-            )
-            self.stats["extensions_corrected"] += 1
-            return new_name
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for iMessage."""
+        return "iMessage"
 
-        return original_name
+    @staticmethod
+    def get_service() -> None:
+        """Return the service identifier for iMessage (single-service platform)."""
+        return None
 
-    def _generate_metadata(
-        self, conversations: Dict[str, Dict], orphaned_media: List[Dict]
-    ) -> Dict:
-        """Generate metadata.json structure matching Snapchat format.
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-        Args:
-            conversations: Conversations dictionary
-            orphaned_media: List of orphaned media entries
+        Processes iMessage exports, handling multiple export directories,
+        deduplication, and Live Photo pairs.
 
         Returns:
-            Metadata dictionary
+            True if processing succeeded, False otherwise
         """
-        metadata = {
-            "export_info": {
-                "export_path": str(self.export_paths[0]),
-                "export_paths": [str(p) for p in self.export_paths],
-                "export_username": self.owner_name,
-                "processed_date": datetime.now(timezone.utc).strftime(
-                    "%Y-%m-%d %H:%M:%S UTC"
-                ),
-                "contacts_loaded": self.stats["contacts_loaded"],
-            },
-            "conversations": conversations,
-            "orphaned_media": orphaned_media,
-        }
-
-        return metadata
-
-    def process(self) -> bool:
-        """Run the preprocessing pipeline.
-
-        Returns:
-            True if processing succeeded
-        """
-        logger.info(
-            f"Starting iMessage preprocessing for {len(self.export_paths)} export(s)"
-        )
-
-        # Phase 1: Load all contacts
+        # Phase 1: Load all contacts (sequential - fast, shared state)
         for export_path in progress_bar(
-            self.export_paths, PHASE_PREPROCESS, "Loading contacts", unit="export"
+            self.export_paths, PHASE_PREPROCESS, "Loading contacts"
         ):
             vcf_path = self._find_contacts_vcf(export_path)
             if vcf_path:
                 self._merge_contacts(vcf_path)
 
-        logger.info(f"Loaded {self.stats['contacts_loaded']} contact handles")
+        logger.info("Loaded %d contact handles", self.stats["contacts_loaded"])
 
-        # Phase 2: Query all databases
+        # Phase 2: Query all databases in parallel
+        logger.info(
+            "Querying %d databases (using %d threads)...",
+            len(self.export_paths),
+            self.threads,
+        )
+
+        def query_with_path(export_path: Path) -> Tuple[Path, List[Dict]]:
+            """Wrapper to include export_path in result for tracking."""
+            attachments = self._query_attachments(export_path)
+            return (export_path, attachments)
+
+        results = process_parallel_threaded(
+            tasks=list(self.export_paths),
+            worker_fn=query_with_path,
+            threads=self.threads,
+            phase=PHASE_PREPROCESS,
+            description="Querying databases",
+            task_id_fn=lambda p: p.name,
+            on_error=lambda tid, e: logger.error("Failed to query %s: %s", tid, e),
+        )
+
+        # Collect attachments from successful queries
         all_attachments = []
-        for export_path in progress_bar(
-            self.export_paths, PHASE_PREPROCESS, "Querying databases", unit="export"
-        ):
-            try:
-                attachments = self._query_attachments(export_path)
-                all_attachments.extend(attachments)
+        for export_path, attachments in results:
+            all_attachments.extend(attachments)
+            with self.stats_lock:
                 self.stats["exports_processed"] += 1
-            except Exception as e:
-                logger.error(f"Failed to query {export_path}: {e}")
-                continue
+
+        if len(results) < len(self.export_paths):
+            # Carrying on would silently leave out every photo in that export
+            logger.error(
+                "Could not read %d of %d iMessage databases",
+                len(self.export_paths) - len(results),
+                len(self.export_paths),
+            )
+            return False
 
         self.stats["total_attachments"] = len(all_attachments)
-        logger.info(f"Found {len(all_attachments)} total attachments")
+        logger.info("Found %d total attachments", len(all_attachments))
 
         if not all_attachments:
             logger.warning("No attachments found to process")
-            # Still create output structure
+            # Still create output structure (no media directory needed - files are read from source)
             self.output_dir.mkdir(parents=True, exist_ok=True)
-            self.media_dir.mkdir(parents=True, exist_ok=True)
-            metadata = self._generate_metadata({}, [])
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(metadata, f, indent=2, ensure_ascii=False)
+            self.save_metadata(
+                {},
+                extra_export_info={
+                    "export_paths": [str(p) for p in self.export_paths],
+                    "contacts_loaded": self.stats["contacts_loaded"],
+                },
+            )
             return True
 
         # Phase 3: Deduplicate and organize by conversation
         logger.info("Deduplicating and organizing attachments...")
-        conversations, orphaned_media = self._deduplicate_and_organize(all_attachments)
+        conversations = self._deduplicate_and_organize(all_attachments)
         logger.info(
             f"Organized into {len(conversations)} conversations, "
             f"{self.stats['unique_files']} unique files "
             f"({self.stats['duplicate_files']} duplicates removed)"
         )
 
-        # Phase 4: Generate metadata
-        logger.info("Generating metadata.json")
+        # Phase 3b: Detect orphaned media (files in Attachments not in database)
+        # These go to FailureTracker only (no timestamp = invalid for processing)
+        _ = self._detect_orphaned_media(all_attachments)
+
+        # Phase 4: Save metadata
+        logger.info("Saving metadata.json")
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        metadata = self._generate_metadata(conversations, orphaned_media)
-
-        with open(self.metadata_file, "w", encoding="utf-8") as f:
-            json.dump(metadata, f, indent=2, ensure_ascii=False)
-
-        # Handle failures
-        self.failure_tracker.handle_failures(self.output_dir)
-
-        logger.info(f"Preprocessing complete. Output: {self.output_dir}")
-        self._print_statistics()
+        self.save_metadata(
+            conversations,
+            extra_export_info={
+                "export_paths": [str(p) for p in self.export_paths],
+                "contacts_loaded": self.stats["contacts_loaded"],
+            },
+        )
 
         return True
 
-    def _print_statistics(self) -> None:
-        """Print processing statistics."""
-        print("\n" + "=" * 60)
-        print("IMESSAGE PREPROCESSING STATISTICS")
-        print("=" * 60)
-        print(f"Exports processed:          {self.stats['exports_processed']:>6}")
-        print(f"Contacts loaded:            {self.stats['contacts_loaded']:>6}")
-        print(f"Total attachments found:    {self.stats['total_attachments']:>6}")
-        print(f"Conversations:              {self.stats['conversations']:>6}")
-        print(f"Unique files:               {self.stats['unique_files']:>6}")
-        print(f"Duplicate files removed:    {self.stats['duplicate_files']:>6}")
-        print(f"Live Photo pairs:           {self.stats['live_photos']:>6}")
-        print(f"Files copied:               {self.stats['files_copied']:>6}")
-        print(f"Extensions corrected:       {self.stats['extensions_corrected']:>6}")
-        print("=" * 60)
+    def print_statistics(self) -> None:
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Exports processed": self.stats["exports_processed"],
+            "Contacts loaded": self.stats["contacts_loaded"],
+            "Attachments found": self.stats["total_attachments"],
+            "Conversations": self.stats["conversations"],
+            "Unique files": self.stats["unique_files"],
+            "Duplicates removed": self.stats["duplicate_files"],
+            "Live Photo pairs": self.stats["live_photos"],
+        }
+        print_preprocessing_stats("iMessage Preprocessing", stats)

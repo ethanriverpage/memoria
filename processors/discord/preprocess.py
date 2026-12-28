@@ -11,33 +11,45 @@ Only messages sent by the exporting user are included.
 
 import json
 import logging
-import os
 import re
-import sys
+import shutil
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, unquote
-import multiprocessing
 
 import requests
-import xxhash
 
-from common.filter_banned_files import BannedFilesFilter
-from common.failure_tracker import FailureTracker
-from common.progress import PHASE_PREPROCESS, futures_progress
+from common.detection import resolve_username, detect_from_dirname, DetectionResult
+from common.files.scanner import iter_subdirs
+from common.output.logging import get_processor_logger
+from common.output.progress import PHASE_PREPROCESS
+from common.output.summary import print_preprocessing_stats
+from common.processing import process_parallel_threaded
+from processors.preprocess_base import PreprocessorBase
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
+
 
 # Supported media extensions for Discord attachments
 MEDIA_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".gif", ".webp",  # Images
-    ".mp4", ".webm", ".mov",  # Videos
-    ".mp3", ".wav", ".ogg", ".flac",  # Audio
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",  # Images
+    ".mp4",
+    ".webm",
+    ".mov",  # Videos
+    ".mp3",
+    ".wav",
+    ".ogg",
+    ".flac",  # Audio
 }
 
 
@@ -88,26 +100,7 @@ def parse_discord_timestamp(timestamp: str) -> datetime:
     return datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
 
 
-def extract_username_from_directory(dir_path: Path) -> str:
-    """Extract username from Discord export directory name.
-
-    Directory format: discord-username-YYYYMMDD
-
-    Args:
-        dir_path: Path to Discord export directory
-
-    Returns:
-        Extracted username or "unknown"
-    """
-    dir_name = dir_path.name
-    # Pattern: discord-{username}-YYYYMMDD or similar variations
-    match = re.match(r"discord[-_](.+?)[-_]\d{8}", dir_name, re.IGNORECASE)
-    if match:
-        return match.group(1)
-    return "unknown"
-
-
-class DiscordPreprocessor:
+class DiscordPreprocessor(PreprocessorBase):
     """Preprocesses Discord export by downloading attachments and organizing metadata."""
 
     # Download configuration
@@ -119,7 +112,7 @@ class DiscordPreprocessor:
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
     ):
         """Initialize Discord preprocessor.
@@ -127,71 +120,47 @@ class DiscordPreprocessor:
         Args:
             export_path: Path to Discord export directory
             output_dir: Output directory for processed files
-            workers: Number of parallel workers for downloads
+            threads: Number of parallel threads for downloads
             final_output_dir: Final output directory for failure tracking
         """
-        self.export_path = Path(export_path)
+        super().__init__(
+            processor_name="Discord",
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
+
         self.messages_dir = self.export_path / "Messages"
         self.servers_dir = self.export_path / "Servers"
         self.index_file = self.messages_dir / "index.json"
 
-        # Output directories
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_output_dir = output_base / "media"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
+        # Downloads directory for downloaded attachments (non-canonical cache location)
+        self.downloads_dir = self.output_dir / "downloads"
 
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = (
-            Path(final_output_dir) if final_output_dir else output_base
-        )
-
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="Discord",
-            export_directory=str(export_path),
-        )
-
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
+        # Additional lock for filename collision tracking
         self.filename_lock = Lock()
-        self.dedup_lock = Lock()
 
         # Track used filenames to avoid collisions
         self.used_filenames: Dict[str, int] = {}
 
-        # Content hash registry for deduplication
-        # Maps content_hash -> {filename, first_occurrence: {channel_id, message_id, timestamp, content}}
-        self.content_hashes: Dict[str, Dict] = {}
+        # No context merger needed - first occurrence wins
 
-        # Statistics
-        self.stats = {
-            "total_channels": 0,
-            "total_messages": 0,
-            "messages_with_attachments": 0,
-            "total_attachments": 0,
-            "downloads_successful": 0,
-            "downloads_failed": 0,
-            "downloads_skipped": 0,  # Non-media files
-            "banned_files_skipped": 0,
-            "unique_files": 0,
-            "duplicate_files": 0,
-        }
-
-        # Log entries
-        self.log_entries: List[str] = []
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_channels": 0,
+                "total_messages": 0,
+                "messages_with_attachments": 0,
+                "total_attachments": 0,
+                "downloads_successful": 0,
+                "downloads_failed": 0,
+                "downloads_skipped": 0,  # Non-media files
+                "banned_files_skipped": 0,
+                "unique_files": 0,
+                "duplicate_files": 0,
+            }
+        )
 
         # Channel index cache
         self.channel_index: Dict[str, str] = {}
@@ -199,42 +168,8 @@ class DiscordPreprocessor:
         # Server index cache
         self.server_index: Dict[str, str] = {}
 
-    def log_message(self, category: str, message: str, details: str = "") -> None:
-        """Add a log entry (thread-safe).
-
-        Args:
-            category: Log category (e.g., "DOWNLOAD_ERROR")
-            message: Log message
-            details: Optional additional details
-        """
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {message}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
-
-    def save_log(self) -> None:
-        """Save log entries to log file."""
-        if not self.log_entries:
-            return
-
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Discord Export Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
-
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
-
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
-
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
+        # Export username (populated from cached detection)
+        self.export_username: str = ""
 
     def validate_export(self) -> bool:
         """Validate that export directory has required Discord structure.
@@ -242,28 +177,69 @@ class DiscordPreprocessor:
         Returns:
             True if valid Discord export, False otherwise
         """
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.messages_dir.exists():
-            print(f"ERROR: Messages directory not found: {self.messages_dir}")
+        if not self.require_exists(self.messages_dir, label="Messages directory"):
             return False
 
-        if not self.index_file.exists():
-            print(f"ERROR: Messages index.json not found: {self.index_file}")
+        if not self.require_exists(self.index_file, label="Messages index.json"):
             return False
 
-        # Check for at least one channel folder
-        channel_folders = [
-            d for d in self.messages_dir.iterdir()
-            if d.is_dir() and d.name.startswith("c")
-        ]
-        if not channel_folders:
-            print(f"ERROR: No channel folders found in {self.messages_dir}")
+        # Check for at least one channel folder (folders starting with 'c')
+        if not self.require_any_dirs(
+            self.messages_dir,
+            label="channel",
+            filter_fn=lambda d: d.name.startswith("c"),
+        ):
+            log.logger.error("No channel folders found in %s", self.messages_dir)
             return False
 
         return True
+
+    def detect_username(self) -> DetectionResult:
+        """Detect export username using available sources.
+
+        Priority:
+        1. Account/user.json - contains Discord username
+        2. Directory name pattern (discord-username-YYYYMMDD)
+
+        Returns:
+            DetectionResult with username and source
+        """
+
+        def detect_from_user_json(path: Path) -> Optional[str]:
+            """Extract username from Account/user.json."""
+            user_file = path / "Account" / "user.json"
+            if not user_file.exists():
+                return None
+            try:
+                with open(user_file, "r", encoding="utf-8") as f:
+                    # Read first part of potentially large JSON
+                    content = f.read(4096)
+                    # Parse just enough to get username
+                    data = json.loads(content.split('"settings"')[0] + "}")
+                    return data.get("username")
+            except (json.JSONDecodeError, KeyError, IndexError):
+                # Fallback: try full parse
+                try:
+                    with open(user_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        return data.get("username")
+                except Exception:
+                    return None
+
+        def detect_from_dirname_discord(path: Path) -> Optional[str]:
+            """Extract username from directory name."""
+            return detect_from_dirname(path, "discord")
+
+        return resolve_username(
+            self.export_path,
+            [
+                ("user.json", detect_from_user_json),
+                ("dirname", detect_from_dirname_discord),
+            ],
+        )
 
     def load_channel_index(self) -> Dict[str, str]:
         """Load Messages/index.json mapping channel IDs to names.
@@ -274,10 +250,10 @@ class DiscordPreprocessor:
         try:
             with open(self.index_file, "r", encoding="utf-8") as f:
                 self.channel_index = json.load(f)
-            logger.info(f"Loaded {len(self.channel_index)} channel mappings")
+            log.loaded_mappings(len(self.channel_index), "channel")
             return self.channel_index
         except Exception as e:
-            logger.error(f"Failed to load channel index: {e}")
+            log.logger.error("Failed to load channel index: %s", e)
             return {}
 
     def load_server_index(self) -> Dict[str, str]:
@@ -293,10 +269,10 @@ class DiscordPreprocessor:
         try:
             with open(server_index_file, "r", encoding="utf-8") as f:
                 self.server_index = json.load(f)
-            logger.info(f"Loaded {len(self.server_index)} server mappings")
+            log.loaded_mappings(len(self.server_index), "server")
             return self.server_index
         except Exception as e:
-            logger.warning(f"Failed to load server index: {e}")
+            log.logger.warning("Failed to load server index: %s", e)
             return {}
 
     def parse_channel_json(self, channel_dir: Path) -> Optional[Dict]:
@@ -316,16 +292,16 @@ class DiscordPreprocessor:
             with open(channel_file, "r", encoding="utf-8") as f:
                 channel_data = json.load(f)
 
-            channel_id = channel_data.get("id", channel_dir.name[1:])  # Strip 'c' prefix
+            channel_id = channel_data.get(
+                "id", channel_dir.name[1:]
+            )  # Strip 'c' prefix
             channel_type = channel_data.get("type", "UNKNOWN")
 
             # Determine conversation type and title
             if channel_type == "DM":
                 conv_type = "dm"
                 # Try to get title from index
-                title = self.channel_index.get(
-                    channel_id, "Direct Message"
-                )
+                title = self.channel_index.get(channel_id, "Direct Message")
                 guild_name = None
             elif channel_type == "GROUP_DM":
                 conv_type = "group_dm"
@@ -354,7 +330,7 @@ class DiscordPreprocessor:
             }
 
         except Exception as e:
-            logger.warning(f"Failed to parse channel.json in {channel_dir}: {e}")
+            log.parse_error(str(channel_dir / "channel.json"), e)
             return None
 
     def parse_messages_json(self, channel_dir: Path) -> List[Dict]:
@@ -375,13 +351,13 @@ class DiscordPreprocessor:
                 messages = json.load(f)
 
             if not isinstance(messages, list):
-                logger.warning(f"messages.json is not a list in {channel_dir}")
+                log.logger.warning("messages.json is not a list in %s", channel_dir)
                 return []
 
             return messages
 
         except Exception as e:
-            logger.warning(f"Failed to parse messages.json in {channel_dir}: {e}")
+            log.parse_error(str(channel_dir / "messages.json"), e)
             return []
 
     def generate_unique_filename(self, original_filename: str, message_id: int) -> str:
@@ -414,12 +390,12 @@ class DiscordPreprocessor:
             filename = f"{message_id}_{base_name}{ext}"
 
             # Handle duplicates (same message with multiple attachments)
-            if filename in self.used_filenames:
-                self.used_filenames[filename] += 1
-                count = self.used_filenames[filename]
+            original = filename
+            while filename in self.used_filenames:
+                self.used_filenames[original] += 1
+                count = self.used_filenames[original]
                 filename = f"{message_id}_{base_name}_{count}{ext}"
-            else:
-                self.used_filenames[filename] = 0
+            self.used_filenames[filename] = 0
 
             return filename
 
@@ -435,6 +411,22 @@ class DiscordPreprocessor:
         Returns:
             Tuple of (success, error_message)
         """
+        # Support offline test fixtures via file:// URLs
+        try:
+            parsed = urlparse(url)
+            if parsed.scheme == "file":
+                source_path = Path(unquote(parsed.path))
+                if not source_path.exists():
+                    return False, f"Local file not found: {source_path}"
+
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(source_path, "rb") as src, open(output_path, "wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                return True, None
+        except Exception as e:
+            return False, f"Local file URL error: {e}"
+
+        error_msg = "Max retries exceeded"
         for attempt in range(self.MAX_RETRIES):
             try:
                 response = requests.get(
@@ -474,34 +466,15 @@ class DiscordPreprocessor:
 
             # Retry with exponential backoff
             if attempt < self.MAX_RETRIES - 1:
-                sleep_time = self.RETRY_BACKOFF ** attempt
+                sleep_time = self.RETRY_BACKOFF**attempt
                 time.sleep(sleep_time)
 
         return False, error_msg
 
-    def _compute_file_hash(self, file_path: Path) -> str:
-        """Compute xxHash64 of file for deduplication.
-
-        Args:
-            file_path: Path to file
-
-        Returns:
-            Hexadecimal hash digest
-        """
-        hasher = xxhash.xxh64()
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                hasher.update(chunk)
-        return hasher.hexdigest()
-
-    def _download_single_attachment(
-        self, args: Tuple[str, str, int, str, str]
-    ) -> Dict:
+    def _download_single_attachment(self, args: Tuple[str, str, int, str, str]) -> Dict:
         """Worker function to download a single attachment.
 
-        Downloads the file, computes its hash for deduplication, and either
-        keeps it (if unique) or removes it and references the existing file
-        (if duplicate).
+        Downloads the file, then uses register_downloaded_file() for deduplication.
 
         Args:
             args: Tuple of (url, channel_id, message_id, timestamp, content)
@@ -542,7 +515,7 @@ class DiscordPreprocessor:
 
         # Generate unique filename
         output_filename = self.generate_unique_filename(original_filename, message_id)
-        output_path = self.media_output_dir / output_filename
+        output_path = self.downloads_dir / output_filename
 
         # Download the file
         success, error_msg = self.download_attachment(url, output_path)
@@ -575,102 +548,67 @@ class DiscordPreprocessor:
                 "error": error_msg,
             }
 
-        # File downloaded successfully - compute hash for deduplication
-        try:
-            content_hash = self._compute_file_hash(output_path)
-        except Exception as e:
-            logger.warning(f"Failed to hash {output_path}: {e}")
-            # Continue without deduplication if hashing fails
-            with self.stats_lock:
-                self.stats["downloads_successful"] += 1
-                self.stats["unique_files"] += 1
-            return {
-                "success": True,
-                "url": url,
-                "filename": output_filename,
-                "original_filename": original_filename,
-                "channel_id": channel_id,
-                "message_id": message_id,
-                "timestamp": timestamp,
-                "content": content,
-                "is_duplicate": False,
-            }
+        # File downloaded successfully - use register_downloaded_file for dedup
+        context = {
+            "channel_id": channel_id,
+            "message_id": message_id,
+            "timestamp": timestamp,
+            "content": content,
+        }
 
-        # Check for duplicate using content hash
-        with self.dedup_lock:
-            if content_hash in self.content_hashes:
-                # Duplicate found - use existing file
-                existing_info = self.content_hashes[content_hash]
-                existing_filename = existing_info["filename"]
+        result = self.register_downloaded_file(
+            file_path=output_path,
+            dest_filename=output_filename,
+            context=context,
+        )
 
-                # Delete the duplicate file we just downloaded
-                try:
-                    os.remove(output_path)
-                except Exception as e:
-                    logger.warning(f"Failed to remove duplicate file {output_path}: {e}")
-
-                with self.stats_lock:
-                    self.stats["downloads_successful"] += 1
-                    self.stats["duplicate_files"] += 1
-
-                return {
-                    "success": True,
-                    "url": url,
-                    "filename": existing_filename,  # Reference the existing file
-                    "original_filename": original_filename,
-                    "channel_id": channel_id,
-                    "message_id": message_id,
-                    "timestamp": timestamp,
-                    "content": content,
-                    "is_duplicate": True,
-                    "content_hash": content_hash,
-                }
+        # Update stats
+        with self.stats_lock:
+            self.stats["downloads_successful"] += 1
+            if result.is_duplicate:
+                self.stats["duplicate_files"] += 1
             else:
-                # New unique file - register it
-                self.content_hashes[content_hash] = {
-                    "filename": output_filename,
-                    "first_occurrence": {
-                        "channel_id": channel_id,
-                        "message_id": message_id,
-                        "timestamp": timestamp,
-                        "content": content,
-                    },
-                }
+                self.stats["unique_files"] += 1
 
-                with self.stats_lock:
-                    self.stats["downloads_successful"] += 1
-                    self.stats["unique_files"] += 1
-
-                return {
-                    "success": True,
-                    "url": url,
-                    "filename": output_filename,
-                    "original_filename": original_filename,
-                    "channel_id": channel_id,
-                    "message_id": message_id,
-                    "timestamp": timestamp,
-                    "content": content,
-                    "is_duplicate": False,
-                    "content_hash": content_hash,
-                }
+        return {
+            "success": True,
+            "url": url,
+            "filename": result.dest_filename,
+            "source_path": str(result.primary_source),
+            "original_filename": original_filename,
+            "channel_id": channel_id,
+            "message_id": message_id,
+            "timestamp": timestamp,
+            "content": content,
+            "is_duplicate": result.is_duplicate,
+            "content_hash": result.content_hash,
+        }
 
     def scan_channels(self) -> List[Path]:
         """Scan Messages directory for channel folders.
 
         Returns:
             List of channel directory paths
+
+        Uses shared iter_subdirs utility for consistent directory scanning.
         """
         channels = []
 
-        for item in sorted(self.messages_dir.iterdir()):
-            if item.is_dir() and item.name.startswith("c"):
-                # Validate channel has messages.json
-                if (item / "messages.json").exists():
-                    channels.append(item)
+        # Filter for directories starting with 'c' (channel folders)
+        for channel_dir in iter_subdirs(
+            self.messages_dir,
+            banned_filter=self.banned_filter,
+            skip_hidden=True,
+            sorted_=True,
+            filter_fn=lambda d: d.name.startswith("c"),
+        ):
+            # Validate channel has messages.json
+            if (channel_dir / "messages.json").exists():
+                channels.append(channel_dir)
 
         return channels
 
-    def build_metadata(
+    def build_channel_metadata(
         self, channel_dirs: List[Path]
     ) -> Tuple[Dict, List[Tuple[str, str, int, str, str]]]:
         """Build metadata structure and collect attachment download tasks.
@@ -679,17 +617,16 @@ class DiscordPreprocessor:
             channel_dirs: List of channel directory paths
 
         Returns:
-            Tuple of (metadata dict, list of download task tuples)
+            Tuple of (conversations dict, list of download task tuples)
         """
-        metadata = {
-            "export_info": {
-                "export_path": str(self.export_path),
-                "export_username": extract_username_from_directory(self.export_path),
-                "processed_date": datetime.now().isoformat(),
-            },
-            "conversations": {},
-            "orphaned_media": [],
-        }
+        # Use cached detection result from the run() pipeline
+        # Note: detection.username is guaranteed non-None by invariant enforcement in run()
+        detection = self.ensure_detection_result()
+        assert detection.username is not None
+        self.export_username = detection.username
+
+        # Build just the conversations structure - export_info is handled by save_metadata
+        conversations: Dict[str, Any] = {}
 
         download_tasks = []
 
@@ -735,7 +672,8 @@ class DiscordPreprocessor:
                 attachment_urls = [
                     url.strip()
                     for url in attachments_str.split(" ")
-                    if url.strip() and url.strip().startswith("http")
+                    if url.strip()
+                    and urlparse(url.strip()).scheme in ("http", "https", "file")
                 ]
 
                 with self.stats_lock:
@@ -746,17 +684,25 @@ class DiscordPreprocessor:
                     download_tasks.append((url, channel_id, msg_id, timestamp, content))
 
                 # Create message entry (will be populated with filenames after download)
-                channel_messages.append({
-                    "id": msg_id,
-                    "timestamp": f"{timestamp} UTC" if timestamp else "",
-                    "content": content,
-                    "original_urls": attachment_urls,
-                    "media_files": [],  # Populated after download
-                })
+                # Convert timestamp to canonical ISO 8601 format
+                canonical_ts = ""
+                if timestamp:
+                    from common.text.parse import normalize_timestamp
+
+                    canonical_ts = normalize_timestamp(timestamp) or ""
+                channel_messages.append(
+                    {
+                        "id": msg_id,
+                        "timestamp": canonical_ts,
+                        "content": content,
+                        "original_urls": attachment_urls,
+                        "media_files": [],  # Populated after download
+                    }
+                )
 
             # Only add channel if it has messages with attachments
             if channel_messages:
-                metadata["conversations"][channel_id] = {
+                conversations[channel_id] = {
                     "type": channel_info["type"],
                     "title": channel_info["title"],
                     "guild_name": channel_info.get("guild_name"),
@@ -764,11 +710,11 @@ class DiscordPreprocessor:
                     "messages": channel_messages,
                 }
 
-        return metadata, download_tasks
+        return conversations, download_tasks
 
     def download_all_attachments(
         self, download_tasks: List[Tuple[str, str, int, str, str]]
-    ) -> Dict[Tuple[str, int], List[str]]:
+    ) -> Dict[Tuple[str, int], Dict[str, Any]]:
         """Download all attachments in parallel.
 
         Args:
@@ -780,217 +726,146 @@ class DiscordPreprocessor:
         if not download_tasks:
             return {}
 
-        # Create media output directory
-        self.media_output_dir.mkdir(parents=True, exist_ok=True)
+        # Create downloads directory
+        self.downloads_dir.mkdir(parents=True, exist_ok=True)
 
-        print(f"\nDownloading {len(download_tasks)} attachments...")
+        log.downloading(len(download_tasks), "attachments")
 
-        # Map to track downloaded files per message
-        message_files: Dict[Tuple[str, int], List[str]] = {}
+        # Download attachments in parallel
+        results = process_parallel_threaded(
+            tasks=download_tasks,
+            worker_fn=self._download_single_attachment,
+            threads=self.threads,
+            phase=PHASE_PREPROCESS,
+            description="Downloading attachments",
+        )
 
-        with ThreadPoolExecutor(max_workers=self.workers) as executor:
-            # Submit all download tasks
-            future_to_task = {
-                executor.submit(self._download_single_attachment, task): task
-                for task in download_tasks
-            }
-
-            # Collect results with progress bar
-            for future in futures_progress(
-                future_to_task,
-                PHASE_PREPROCESS,
-                "Downloading attachments",
-                unit="file",
-            ):
-                result = future.result()
-
-                if result.get("success"):
-                    key = (result["channel_id"], result["message_id"])
-                    if key not in message_files:
-                        message_files[key] = []
-                    message_files[key].append(result["filename"])
+        # Build message_files dict from successful results
+        # Each value is a dict with 'filenames' (list) and 'source_paths' (dict)
+        message_files: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        for result in results:
+            if result.get("success"):
+                key = (result["channel_id"], result["message_id"])
+                if key not in message_files:
+                    message_files[key] = {"filenames": [], "source_paths": {}}
+                message_files[key]["filenames"].append(result["filename"])
+                message_files[key]["source_paths"][result["filename"]] = result[
+                    "source_path"
+                ]
 
         return message_files
 
-    def update_metadata_with_downloads(
-        self, metadata: Dict, message_files: Dict[Tuple[str, int], List[str]]
-    ) -> Dict:
-        """Update metadata with downloaded filenames.
+    def update_conversations_with_downloads(
+        self,
+        conversations: Dict[str, Any],
+        message_files: Dict[Tuple[str, int], Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Update conversations with downloaded filenames and source paths.
 
         Args:
-            metadata: Metadata dict to update
-            message_files: Dict mapping (channel_id, message_id) -> filenames
+            conversations: Conversations dict to update
+            message_files: Dict mapping (channel_id, message_id) -> {filenames, source_paths}
 
         Returns:
-            Updated metadata dict
+            Updated conversations dict
         """
-        for channel_id, conv_data in metadata["conversations"].items():
+        for channel_id, conv_data in conversations.items():
             for message in conv_data["messages"]:
                 msg_id = message["id"]
                 key = (channel_id, msg_id)
 
                 if key in message_files:
-                    message["media_files"] = message_files[key]
+                    message["media_files"] = message_files[key]["filenames"]
+                    message["source_paths"] = message_files[key]["source_paths"]
                 else:
                     # No files downloaded for this message
                     message["media_files"] = []
+                    message["source_paths"] = {}
 
         # Remove messages with no downloaded files
-        for channel_id in list(metadata["conversations"].keys()):
-            conv_data = metadata["conversations"][channel_id]
+        for channel_id in list(conversations.keys()):
+            conv_data = conversations[channel_id]
             conv_data["messages"] = [
-                msg for msg in conv_data["messages"]
-                if msg["media_files"]
+                msg for msg in conv_data["messages"] if msg["media_files"]
             ]
             conv_data["message_count"] = len(conv_data["messages"])
 
             # Remove empty conversations
             if not conv_data["messages"]:
-                del metadata["conversations"][channel_id]
+                del conversations[channel_id]
 
-        return metadata
+        return conversations
 
-    def save_metadata(self, metadata: Dict) -> None:
-        """Save cleaned metadata to metadata.json.
+    def get_content_key(self) -> str:
+        """Return the content key for Discord metadata."""
+        return "conversations"
 
-        Args:
-            metadata: Metadata dict to save
-        """
-        try:
-            # Add final statistics to export_info
-            metadata["export_info"]["export_name"] = self.export_path.name
-            metadata["export_info"]["total_channels"] = self.stats["total_channels"]
-            metadata["export_info"]["total_attachments"] = self.stats["total_attachments"]
-            metadata["export_info"]["downloads_successful"] = self.stats["downloads_successful"]
-            metadata["export_info"]["downloads_failed"] = self.stats["downloads_failed"]
-            metadata["export_info"]["unique_files"] = self.stats["unique_files"]
-            metadata["export_info"]["duplicate_files"] = self.stats["duplicate_files"]
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Discord."""
+        return "Discord"
 
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(metadata, f, indent=2, ensure_ascii=False)
-
-            print(f"\nSUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+    @staticmethod
+    def get_service() -> None:
+        """Return the service identifier for Discord (single-service platform)."""
+        return None
 
     def print_statistics(self) -> None:
-        """Print processing statistics."""
-        print("\n" + "=" * 70)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 70)
-        print(f"Total channels processed:         {self.stats['total_channels']:>6}")
-        print(f"Total messages scanned:           {self.stats['total_messages']:>6}")
-        print(f"Messages with attachments:        {self.stats['messages_with_attachments']:>6}")
-        print(f"Total attachments found:          {self.stats['total_attachments']:>6}")
-        print(f"Downloads successful:             {self.stats['downloads_successful']:>6}")
-        print(f"Downloads failed:                 {self.stats['downloads_failed']:>6}")
-        print(f"Downloads skipped (non-media):    {self.stats['downloads_skipped']:>6}")
-        print(f"Banned files skipped:             {self.stats['banned_files_skipped']:>6}")
-        print("=" * 70)
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Channels processed": self.stats["total_channels"],
+            "Messages scanned": self.stats["total_messages"],
+            "With attachments": self.stats["messages_with_attachments"],
+            "Attachments found": self.stats["total_attachments"],
+            "Downloads OK": self.stats["downloads_successful"],
+            "Downloads failed": self.stats["downloads_failed"],
+            "Skipped (non-media)": self.stats["downloads_skipped"],
+            "Unique files": self.stats["unique_files"],
+            "Duplicates avoided": self.stats["duplicate_files"],
+            "Banned skipped": self.stats["banned_files_skipped"],
+        }
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-        # Deduplication summary
-        if self.stats["unique_files"] > 0 or self.stats["duplicate_files"] > 0:
-            print("\nDEDUPLICATION SUMMARY:")
-            print(f"  Unique media files:             {self.stats['unique_files']:>6}")
-            print(f"  Duplicate instances avoided:    {self.stats['duplicate_files']:>6}")
-            print("=" * 70)
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-    def process(self) -> None:
-        """Main processing pipeline."""
-        logger.info("Starting Discord Export Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+        Downloads Discord attachments and organizes metadata.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
-
+        Returns:
+            True if processing succeeded, False otherwise
+        """
         # Load indexes
         self.load_channel_index()
         self.load_server_index()
 
         # Scan channel directories
-        print("\nScanning channel directories...")
+        log.logger.info("Scanning channel directories...")
         channel_dirs = self.scan_channels()
-        print(f"Found {len(channel_dirs)} channels with messages")
+        log.found_items(len(channel_dirs), "channels with messages")
 
-        # Build metadata and collect download tasks
-        print("\nParsing messages...")
-        metadata, download_tasks = self.build_metadata(channel_dirs)
+        # Build conversations structure and collect download tasks
+        log.parsing("messages")
+        conversations, download_tasks = self.build_channel_metadata(channel_dirs)
 
         # Download attachments
         message_files = self.download_all_attachments(download_tasks)
 
-        # Update metadata with downloaded filenames
-        metadata = self.update_metadata_with_downloads(metadata, message_files)
+        # Update conversations with downloaded filenames
+        conversations = self.update_conversations_with_downloads(
+            conversations, message_files
+        )
 
         # Save metadata
-        self.save_metadata(metadata)
+        self.save_metadata(
+            conversations,
+            extra_export_info={
+                "total_channels": self.stats["total_channels"],
+                "total_attachments": self.stats["total_attachments"],
+                "downloads_successful": self.stats["downloads_successful"],
+                "downloads_failed": self.stats["downloads_failed"],
+                "unique_files": self.stats["unique_files"],
+                "duplicate_files": self.stats["duplicate_files"],
+            },
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point for standalone preprocessing."""
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="Preprocess Discord export: download attachments and create metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ and metadata.json in export directory)
-  python preprocess.py discord-username-20251215
-
-  # Process to a separate output directory
-  python preprocess.py discord-username-20251215 -o processed/
-  
-  # Process with custom number of workers
-  python preprocess.py discord-username-20251215 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Discord export directory (contains Messages/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel download workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = DiscordPreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
-
+        return True

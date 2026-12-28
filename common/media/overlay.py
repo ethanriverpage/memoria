@@ -1,0 +1,893 @@
+#!/usr/bin/env python3
+"""
+Snapchat Overlay Embed Module
+
+This module provides functions for processing Snapchat memory exports by overlaying
+transparent PNG/WebP overlays onto media files (images and videos).
+
+For videos, creates MKV files with dual video tracks:
+- Track 0 (default): Video with overlay embedded
+- Track 1: Original video without overlay
+
+Video processing uses a 3-pass approach:
+1. Rotate video if needed and remove rotation metadata
+2. Apply overlay to rotated video
+3. Combine both videos into dual-track MKV and embed metadata
+
+Video rotation metadata (common in portrait videos) is automatically detected and
+the rotation is physically applied to the video. Output files have correct orientation
+without rotation metadata, ensuring compatibility with all video players.
+
+Performance Optimizations:
+- Single FFprobe call to get all video metadata (rotation, dimensions, bitrate)
+- Cached video metadata to avoid redundant probing
+"""
+
+import io
+import logging
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Optional
+
+from PIL import Image  # type: ignore
+
+from common.files.utils import copy_file
+from common.media.encoder import (
+    get_encoder_args,
+    get_encoder_input_args,
+    get_encoder_name,
+    get_software_encoder_args,
+    is_hardware_accelerated,
+    is_hardware_acceleration_error,
+)
+from common.media.probe import VideoMetadata, get_video_metadata
+
+# SCOF container format constants
+# Some Snapchat overlay files are wrapped in a proprietary SCOF container
+# with the actual PNG/image payload starting at byte offset 136
+SCOF_MAGIC = b"SCOF"
+SCOF_MAGIC_OFFSET = 4  # Magic appears at offset 4 (after 4-byte header size)
+SCOF_PAYLOAD_OFFSET = 136  # Embedded image starts at byte 136
+
+# Set up logging
+logger = logging.getLogger(__name__)
+
+
+def _extract_scof_payload(data: bytes) -> bytes:
+    """
+    Extract embedded image payload from SCOF container if present.
+
+    SCOF (Snapchat Overlay Format) is a proprietary binary container that wraps
+    PNG images. The container has a 136-byte header with "SCOF" magic at offset 4.
+
+    Args:
+        data: Raw file bytes
+
+    Returns:
+        The embedded image payload if SCOF container detected, otherwise original data
+    """
+    # Check for SCOF magic at offset 4
+    if (
+        len(data) > SCOF_PAYLOAD_OFFSET
+        and data[SCOF_MAGIC_OFFSET : SCOF_MAGIC_OFFSET + 4] == SCOF_MAGIC
+    ):
+        logger.debug(
+            "Detected SCOF container, extracting payload from offset %d",
+            SCOF_PAYLOAD_OFFSET,
+        )
+        return data[SCOF_PAYLOAD_OFFSET:]
+    return data
+
+
+def _open_overlay_image(overlay_path: Path) -> Image.Image:
+    """
+    Open an overlay image, handling SCOF containers transparently.
+
+    This function reads the overlay file and checks if it's wrapped in a SCOF
+    container. If so, it extracts the embedded PNG payload before opening.
+
+    Args:
+        overlay_path: Path to the overlay file
+
+    Returns:
+        PIL Image object
+
+    Raises:
+        Exception: If the image cannot be opened (propagates PIL errors)
+    """
+    data = overlay_path.read_bytes()
+    payload = _extract_scof_payload(data)
+
+    if payload is not data:
+        # SCOF container detected - open from bytes
+        return Image.open(io.BytesIO(payload))
+    else:
+        # Regular image file - open directly
+        return Image.open(overlay_path)
+
+
+class OverlayProcessingError(RuntimeError):
+    """Raised when an overlay exists but cannot be processed (corrupt/unreadable)."""
+
+
+# Detect encoder once at module load time
+_ENCODER_NAME = get_encoder_name()
+_IS_HARDWARE = is_hardware_accelerated()
+
+logger.debug(f"Video encoder initialized: {_ENCODER_NAME} (hardware: {_IS_HARDWARE})")
+
+
+# Multi-pass video processing helper functions
+
+
+def _pass1_rotate_video_with_metadata(
+    video_path: Path, video_meta: VideoMetadata
+) -> tuple[Path, int, int, Optional[int], bool]:
+    """
+    PASS 1: Rotate video if needed using pre-fetched metadata.
+
+    Uses metadata from get_video_metadata() to avoid redundant FFprobe calls.
+    When no rotation is needed, returns the original path directly to avoid
+    unnecessary I/O copying.
+
+    Args:
+        video_path: Path to the input video
+        video_meta: Pre-fetched VideoMetadata from get_video_metadata()
+
+    Returns:
+        Tuple of (video_path, final_width, final_height, original_bitrate, is_temp_file)
+        The is_temp_file flag indicates whether the returned path is a temp file
+        that should be cleaned up (True) or the original file (False).
+
+    Raises:
+        RuntimeError: If video processing fails
+    """
+    return _pass1_rotate_video_impl_with_metadata(
+        video_path, video_meta, use_hardware=True
+    )
+
+
+def _pass1_rotate_video_impl_with_metadata(
+    video_path: Path, video_meta: VideoMetadata, use_hardware: bool = True
+) -> tuple[Path, int, int, Optional[int], bool]:
+    """
+    PASS 1 Implementation using pre-fetched metadata.
+
+    Avoids redundant FFprobe calls by using pre-fetched VideoMetadata.
+    When no rotation is needed, returns the original path directly to avoid
+    unnecessary I/O copying.
+
+    Args:
+        video_path: Path to the input video
+        video_meta: Pre-fetched VideoMetadata
+        use_hardware: Whether to use hardware acceleration
+
+    Returns:
+        Tuple of (video_path, final_width, final_height, original_bitrate, is_temp_file)
+        The is_temp_file flag indicates whether the returned path is a temp file
+        that should be cleaned up (True) or the original file (False).
+
+    Raises:
+        RuntimeError: If video processing fails
+    """
+    # Use pre-fetched metadata - validate dimensions are present
+    if video_meta.width is None or video_meta.height is None:
+        raise RuntimeError(f"[{video_path.name}] Video has no dimensions in metadata")
+
+    orig_width: int = video_meta.width
+    orig_height: int = video_meta.height
+    rotation = video_meta.rotation
+    original_bitrate = video_meta.bitrate
+
+    # Ensure dimensions are even for libx265
+    if orig_width % 2 != 0:
+        orig_width += 1
+    if orig_height % 2 != 0:
+        orig_height += 1
+
+    # Calculate target dimensions after rotation
+    if rotation and rotation in [90, 270]:
+        target_width, target_height = orig_height, orig_width
+    else:
+        target_width, target_height = orig_width, orig_height
+
+    if rotation:
+        # Create temp file for rotated output
+        temp_rotated = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+        temp_rotated.close()
+        temp_rotated_path = Path(temp_rotated.name)
+
+        # Build rotation filter
+        if rotation == 90:
+            rotation_filter = "transpose=2"
+        elif rotation == 180:
+            rotation_filter = "hflip,vflip"
+        elif rotation == 270:
+            rotation_filter = "transpose=1"
+        else:
+            logger.warning(
+                f"[{video_path.name}] Unsupported rotation {rotation}, copying without rotation"
+            )
+            rotation_filter = None
+
+        if rotation_filter:
+            # Get encoder args
+            if use_hardware and is_hardware_accelerated():
+                encoder_input_args = get_encoder_input_args()
+                encoder_output_args = get_encoder_args(original_bitrate)
+                encoder_name = get_encoder_name()
+            else:
+                encoder_input_args = []
+                encoder_output_args = get_software_encoder_args(original_bitrate)
+                encoder_name = "libx265"
+
+            # Build filter for VAAPI vs other encoders
+            if encoder_name == "hevc_vaapi":
+                combined_filter = (
+                    f"hwdownload,format=nv12,{rotation_filter},"
+                    f"sidedata=mode=delete:type=DISPLAYMATRIX,hwupload"
+                )
+            else:
+                combined_filter = (
+                    f"{rotation_filter},sidedata=mode=delete:type=DISPLAYMATRIX"
+                )
+
+            cmd_rotate = [
+                "ffmpeg",
+                *encoder_input_args,
+                "-noautorotate",
+                "-i",
+                str(video_path),
+                "-vf",
+                combined_filter,
+                *encoder_output_args,
+                "-c:a",
+                "copy",
+                "-y",
+                str(temp_rotated_path),
+            ]
+
+            result = subprocess.run(
+                cmd_rotate,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+
+            if result.returncode != 0:
+                temp_rotated_path.unlink(missing_ok=True)
+                # Check for hardware error and retry with software
+                if (
+                    use_hardware
+                    and is_hardware_accelerated()
+                    and is_hardware_acceleration_error(result.stderr)
+                ):
+                    logger.warning(
+                        "[%s] Hardware encoding failed, retrying with software",
+                        video_path.name,
+                    )
+                    return _pass1_rotate_video_impl_with_metadata(
+                        video_path, video_meta, use_hardware=False
+                    )
+                logger.error(
+                    "[%s] Pass 1 rotation failed (rc=%s): %s",
+                    video_path.name,
+                    result.returncode,
+                    result.stderr.strip(),
+                )
+                logger.debug("Pass 1 command: %s", " ".join(cmd_rotate))
+                raise RuntimeError("Pass 1 rotation failed")
+            return (
+                temp_rotated_path,
+                target_width,
+                target_height,
+                original_bitrate,
+                True,
+            )
+        else:
+            shutil.copy2(video_path, temp_rotated_path)
+            return (
+                temp_rotated_path,
+                target_width,
+                target_height,
+                original_bitrate,
+                True,
+            )
+    else:
+        # No rotation needed - return original path directly to avoid unnecessary I/O
+        return video_path, target_width, target_height, original_bitrate, False
+
+
+def _pass2_apply_overlay(
+    rotated_video_path: Path,
+    overlay_path: Path,
+    target_width: int,
+    target_height: int,
+    original_bitrate: Optional[int] = None,
+) -> Path:
+    """
+    PASS 2: Apply overlay to the rotated video.
+
+    Scales the overlay to match the video dimensions and applies it to create
+    the "with overlay" version of the video.
+
+    Automatically falls back to software encoding if hardware acceleration fails.
+
+    Args:
+        rotated_video_path: Path to the rotated video from Pass 1
+        overlay_path: Path to the overlay image
+        target_width: Target video width
+        target_height: Target video height
+        original_bitrate: Optional original video bitrate for quality preservation
+
+    Returns:
+        Path to video with overlay temp file
+
+    Raises:
+        RuntimeError: If video processing fails (even with software fallback)
+    """
+    return _pass2_apply_overlay_impl(
+        rotated_video_path,
+        overlay_path,
+        target_width,
+        target_height,
+        original_bitrate,
+        use_hardware=True,
+    )
+
+
+def _pass2_apply_overlay_impl(
+    rotated_video_path: Path,
+    overlay_path: Path,
+    target_width: int,
+    target_height: int,
+    original_bitrate: Optional[int] = None,
+    use_hardware: bool = True,
+) -> Path:
+    """
+    PASS 2 Implementation: Apply overlay to the rotated video.
+
+    Scales the overlay to match the video dimensions and applies it to create
+    the "with overlay" version of the video.
+
+    Args:
+        rotated_video_path: Path to the rotated video from Pass 1
+        overlay_path: Path to the overlay image
+        target_width: Target video width
+        target_height: Target video height
+        original_bitrate: Optional original video bitrate for quality preservation
+        use_hardware: Whether to use hardware acceleration (if available)
+
+    Returns:
+        Path to video with overlay temp file
+
+    Raises:
+        RuntimeError: If video processing fails
+    """
+    # Check if overlay file exists before attempting to open
+    if not overlay_path.exists():
+        logger.warning(
+            f"[{rotated_video_path.name}] Overlay file missing: {overlay_path} "
+            "- continuing without overlay"
+        )
+        # Return original rotated video (no overlay applied)
+        return rotated_video_path
+
+    # Scale overlay to match video dimensions using PIL
+    # Uses _open_overlay_image to handle SCOF containers transparently
+    try:
+        overlay_img = _open_overlay_image(overlay_path)
+        try:
+            orig_width, orig_height = overlay_img.size
+
+            # Convert to RGBA if not already (for transparency support)
+            if overlay_img.mode != "RGBA":
+                converted = overlay_img.convert("RGBA")
+                overlay_img.close()  # Close original to free memory
+                overlay_img = converted
+
+            # Resize using high-quality Lanczos resampling if needed
+            if orig_width != target_width or orig_height != target_height:
+                scaled_overlay = overlay_img.resize(
+                    (target_width, target_height), Image.Resampling.LANCZOS
+                )
+                overlay_img.close()  # Close pre-resize image
+            else:
+                scaled_overlay = overlay_img
+
+            # Save scaled overlay to temp file
+            temp_overlay = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+            temp_overlay.close()
+            temp_overlay_path = Path(temp_overlay.name)
+            scaled_overlay.save(temp_overlay_path, format="PNG", optimize=True)
+            scaled_overlay.close()  # Close after saving
+        finally:
+            # Ensure overlay_img is closed if an error occurs mid-processing
+            # (closing an already closed image is harmless)
+            overlay_img.close()
+
+    except Exception as e:
+        # Provide clear error message for corrupted overlays
+        logger.error(
+            f"Cannot open overlay file (possibly corrupted): {overlay_path}: {e}"
+        )
+        raise OverlayProcessingError(
+            f"Pass 2 overlay scaling failed - corrupted overlay: {e}"
+        )
+
+    temp_with_overlay = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    temp_with_overlay.close()
+    temp_with_overlay_path = Path(temp_with_overlay.name)
+
+    try:
+        # Use -noautorotate and sidedata filter to handle rotation metadata
+
+        # Get encoder args based on hardware/software preference
+        if use_hardware and is_hardware_accelerated():
+            encoder_input_args = get_encoder_input_args()  # Input args (e.g., hwaccel)
+            encoder_output_args = get_encoder_args(
+                original_bitrate
+            )  # Output args (codec, bitrate, etc)
+            encoder_name = get_encoder_name()
+        else:
+            # Software encoding fallback
+            encoder_input_args = []
+            encoder_output_args = get_software_encoder_args(original_bitrate)
+            encoder_name = "libx265"
+
+        # For VAAPI, we need to handle overlay filter differently:
+        # Hardware surfaces need to be downloaded to CPU, filtered, then uploaded
+        if encoder_name == "hevc_vaapi":
+            filter_complex = (
+                "[0:v]hwdownload,format=nv12[v0];"
+                "[v0][1:v]overlay=0:0[v1];"
+                "[v1]sidedata=mode=delete:type=DISPLAYMATRIX,hwupload"
+            )
+        else:
+            # Other encoders can use filters directly
+            filter_complex = (
+                "[0:v][1:v]overlay=0:0,sidedata=mode=delete:type=DISPLAYMATRIX"
+            )
+
+        cmd_overlay = [
+            "ffmpeg",
+            *encoder_input_args,  # Input args BEFORE -i (e.g., hwaccel, hardware init)
+            "-noautorotate",
+            "-i",
+            str(rotated_video_path),
+            "-i",
+            str(temp_overlay_path),
+            "-filter_complex",
+            filter_complex,
+            *encoder_output_args,  # Output args AFTER -i (codec, bitrate, etc)
+            "-c:a",
+            "copy",
+            "-y",
+            str(temp_with_overlay_path),
+        ]
+
+        result = subprocess.run(
+            cmd_overlay,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+
+        if result.returncode != 0:
+            temp_with_overlay_path.unlink(missing_ok=True)
+            # Check for hardware error and retry with software
+            if (
+                use_hardware
+                and is_hardware_accelerated()
+                and is_hardware_acceleration_error(result.stderr)
+            ):
+                logger.warning(
+                    "[%s] Hardware encoding failed in Pass 2, retrying with software",
+                    rotated_video_path.name,
+                )
+                return _pass2_apply_overlay_impl(
+                    rotated_video_path,
+                    overlay_path,
+                    target_width,
+                    target_height,
+                    original_bitrate,
+                    use_hardware=False,
+                )
+            logger.error(
+                "[%s] Pass 2 overlay failed (rc=%s): %s",
+                rotated_video_path.name,
+                result.returncode,
+                result.stderr.strip(),
+            )
+            logger.debug("Pass 2 command: %s", " ".join(cmd_overlay))
+            raise OverlayProcessingError("Pass 2 overlay application failed")
+
+        return temp_with_overlay_path
+
+    finally:
+        try:
+            temp_overlay_path.unlink()
+        except Exception as e:
+            logger.warning(
+                f"[{overlay_path.name}] Failed to clean up scaled overlay: {e}"
+            )
+
+
+def _pass3_combine_and_embed(
+    with_overlay_path: Path,
+    original_video_path: Path,
+    output_path: Path,
+    metadata: Optional[dict] = None,
+    description: Optional[str] = None,
+    original_filename: Optional[str] = None,
+) -> bool:
+    """
+    PASS 3: Combine videos into dual-track MKV and embed metadata.
+
+    Takes the video with overlay and the original rotated video, combines
+    them into a single MKV file with two video tracks, and embeds all metadata
+    in a single FFmpeg invocation:
+    - Track 0 (default): Video with overlay embedded
+    - Track 1: Original video without overlay
+    - Container metadata: creation time, GPS coordinates, source description,
+      original filename
+
+    Args:
+        with_overlay_path: Path to video with overlay from Pass 2
+        original_video_path: Path to original rotated video from Pass 1
+        output_path: Final output path for the video
+        metadata: Optional dict with 'date', 'latitude', 'longitude' for embedding
+        description: Optional pre-built description string (provided by processor)
+        original_filename: Optional original source filename for ORIGINAL_FILENAME tag
+
+    Returns:
+        True if successful, False otherwise
+
+    Raises:
+        RuntimeError: If video processing fails
+    """
+    # Build FFmpeg command for combining tracks and embedding metadata
+    cmd = [
+        "ffmpeg",
+        "-noautorotate",
+        "-i",
+        str(with_overlay_path),  # Input 0: video with overlay
+        "-noautorotate",
+        "-i",
+        str(original_video_path),  # Input 1: original rotated video
+        # Map video from input 0 (with overlay) as stream 0
+        "-map",
+        "0:v",
+        # Map video from input 1 (original) as stream 1
+        "-map",
+        "1:v",
+        # Map audio from input 1 (original has audio)
+        "-map",
+        "1:a?",
+        # Copy all streams without re-encoding
+        "-c:v:0",
+        "copy",
+        "-c:v:1",
+        "copy",
+        "-c:a",
+        "copy",
+        # Don't copy side data (which includes displaymatrix rotation)
+        "-map_metadata",
+        "-1",
+        # Set track titles
+        "-metadata:s:v:0",
+        "title=With Overlay",
+        "-metadata:s:v:1",
+        "title=Original",
+        # Set stream 0 as default, stream 1 as non-default
+        "-disposition:v:0",
+        "default",
+        "-disposition:v:1",
+        "0",
+    ]
+
+    # Add container-level metadata if provided
+    if metadata:
+        # Add creation date
+        if "date" in metadata:
+            # Format: "2021-01-04 23:08:30 UTC" -> "2021-01-04T23:08:30Z"
+            date_str = metadata["date"].replace(" UTC", "").replace(" ", "T") + "Z"
+            cmd.extend(["-metadata", f"creation_time={date_str}"])
+
+        # Add GPS coordinates as metadata tags
+        if "latitude" in metadata and "longitude" in metadata:
+            location_value = f"{metadata['latitude']},{metadata['longitude']}"
+            cmd.extend(
+                [
+                    "-metadata",
+                    f"location={location_value}",
+                    "-metadata",
+                    f"location-eng={location_value}",
+                ]
+            )
+
+    # Add original filename as Matroska tag (MKV doesn't support XMP)
+    if original_filename:
+        cmd.extend(["-metadata", f"ORIGINAL_FILENAME={original_filename}"])
+
+    # Add source description metadata (processor-constructed)
+    if description:
+        # Convert &#xa; (XML entity) to actual newlines for FFmpeg
+        # (&#xa; is used for EXIF/exiftool, but FFmpeg needs literal \n)
+        ffmpeg_description = description.replace("&#xa;", "\n")
+        cmd.extend(
+            [
+                "-metadata",
+                f"comment={ffmpeg_description}",
+                "-metadata",
+                f"description={ffmpeg_description}",
+            ]
+        )
+
+    # Add output path and overwrite flag
+    cmd.extend(["-y", str(output_path)])
+
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+
+    if result.returncode != 0:
+        logger.error(
+            "[%s] Pass 3 combine/embed failed (rc=%s): %s",
+            with_overlay_path.name,
+            result.returncode,
+            result.stderr.strip(),
+        )
+        logger.debug("Pass 3 command: %s", " ".join(cmd))
+        return False
+
+    # Verify final output exists
+    if not output_path.exists():
+        logger.error(
+            f"[{with_overlay_path.name}] Pass 3 failed - output file not created"
+        )
+        return False
+
+    # Verify output has 2 video streams
+    verify_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v",
+        "-show_entries",
+        "stream=index,codec_name,width,height",
+        "-of",
+        "csv=p=0",
+        str(output_path),
+    ]
+    verify_result = subprocess.run(
+        verify_cmd,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+
+    if verify_result.returncode == 0:
+        streams = verify_result.stdout.strip().split("\n")
+        stream_count = len(streams)
+        if stream_count != 2:
+            logger.warning(
+                "[%s] Expected 2 video streams, got %s",
+                with_overlay_path.name,
+                stream_count,
+            )
+
+    return True
+
+
+def create_image_with_overlay(
+    image_path: Path, overlay_path: Path, output_path: Path, quality: int = 95
+) -> bool:
+    """
+    Create an image with overlay composited on top.
+
+    Args:
+        image_path: Path to the base image
+        overlay_path: Path to the overlay image
+        output_path: Path for the output image
+        quality: JPEG quality (default: 95)
+
+    Returns:
+        True if successful, False otherwise
+    """
+    try:
+        # Check if overlay file exists before attempting to open
+        if not overlay_path.exists():
+            logger.warning(
+                f"Overlay file missing: {overlay_path} - emitting base image only"
+            )
+            copy_file(image_path, output_path)
+            return True
+
+        # Open the base image
+        with Image.open(image_path) as base_img:
+            # Convert to RGBA if not already
+            if base_img.mode != "RGBA":
+                converted = base_img.convert("RGBA")
+                base_img.close()
+                base_img = converted
+
+            # Open the overlay image - uses _open_overlay_image to handle SCOF containers
+            try:
+                overlay_img = _open_overlay_image(overlay_path)
+                try:
+                    # Convert overlay to RGBA for transparency support
+                    if overlay_img.mode != "RGBA":
+                        converted = overlay_img.convert("RGBA")
+                        overlay_img.close()
+                        overlay_img = converted
+
+                    # Resize overlay to match base image if needed
+                    if overlay_img.size != base_img.size:
+                        resized = overlay_img.resize(
+                            base_img.size, Image.Resampling.LANCZOS
+                        )
+                        overlay_img.close()
+                        overlay_img = resized
+
+                    # Composite overlay on top of base image
+                    result_img = Image.alpha_composite(base_img, overlay_img)
+                    overlay_img.close()  # Done with overlay
+
+                    # Convert back to RGB for JPEG files
+                    if output_path.suffix.lower() in [".jpg", ".jpeg"]:
+                        # Create white background for JPEG
+                        rgb_img = Image.new("RGB", result_img.size, (255, 255, 255))
+                        rgb_img.paste(result_img, mask=result_img.split()[-1])
+                        result_img.close()
+                        result_img = rgb_img
+
+                    # Save the result
+                    result_img.save(output_path, quality=quality, optimize=True)
+                    result_img.close()
+                    return True
+                finally:
+                    # Ensure overlay_img is closed
+                    try:
+                        overlay_img.close()
+                    except Exception:
+                        pass
+
+            except Exception as e:
+                # Provide clear error message for corrupted overlays
+                logger.error(
+                    f"Cannot open overlay file (possibly corrupted): {overlay_path}: {e}"
+                )
+                raise OverlayProcessingError(
+                    f"Overlay decode failed for {overlay_path}: {e}"
+                )
+
+    except OverlayProcessingError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Error creating image with overlay: {e}")
+        raise OverlayProcessingError(str(e))
+
+
+def create_video_with_overlay(
+    video_path: Path,
+    overlay_path: Path,
+    output_path: Path,
+    metadata: Optional[dict] = None,
+    description: Optional[str] = None,
+    original_filename: Optional[str] = None,
+) -> bool:
+    """
+    Create an MKV video with dual tracks using a multi-pass approach.
+
+    Pass 1: Rotate video if needed (apply transpose, remove rotation metadata)
+    Pass 2: Apply overlay to rotated video
+    Pass 3: Combine both videos into dual-track MKV and embed metadata
+
+    - Track 0 (default): Video with overlay embedded
+    - Track 1: Original video without overlay
+
+    Uses a single FFprobe call to get all video metadata (rotation, dimensions,
+    bitrate) for better performance.
+
+    Args:
+        video_path: Path to the input video
+        overlay_path: Path to the overlay image
+        output_path: Path for the output MKV file
+        metadata: Optional dict with 'date', 'latitude', 'longitude' for embedding
+        description: Optional pre-built description string (provided by processor)
+        original_filename: Optional original source filename for ORIGINAL_FILENAME tag
+
+    Returns:
+        True if successful, False otherwise
+    """
+    temp_files = []  # Track all temp files for cleanup
+
+    try:
+        # Get all video metadata in single FFprobe call (rotation, dimensions, bitrate)
+        video_meta = get_video_metadata(video_path)
+        if video_meta is None:
+            logger.error(f"[{video_path.name}] Failed to probe video metadata")
+            return False
+
+        # PASS 1: Rotate video if needed (pass pre-fetched metadata)
+        try:
+            rotated_video_path, final_width, final_height, original_bitrate, is_temp = (
+                _pass1_rotate_video_with_metadata(video_path, video_meta)
+            )
+            # Only add to temp_files if it's a temp file (rotation was applied)
+            # When no rotation needed, original path is returned and must not be deleted
+            if is_temp:
+                temp_files.append(rotated_video_path)
+        except Exception as e:
+            logger.error(f"[{video_path.name}] Pass 1 failed: {e}")
+            return False
+
+        # PASS 2: Apply overlay to rotated video
+        try:
+            with_overlay_path = _pass2_apply_overlay(
+                rotated_video_path,
+                overlay_path,
+                final_width,
+                final_height,
+                original_bitrate,
+            )
+            # Only add temp file if overlay actually produced a new file.
+            # If overlay is missing, Pass 2 returns rotated_video_path directly.
+            if with_overlay_path != rotated_video_path:
+                temp_files.append(with_overlay_path)
+        except OverlayProcessingError:
+            # Re-raise overlay errors for soft-fail tracking per policy G
+            raise
+        except Exception as e:
+            logger.error(f"[{video_path.name}] Pass 2 failed: {e}")
+            return False
+
+        # PASS 3: Combine both videos into dual-track MKV and embed metadata
+        try:
+            success = _pass3_combine_and_embed(
+                with_overlay_path,
+                rotated_video_path,
+                output_path,
+                metadata,
+                description,
+                original_filename,
+            )
+            if not success:
+                return False
+        except Exception as e:
+            logger.error(f"[{video_path.name}] Pass 3 failed: {e}")
+            return False
+
+        return True
+
+    except OverlayProcessingError:
+        # Re-raise overlay errors for soft-fail tracking per policy G
+        raise
+    except Exception as e:
+        logger.error(f"[{video_path.name}] Unexpected error during processing: {e}")
+        return False
+
+    finally:
+        for temp_file in temp_files:
+            try:
+                if temp_file.exists():
+                    temp_file.unlink()
+            except Exception as e:
+                logger.warning(
+                    f"[{video_path.name}] Failed to clean up {temp_file.name}: {e}"
+                )

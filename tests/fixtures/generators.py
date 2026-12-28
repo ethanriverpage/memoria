@@ -44,6 +44,15 @@ def create_google_photos_export(
     photos_dir = base_path / "Google Photos"
     photos_dir.mkdir(parents=True, exist_ok=True)
 
+    # Create Profile/Profile.json for username detection
+    profile_dir = base_path / "Profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    profile_json = {
+        "name": {"givenName": username, "familyName": "Test"},
+        "emails": [{"value": f"{username}@gmail.com"}],
+    }
+    (profile_dir / "Profile.json").write_text(json.dumps(profile_json, indent=2))
+
     for album_name, files in albums.items():
         album_dir = photos_dir / album_name
         album_dir.mkdir(exist_ok=True)
@@ -61,7 +70,7 @@ def create_google_photos_export(
                     "title": filename,
                     "photoTakenTime": {
                         "timestamp": "1609459200",  # 2021-01-01
-                        "formatted": "Jan 1, 2021, 12:00:00 AM UTC"
+                        "formatted": "Jan 1, 2021, 12:00:00 AM UTC",
                     },
                     "geoData": {
                         "latitude": 0.0,
@@ -109,7 +118,9 @@ def create_google_chat_export(
                     "creator": {"name": "User One", "email": "user1@example.com"},
                     "created_date": "2021-01-01T12:00:00Z",
                     "text": "Hello!",
-                    "attached_files": [{"export_name": "image.jpg"}] if include_media else [],
+                    "attached_files": (
+                        [{"export_name": "image.jpg"}] if include_media else []
+                    ),
                 }
             ],
             "Users/Other User": [
@@ -328,33 +339,28 @@ def create_snapchat_messages_export(
         json_dir = base_path / "json"
         json_dir.mkdir(parents=True, exist_ok=True)
 
-        chat_history = {
-            "Received Saved Chat History": [
-                {
-                    "From": "Other User",
-                    "Media Type": "IMAGE",
-                    "Created": "2021-01-01 12:00:00 UTC",
-                }
-            ],
-            "Sent Saved Chat History": [
-                {
-                    "To": "Other User",
-                    "Media Type": "VIDEO",
-                    "Created": "2021-01-02 12:00:00 UTC",
-                }
-            ],
-        }
+        # Create chat_media directory (required by preprocessor)
+        chat_media_dir = base_path / "chat_media"
+        chat_media_dir.mkdir(parents=True, exist_ok=True)
 
-        snap_history = {
-            "Received Snap History": [
+        chat_history = {
+            "other_user": [
                 {
-                    "From": "Other User",
-                    "Media Type": "Image",
-                    "Created": "2021-01-01 12:30:00 UTC",
+                    "From": "other_user",
+                    "Media Type": "MEDIA",
+                    "Created": "2021-01-01 12:00:00 UTC",
+                    "Content": "",
+                    "Conversation Title": None,
+                    "IsSender": False,
+                    "Created(microseconds)": 1609502400000,
+                    "IsSaved": True,
+                    "Media IDs": "b~abc123",
                 }
-            ],
-            "Sent Snap History": [],
+            ]
         }
+        write_media_file(chat_media_dir / "2021-01-01_b~abc123.jpg")
+
+        snap_history: Dict[str, list] = {}
 
         (json_dir / "chat_history.json").write_text(json.dumps(chat_history, indent=2))
         (json_dir / "snap_history.json").write_text(json.dumps(snap_history, indent=2))
@@ -375,7 +381,12 @@ def create_snapchat_messages_export(
                             "created": "2021-01-01 12:00:00 UTC",
                             "sender": "Other User",
                             "media_id": "b~abc123",
-                            "media_file": "2021-01-01_b~abc123.jpg",
+                            "media_files": ["2021-01-01_b~abc123.jpg"],
+                            "source_paths": {
+                                "2021-01-01_b~abc123.jpg": str(
+                                    media_dir / "2021-01-01_b~abc123.jpg"
+                                )
+                            },
                         }
                     ],
                 }
@@ -383,11 +394,15 @@ def create_snapchat_messages_export(
 
         metadata = {
             "export_info": {
+                "export_path": str(base_path),
                 "export_username": username,
-                "export_date": "2021-01-15",
+                "processed_date": "2021-01-15T00:00:00",
+                "platform": "Snapchat",
+                "service": "messages",
             },
             "conversations": conversations,
-            "orphaned_media": [],
+            "unmatched_media": [],
+            "file_hashes": {},
         }
 
         (base_path / "metadata.json").write_text(json.dumps(metadata, indent=2))
@@ -429,10 +444,29 @@ def create_instagram_messages_export(
     """
     if new_format:
         inbox_dir = base_path / "your_instagram_activity" / "messages" / "inbox"
+        personal_info_dir = base_path / "personal_information" / "personal_information"
     else:
         inbox_dir = base_path / "messages" / "inbox"
+        personal_info_dir = base_path / "personal_information"
 
     inbox_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create personal_information.html for username detection
+    personal_info_dir.mkdir(parents=True, exist_ok=True)
+    personal_info_html = f"""<!DOCTYPE html>
+<html>
+<head><title>Personal information</title></head>
+<body>
+<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+<table style="table-layout: fixed;">
+<tr><td colspan="2" class="_2pin _a6_q">Email<div><div>{username}@example.com</div></div></td></tr>
+<tr><td colspan="2" class="_2pin _a6_q">Username<div><div>{username}</div></div></td></tr>
+<tr><td colspan="2" class="_2pin _a6_q">Name<div><div>Test User</div></div></td></tr>
+</table>
+</div>
+</body>
+</html>"""
+    (personal_info_dir / "personal_information.html").write_text(personal_info_html)
 
     if conversations is None:
         conversations = {
@@ -467,9 +501,9 @@ def create_instagram_messages_export(
 """
         for msg in conv_data.get("messages", []):
             html_content += f"""<div class="_a6-p">
-<div class="_3-95 _a6-o">{msg['sender']}</div>
-<div class="_a6-p">{msg.get('content', '')}</div>
-<div class="_3-94 _a6-o">{msg['timestamp']}</div>
+<div class="_3-95 _a6-o">{msg["sender"]}</div>
+<div class="_a6-p">{msg.get("content", "")}</div>
+<div class="_3-94 _a6-o">{msg["timestamp"]}</div>
 </div>
 """
             # Create media file if present
@@ -486,6 +520,41 @@ def create_instagram_messages_export(
     return base_path
 
 
+def _format_instagram_timestamp(iso_timestamp: str) -> str:
+    """Convert ISO timestamp to Instagram HTML format.
+
+    Input: "2021-01-01T12:00:00"
+    Output: "Jan 01, 2021 12:00 pm"
+    """
+    from datetime import datetime
+
+    try:
+        dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        return dt.strftime("%b %d, %Y %-I:%M %p").lower()
+    except (ValueError, AttributeError):
+        return "Jan 01, 2021 12:00 pm"
+
+
+def _generate_instagram_post_html(
+    media_path: str,
+    caption: str,
+    timestamp: str,
+) -> str:
+    """Generate HTML for a single Instagram post container.
+
+    Uses the CSS classes expected by the preprocessor.
+    """
+    formatted_ts = _format_instagram_timestamp(timestamp)
+    return f"""<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+<h2 class="_3-95 _2pim _a6-h _a6-i">{caption}</h2>
+<div class="_3-95 _a6-p">
+<a href="{media_path}"><img src="{media_path}" /></a>
+</div>
+<div class="_3-94 _a6-o">{formatted_ts}</div>
+</div>
+"""
+
+
 def create_instagram_public_export(
     base_path: Path,
     username: str = "testuser",
@@ -495,18 +564,25 @@ def create_instagram_public_export(
     """Create a minimal Instagram Public Media export structure.
 
     Structure:
-        {base_path}/media/
-            posts/YYYYMM/
-                {media_file}
-                {media_file}.json
-            archived_posts/YYYYMM/
-                {media_file}
-                {media_file}.json
+        {base_path}/
+            media/
+                posts/YYYYMM/
+                    {media_file}
+                archived_posts/YYYYMM/
+                    {media_file}
+            your_instagram_activity/
+                media/
+                    posts_1.html      # HTML metadata for posts
+                    archived_posts.html  # HTML metadata for archived posts
 
     Args:
         base_path: Base directory for the export
         username: Username for naming
-        posts: List of post metadata dicts
+        posts: List of post metadata dicts with keys:
+            - filename: e.g., "202101/photo1.jpg"
+            - caption: Post caption text
+            - timestamp: ISO format timestamp
+            - archived: bool (goes to archived_posts if True)
         include_archived: Whether to include archived posts
 
     Returns:
@@ -536,6 +612,32 @@ def create_instagram_public_export(
     if include_archived:
         archived_dir.mkdir(parents=True, exist_ok=True)
 
+    # Create personal_information.html for username detection (new format)
+    personal_info_dir = base_path / "personal_information" / "personal_information"
+    personal_info_dir.mkdir(parents=True, exist_ok=True)
+    personal_info_html = f"""<!DOCTYPE html>
+<html>
+<head><title>Personal information</title></head>
+<body>
+<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+<table style="table-layout: fixed;">
+<tr><td colspan="2" class="_2pin _a6_q">Email<div><div>{username}@example.com</div></div></td></tr>
+<tr><td colspan="2" class="_2pin _a6_q">Username<div><div>{username}</div></div></td></tr>
+<tr><td colspan="2" class="_2pin _a6_q">Name<div><div>Test User</div></div></td></tr>
+</table>
+</div>
+</body>
+</html>"""
+    (personal_info_dir / "personal_information.html").write_text(personal_info_html)
+
+    # Create the HTML metadata directory
+    html_dir = base_path / "your_instagram_activity" / "media"
+    html_dir.mkdir(parents=True, exist_ok=True)
+
+    # Collect posts by type for HTML generation
+    regular_posts_html = []
+    archived_posts_html = []
+
     for post in posts:
         filename = post["filename"]
         is_archived = post.get("archived", False)
@@ -550,23 +652,58 @@ def create_instagram_public_export(
         ext = filename.split(".")[-1].lower()
         write_media_file(file_path, ext)
 
-        # Create JSON metadata
-        json_path = file_path.parent / f"{file_path.name}.json"
-        metadata = {
-            "caption": post.get("caption", ""),
-            "taken_at": post.get("timestamp", ""),
-        }
-        json_path.write_text(json.dumps(metadata, indent=2))
+        # Build media path relative to export root for HTML href
+        if is_archived:
+            media_path = f"media/archived_posts/{filename}"
+        else:
+            media_path = f"media/posts/{filename}"
+
+        # Generate HTML for this post
+        post_html = _generate_instagram_post_html(
+            media_path=media_path,
+            caption=post.get("caption", ""),
+            timestamp=post.get("timestamp", "2021-01-01T12:00:00"),
+        )
+
+        if is_archived:
+            archived_posts_html.append(post_html)
+        else:
+            regular_posts_html.append(post_html)
+
+    # Write posts_1.html if there are regular posts
+    if regular_posts_html:
+        posts_html_content = f"""<!DOCTYPE html>
+<html>
+<head><title>Posts</title></head>
+<body>
+{"".join(regular_posts_html)}
+</body>
+</html>"""
+        (html_dir / "posts_1.html").write_text(posts_html_content)
+
+    # Write archived_posts.html if there are archived posts
+    if archived_posts_html:
+        archived_html_content = f"""<!DOCTYPE html>
+<html>
+<head><title>Archived Posts</title></head>
+<body>
+{"".join(archived_posts_html)}
+</body>
+</html>"""
+        (html_dir / "archived_posts.html").write_text(archived_html_content)
 
     return base_path
 
 
-def create_instagram_old_export(
+def create_instaloader_export(
     base_path: Path,
     username: str = "testuser",
     media_files: Optional[List[Dict]] = None,
 ) -> Path:
-    """Create a minimal Instagram Old Format export structure.
+    """Create a minimal Instaloader scrape data structure.
+
+    Instaloader (https://instaloader.github.io/) is a tool to download Instagram
+    content. This is NOT an official Instagram export format.
 
     Structure:
         {base_path}/
@@ -625,7 +762,26 @@ def create_instagram_old_export(
             caption_file = f"{timestamp}_UTC{suffix}.txt"
             (base_path / caption_file).write_text(caption)
 
+        # Create JSON metadata with owner.username for username detection
+        json_file = f"{timestamp}_UTC{suffix}.json"
+        json_metadata = {
+            "node": {
+                "owner": {
+                    "username": username,
+                    "id": "607823542",
+                    "full_name": "Test User",
+                    "is_private": False,
+                },
+                "taken_at_timestamp": 1609502400,  # 2021-01-01
+            }
+        }
+        (base_path / json_file).write_text(json.dumps(json_metadata, indent=2))
+
     return base_path
+
+
+# Backward compatibility alias
+create_instagram_old_export = create_instaloader_export
 
 
 def create_discord_export(
@@ -682,6 +838,18 @@ def create_discord_export(
     messages_dir = base_path / "Messages"
     messages_dir.mkdir(parents=True, exist_ok=True)
 
+    # Create Account/user.json for username detection
+    account_dir = base_path / "Account"
+    account_dir.mkdir(parents=True, exist_ok=True)
+    user_data = {
+        "id": "247424274304991233",
+        "username": username,
+        "discriminator": 0,
+        "global_name": username,
+        "email": f"{username}@example.com",
+    }
+    (account_dir / "user.json").write_text(json.dumps(user_data, indent=2))
+
     # Create index.json
     index = {}
     for channel_id, data in channels.items():
@@ -699,7 +867,11 @@ def create_discord_export(
             "id": channel_id.replace("c", ""),
             "type": 0 if data.get("type") == "server" else 1,
             "name": data.get("name"),
-            "guild": {"id": "guild123", "name": data.get("guild_name", "")} if data.get("guild_name") else None,
+            "guild": (
+                {"id": "guild123", "name": data.get("guild_name", "")}
+                if data.get("guild_name")
+                else None
+            ),
         }
         (channel_dir / "channel.json").write_text(json.dumps(channel_data, indent=2))
 
@@ -767,6 +939,7 @@ def create_imessage_mac_export(
 
     # Populate database and create attachment files
     import sqlite3
+
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
@@ -781,19 +954,19 @@ def create_imessage_mac_export(
         # Insert handle
         cursor.execute(
             "INSERT INTO handle (ROWID, id, service) VALUES (?, ?, ?)",
-            (handle_id, chat_identifier, "iMessage")
+            (handle_id, chat_identifier, "iMessage"),
         )
 
         # Insert chat
         cursor.execute(
             "INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES (?, ?, ?, ?)",
-            (chat_id, f"chat{chat_id}", chat_identifier, conv.get("display_name"))
+            (chat_id, f"chat{chat_id}", chat_identifier, conv.get("display_name")),
         )
 
         # Link handle to chat
         cursor.execute(
             "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?, ?)",
-            (chat_id, handle_id)
+            (chat_id, handle_id),
         )
 
         for msg in conv.get("messages", []):
@@ -803,14 +976,21 @@ def create_imessage_mac_export(
                 """INSERT INTO message
                    (ROWID, guid, text, handle_id, date, is_from_me, cache_has_attachments)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (msg_id, f"msg{msg_id}", msg.get("text"), handle_id,
-                 msg.get("date", 0), msg.get("is_from_me", 0), has_attachment)
+                (
+                    msg_id,
+                    f"msg{msg_id}",
+                    msg.get("text"),
+                    handle_id,
+                    msg.get("date", 0),
+                    msg.get("is_from_me", 0),
+                    has_attachment,
+                ),
             )
 
             # Link message to chat
             cursor.execute(
                 "INSERT INTO chat_message_join (chat_id, message_id) VALUES (?, ?)",
-                (chat_id, msg_id)
+                (chat_id, msg_id),
             )
 
             # Create attachment if present
@@ -827,15 +1007,19 @@ def create_imessage_mac_export(
                     """INSERT INTO attachment
                        (ROWID, guid, filename, mime_type, transfer_name)
                        VALUES (?, ?, ?, ?, ?)""",
-                    (attach_id, f"attach{attach_id}",
-                     f"~/Library/Messages/Attachments/{attachment_path}",
-                     f"image/{ext}", attachment_path.split("/")[-1])
+                    (
+                        attach_id,
+                        f"attach{attach_id}",
+                        f"~/Library/Messages/Attachments/{attachment_path}",
+                        f"image/{ext}",
+                        attachment_path.split("/")[-1],
+                    ),
                 )
 
                 # Link attachment to message
                 cursor.execute(
                     "INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (?, ?)",
-                    (msg_id, attach_id)
+                    (msg_id, attach_id),
                 )
                 attach_id += 1
 
@@ -883,3 +1067,88 @@ def create_imessage_iphone_export(
 
     return base_path
 
+
+def create_imessage_imazing_export(
+    base_path: Path,
+    username: str = "testuser",
+    conversations: Optional[List[Dict]] = None,
+) -> Path:
+    """Create a minimal iMazing-format iMessage export structure.
+
+    Note: iMazing exports are now processed by the unified iMessage processor.
+
+    Structure:
+        {base_path}/
+            Device-Info.txt (contains iMazing reference)
+            Messages - Contact Name.csv
+            YYYY-MM-DD HH MM SS - Contact - filename.jpg
+
+    Args:
+        base_path: Base directory for the export
+        username: Username for naming
+        conversations: List of conversation data dicts
+
+    Returns:
+        Path to the created export directory
+    """
+    base_path.mkdir(parents=True, exist_ok=True)
+
+    # Create Device-Info.txt with iMazing reference
+    device_info = base_path / "Device-Info.txt"
+    device_info.write_text("Exported by iMazing 2.17.0\nDevice: iPhone 13 Pro")
+
+    if conversations is None:
+        conversations = [
+            {
+                "contact_name": "John Doe",
+                "messages": [
+                    {
+                        "date": "2021-01-15 14:30:00",
+                        "sender": "John Doe",
+                        "text": "Hello!",
+                        "attachment": "photo.jpg",
+                    },
+                    {
+                        "date": "2021-01-15 14:31:00",
+                        "sender": username,
+                        "text": "Hi there!",
+                    },
+                ],
+            }
+        ]
+
+    for conv in conversations:
+        contact_name = conv["contact_name"]
+
+        # Create CSV file for this conversation
+        csv_lines = [
+            "Chat Session,Message Date,Delivered Date,Read Date,Service,Type,"
+            "Sender ID,Sender Name,Status,Replying to,Subject,Text,Attachment,"
+            "Attachment type"
+        ]
+
+        for msg in conv.get("messages", []):
+            sender = msg.get("sender", "")
+            msg_type = "Incoming" if sender != username else "Outgoing"
+            text = msg.get("text", "")
+            attachment = msg.get("attachment", "")
+            attach_type = "Image" if attachment.endswith((".jpg", ".png")) else ""
+
+            csv_lines.append(
+                f"{contact_name},{msg['date']},,,"
+                f"iMessage,{msg_type},,{sender},Delivered,,,"
+                f"{text},{attachment},{attach_type}"
+            )
+
+            # Create attachment file if present
+            if attachment:
+                # iMazing uses: YYYY-MM-DD HH MM SS - Contact - filename
+                date_part = msg["date"].replace(":", " ")
+                media_filename = f"{date_part} - {contact_name} - {attachment}"
+                ext = attachment.split(".")[-1].lower()
+                write_media_file(base_path / media_filename, ext)
+
+        csv_path = base_path / f"Messages - {contact_name}.csv"
+        csv_path.write_text("\n".join(csv_lines))
+
+    return base_path

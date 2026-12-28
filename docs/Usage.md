@@ -10,11 +10,11 @@ Complete reference for using Memoria to process social media exports.
 | Process with custom output | `./memoria.py /path/to/export -o /output` |
 | Process multiple exports | `./memoria.py --originals /path/to/parent` |
 | Process without upload | `./memoria.py /path/to/export --skip-upload` |
-| Upload only (no processing) | `./memoria.py /original --upload-only /processed` |
+| Upload only (no processing) | `./memoria.py --upload-only /processed` |
 | See available processors | `./memoria.py --list-processors` |
 | Enable verbose logging | `./memoria.py /path/to/export --verbose` |
-| Control parallelism | `./memoria.py /path/to/export --workers 8` |
-| Process exports in parallel | `./memoria.py --originals /exports --parallel-exports 4` |
+| Control thread count | `./memoria.py /path/to/export --threads 8` |
+| Process exports in parallel | `./memoria.py --originals /exports --parallel` |
 
 ## Table of Contents
 
@@ -74,7 +74,7 @@ OR
 ### Output Options
 
 **`-o, --output PATH`**
-Specify output directory for processed files. If not provided, defaults to `./output`.
+Specify output directory for processed files. If not provided, output is created in `final_{platform}/` directories.
 
 ```bash
 ./memoria.py /path/to/export -o /path/to/output
@@ -83,7 +83,7 @@ Specify output directory for processed files. If not provided, defaults to `./ou
 ### Processing Options
 
 **`-v, --verbose`**
-Enable verbose logging with DEBUG output and log file creation.
+Enable verbose logging. Use `-v` for INFO level or `-vv` for DEBUG level with full details.
 
 ```bash
 ./memoria.py /path/to/export --verbose
@@ -91,20 +91,26 @@ Enable verbose logging with DEBUG output and log file creation.
 
 See [Logging](Logging) for details.
 
-**`-w, --workers N`**
-Number of parallel workers for processing media files within a single export.
+**`-t, --threads N`**
+Number of threads for within-export processing.
 
-Default: CPU count - 1
+Default: auto-calculated based on mode (CPU count - 1 for single export, sqrt(CPU budget) for parallel mode).
 
 ```bash
-./memoria.py /path/to/export --workers 8
+./memoria.py /path/to/export --threads 8
 ```
 
-**`--parallel-exports N`**
-Process N exports simultaneously when using `--originals`.
+**`--parallel`**
+Enable parallel export processing when using `--originals`. Process count is auto-calculated based on CPU cores and thread count.
 
 ```bash
-./memoria.py --originals /path/to/exports --parallel-exports 2
+./memoria.py --originals /path/to/exports --parallel
+```
+
+Override process count via environment variable:
+
+```bash
+MEMORIA_PROCESSES=4 ./memoria.py --originals /path/to/exports --parallel
 ```
 
 See [Parallel Processing](Parallel-Processing) for details.
@@ -114,6 +120,20 @@ List all available processors and exit.
 
 ```bash
 ./memoria.py --list-processors
+```
+
+**`--processor NAME`**
+Run only the specified processor (case-insensitive). Use `--list-processors` to see available names.
+
+```bash
+./memoria.py /path/to/export --processor google_photos
+```
+
+**`--file-log-level LEVEL`**
+Set the log file verbosity level. Choices: `debug`, `info`. Default: `debug`.
+
+```bash
+./memoria.py /path/to/export --file-log-level info
 ```
 
 ### Upload Options
@@ -129,10 +149,10 @@ Process files but don't upload to Immich (even if configured).
 Skip processing and only upload previously processed files.
 
 ```bash
-./memoria.py /path/to/original/export --upload-only /path/to/processed/output
+./memoria.py --upload-only /path/to/processed/output
 ```
 
-See [Upload Only Mode](Upload-Only-Mode) for details.
+See [Immich Upload](Immich-Upload#upload-only-mode) for details.
 
 **`--immich-url URL`**
 Immich server URL (alternative to environment variable).
@@ -186,16 +206,21 @@ Output example:
 
 ```
 Available processors:
-  - GooglePhotosProcessor (priority: 100)
-  - GoogleChatProcessor (priority: 90)
-  - GoogleVoiceProcessor (priority: 85)
-  - DiscordProcessor (priority: 70)
-  - InstagramMessagesProcessor (priority: 80)
-  - InstagramPublicMediaProcessor (priority: 75)
-  - InstagramOldPublicMediaProcessor (priority: 70)
-  - SnapchatMemoriesProcessor (priority: 65)
-  - SnapchatMessagesProcessor (priority: 60)
+
+  Google Voice                   (priority: 95)
+  Discord                        (priority: 90)
+  Instagram Messages             (priority: 88)
+  Instagram Public Media         (priority: 87)
+  Google Chat                    (priority: 86)
+  Snapchat Memories              (priority: 70)
+  Snapchat Messages              (priority: 69)
+  Google Photos                  (priority: 60)
+  iMessage                       (priority: 49)
+
+Total: 9 processor(s)
 ```
+
+Note: Instaloader format is handled by the Instagram Public Media processor.
 
 ### Upload-Only Mode
 
@@ -207,7 +232,7 @@ Process exports separately from uploading:
 ./memoria.py /path/to/export -o /path/to/output --skip-upload
 ```
 
-2. **Later**: Upload processed files
+1. **Later**: Upload processed files
 
 ```bash
 ./memoria.py /path/to/export --upload-only /path/to/output
@@ -223,68 +248,85 @@ This is useful for:
 
 ### Single Export Output
 
-When processing a single export:
+When processing a single export, Memoria organizes output using a `Platform/User/Service` structure:
 
 ```
 /path/to/output/
-├── photos/                 # If Google Photos found
-│   └── processed files...
-├── chat/                   # If Google Chat found
-│   └── processed files...
-├── messages/               # If Instagram Messages found
-│   └── conversations...
-└── ...
+├── Google/
+│   └── user1/
+│       ├── photos/           # Google Photos
+│       ├── chat/             # Google Chat
+│       └── voice/            # Google Voice
+├── Instagram/
+│   └── username/
+│       ├── messages/         # Instagram Messages
+│       └── posts/            # Instagram Public Media
+├── Snapchat/
+│   └── username/
+│       ├── memories/         # Snapchat Memories
+│       └── messages/         # Snapchat Messages
+├── Discord/
+│   └── username/             # Discord (no service subdirectory)
+└── iMessage/
+    └── device_id/            # iMessage (no service subdirectory)
 ```
 
-Each processor creates its own subdirectory to prevent conflicts.
+Each processor creates its output under `Platform/User/` to organize by platform and account.
 
 ### Multiple Exports Output
 
-When using `--originals`:
+When using `--originals`, the same structure is used. Multiple exports from the same platform and user will merge into the same output path:
 
 ```
 /path/to/output/
-├── google-user1-20250526/
-│   ├── photos/
-│   └── chat/
-├── instagram-user2-20251007/
-│   └── messages/
-└── snapchat-user3-20251007/
-    ├── memories/
-    └── messages/
+├── Google/
+│   ├── user1/
+│   │   ├── photos/
+│   │   └── chat/
+│   └── user2/
+│       └── photos/
+├── Instagram/
+│   └── username/
+│       └── messages/
+└── Snapchat/
+    └── username/
+        └── memories/
 ```
 
-Each export gets its own directory, maintaining the per-processor organization within.
+Exports from different platforms or users are kept separate.
 
 ### Processed Filenames
 
 Files are renamed to include metadata:
 
-**Format**: `{platform}_{username}_{original_filename}_{timestamp}.{ext}`
+Filenames are processor-specific but generally follow consistent patterns that include platform prefix, username, and timestamp information.
 
 Examples:
 
 ```
-google-photos_john.doe_IMG_1234_20230115_103045.jpg
-instagram_jane_doe_photo_20230220_142211.jpg
-snapchat_user123_memory_20230310_151530.mp4
+gphotos-john.doe-20230115_103045.jpg           # Google Photos
+gchat-john.doe-Family_Group-20230115.jpg       # Google Chat
+discord-username-general-20231015.jpg          # Discord
+ig-username-20230220_142211.jpg                # Instagram Messages
+snap-username-20230310_151530.mp4              # Snapchat
+imessage-mac-John_Smith-20220426_183520.jpg    # iMessage
 ```
 
 ## Parallel Processing
 
 ### Within-Export Parallelism
 
-Control workers processing files within a single export:
+Control threads processing files within a single export:
 
 ```bash
-./memoria.py /path/to/export --workers 8
+./memoria.py /path/to/export --threads 8
 ```
 
 Higher values = faster processing but more CPU/memory usage.
 
 **Recommendations**:
 
-- Default (CPU count - 1): Good for most cases
+- Default (auto): Good for most cases
 - Lower (2-4): For systems with limited resources or during other tasks
 - Higher (8-16): For powerful systems processing large exports
 
@@ -293,16 +335,24 @@ Higher values = faster processing but more CPU/memory usage.
 Process multiple exports simultaneously:
 
 ```bash
-./memoria.py --originals /path/to/exports --parallel-exports 2
+./memoria.py --originals /path/to/exports --parallel
 ```
 
-This processes 2 exports at once, each using its own worker pool.
+This enables parallel processing with an auto-calculated process count based on CPU cores and thread count.
+
+**Environment Variables**:
+
+- `MEMORIA_PROCESSES`: Override the auto-calculated process count
+- `MEMORIA_THREADS`: Set default thread count (overridden by `--threads`)
+- `MEMORIA_PARALLEL`: Enable parallel mode by default (`true`/`false`)
 
 **Recommendations**:
 
 - Sequential (default): Safest, lowest memory usage
-- 2-3 parallel: Good balance for most systems
-- 4+ parallel: Only for powerful systems with lots of RAM
+- `--parallel`: Good balance for most systems (auto-sizes)
+- `MEMORIA_PROCESSES=4`: Override for powerful systems with lots of RAM
+
+When several exports are processed sequentially, filenames end with a short content hash, because exports of the same account share an output folder.
 
 See [Parallel Processing](Parallel-Processing) for detailed guidance.
 
@@ -338,19 +388,21 @@ Or via command-line arguments:
 
 ### Album Organization
 
-Uploads are automatically organized into albums:
+Uploads are automatically organized into albums using `Platform/username[/service]` format:
 
 | Platform | Album Path |
 |----------|-----------|
 | Discord | `Discord/{username}` |
-| Google Photos | `Google Photos/{username}` |
-| Google Chat | `Google Chat/{username}` |
-| Google Voice | `Google Voice/{username}` |
+| Google Photos | `Google/{username}/photos` |
+| Google Chat | `Google/{username}/chat` |
+| Google Voice | `Google/{username}/voice` |
 | iMessage | `iMessage/{device}` |
 | Instagram Messages | `Instagram/{username}/messages` |
-| Instagram Posts | `Instagram/{username}/posts` |
+| Instagram Public Media | `Instagram/{username}/posts/{subfolder}` |
 | Snapchat Memories | `Snapchat/{username}/memories` |
 | Snapchat Messages | `Snapchat/{username}/messages` |
+
+Note: Instaloader format content is processed as posts and goes to `Instagram/{username}/posts`.
 
 ### Ignore Patterns
 
@@ -379,29 +431,48 @@ IMMICH_UPLOAD_CONCURRENCY=4
 IMMICH_IGNORE_PATTERNS=**/issues/**,**/needs matching/**
 
 # Processing Configuration
-TEMP_DIR=../pre
-DISABLE_TEMP_CLEANUP=0
+PREPROCESSING_DIR=../pre
+DISABLE_PREPROCESSING_CLEANUP=0
+
+# Cross-Processor Deduplication (optional)
+CROSS_PROCESSOR_DEDUP=true
+DEDUP_USE_PERCEPTUAL=false
 ```
 
 ### Available Variables
 
-**`IMMICH_INSTANCE_URL`**
-Your Immich server URL.
+**Immich Configuration**
 
-**`IMMICH_API_KEY`**
-Your Immich API key.
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `IMMICH_INSTANCE_URL` | - | Your Immich server URL |
+| `IMMICH_API_KEY` | - | Your Immich API key |
+| `IMMICH_UPLOAD_CONCURRENCY` | `4` | Number of concurrent uploads |
+| `IMMICH_IGNORE_PATTERNS` | `**/issues/**` | Comma-separated glob patterns to exclude |
 
-**`IMMICH_UPLOAD_CONCURRENCY`**
-Number of concurrent uploads (default: 4).
+**Processing Configuration**
 
-**`IMMICH_IGNORE_PATTERNS`**
-Comma-separated glob patterns to exclude from upload.
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PREPROCESSING_DIR` | `../pre` | Directory for preprocessing output |
+| `DISABLE_PREPROCESSING_CLEANUP` | `false` | Set to `true` to preserve preprocessing output |
+| `CONSOLIDATE_EXPORTS` | `true` | Consolidate multiple exports from the same platform before processing |
 
-**`TEMP_DIR`**
-Directory for temporary preprocessing files (default: `../pre`).
+**Cross-Processor Deduplication**
 
-**`DISABLE_TEMP_CLEANUP`**
-Set to `1`, `true`, or `yes` to preserve temporary files after processing (useful for debugging).
+Enable deduplication across different platform exports. See [Deduplication](Deduplication#cross-processor-deduplication) for details.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CROSS_PROCESSOR_DEDUP` | `false` | Enable cross-processor deduplication |
+| `DEDUP_USE_PERCEPTUAL` | `false` | Fuzzy-match still images by perceptual hash (opt-in; see [What Counts as a Duplicate](Deduplication#what-counts-as-a-duplicate)) |
+| `DEDUP_PERCEPTUAL_THRESHOLD` | `0.92` | Similarity threshold (0.0-1.0) |
+| `DEDUP_DATABASE_PATH` | `./dedup.db` | SQLite database path |
+| `DEDUP_DESC_MAX_PER_SOURCE` | `250` | Max chars per source in ImageDescription |
+| `DEDUP_DESC_MAX_TOTAL` | `1500` | Max total chars for ImageDescription |
+| `DEDUP_MSG_TRUNCATE` | `200` | Message content truncation length |
+| `DEDUP_GPS_DISTANCE` | `500` | Max GPS distance (meters) for validation |
+| `DEDUP_ASPECT_RATIO` | `0.10` | Max aspect ratio difference |
 
 ## Advanced Usage
 
@@ -410,7 +481,7 @@ Set to `1`, `true`, or `yes` to preserve temporary files after processing (usefu
 Enable verbose logging and preserve temporary files:
 
 ```bash
-DISABLE_TEMP_CLEANUP=1 ./memoria.py /path/to/export --verbose
+DISABLE_PREPROCESSING_CLEANUP=1 ./memoria.py /path/to/export --verbose
 ```
 
 This creates:
@@ -421,10 +492,10 @@ This creates:
 
 ### Custom Temporary Directory
 
-Use a different location for temporary files:
+Use a different location for preprocessing output:
 
 ```bash
-TEMP_DIR=/mnt/fast-storage/temp ./memoria.py /path/to/export
+PREPROCESSING_DIR=/mnt/fast-storage/pre ./memoria.py /path/to/export
 ```
 
 Useful for:
@@ -450,9 +521,9 @@ Process multiple exports with different settings:
 #!/bin/bash
 
 # Process each export with custom settings
-./memoria.py /exports/google-user1-20250526 -o /output --workers 8
-./memoria.py /exports/instagram-user2-20251007 -o /output --workers 4
-./memoria.py /exports/snapchat-user3-20251007 -o /output --workers 6
+./memoria.py /exports/google-user1-20250526 -o /output --threads 8
+./memoria.py /exports/instagram-user2-20251007 -o /output --threads 4
+./memoria.py /exports/snapchat-user3-20251007 -o /output --threads 6
 
 # Upload all at once
 ./memoria.py /exports --upload-only /output
@@ -474,10 +545,10 @@ While there's no formal dry-run mode, you can:
 
 ## Performance Tips
 
-1. **Workers**: Start with default, increase if CPU usage is low
-2. **Temp Directory**: Use SSD storage for `TEMP_DIR` if available
+1. **Threads**: Start with default (auto), increase if CPU usage is low
+2. **Preprocessing Directory**: Use SSD storage for `PREPROCESSING_DIR` if available
 3. **Upload Concurrency**: Increase for faster uploads if network can handle it
-4. **Parallel Exports**: Only use if you have sufficient RAM (2-4 GB per export)
+4. **Parallel Mode**: Use `--parallel` if you have sufficient RAM (2-4 GB per export)
 5. **Disk Space**: Ensure 2x the export size is available for temporary files
 
 ## Common Workflows
@@ -499,8 +570,8 @@ cat logs/memoria_*.log
 ### Batch Processing Multiple Accounts
 
 ```bash
-# Process all exports in parallel
-./memoria.py --originals /all-exports -o /output --parallel-exports 2
+# Process all exports in parallel (auto-sized)
+./memoria.py --originals /all-exports -o /output --parallel
 ```
 
 ### Separate Processing and Uploading
@@ -521,9 +592,8 @@ cat logs/memoria_*.log
 - [Getting Started](Getting-Started) - Initial setup guide
 - [Logging](Logging) - Logging configuration and verbose mode
 - [Parallel Processing](Parallel-Processing) - Parallel processing guide
-- [Upload Only Mode](Upload-Only-Mode) - Upload-only mode details
-- [Upload Queuing](Upload-Queuing) - Upload queuing for parallel processing
-- [Immich Upload](Immich-Upload) - Immich upload configuration
+- [Immich Upload](Immich-Upload) - Immich upload configuration, upload-only mode, and upload queuing
+- [Deduplication](Deduplication) - Within-processor and cross-processor deduplication
 - [Google Export](Google-Export) - Google-specific guide
 - [iMessage Export](iMessage-Export) - iMessage-specific guide
 - [Discord Export](Discord-Export) - Discord-specific guide

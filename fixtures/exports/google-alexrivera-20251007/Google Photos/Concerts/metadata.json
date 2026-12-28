@@ -1,0 +1,16 @@
+{
+  "title": "Concerts",
+  "description": "",
+  "access": "protected",
+  "date": {
+    "timestamp": "1587309807",
+    "formatted": "Apr 19, 2020, 3:23:27 PM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  }
+}

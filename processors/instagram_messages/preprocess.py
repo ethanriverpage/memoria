@@ -8,42 +8,54 @@ Organizes Instagram message export files and creates cleaned metadata:
 - Creates metadata.json with essential information (sender, timestamps, conversation)
 """
 
-import json
 import logging
-import shutil
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
-from datetime import datetime
-import sys
-import argparse
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
-import multiprocessing
 
-import xxhash
+from common.detection import resolve_username, detect_from_dirname, DetectionResult
+from common.files.scanner import iter_subdirs, iter_media_files
+from common.files.types import ALL_EXTENSIONS
+from common.output.logging import get_processor_logger
+from common.output.progress import PHASE_PREPROCESS
+from common.output.summary import print_preprocessing_stats
+from common.processing import process_parallel_threaded
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
-from common.filter_banned_files import BannedFilesFilter
-from common.progress import PHASE_PREPROCESS, futures_progress
-from common.failure_tracker import FailureTracker
-
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
-class InstagramMessagesPreprocessor:
+
+class InstagramMessagesPreprocessor(PreprocessorBase):
     """Preprocesses Instagram message export by organizing files and cleaning metadata"""
+
+    # Instagram official export (HTML) timestamps are timezone-less strings, but empirically
+    # behave like a fixed UTC−08:00 offset (not DST-aware). We interpret them as UTC−08:00
+    # and convert to canonical UTC '...Z' for consistent downstream processing.
+    _OFFICIAL_EXPORT_TZ = timezone(timedelta(hours=-8))
 
     def __init__(
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
     ):
-        self.export_path = Path(export_path)
+        super().__init__(
+            processor_name="Instagram Messages",
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
 
         # Detect export format: new (2025+) vs legacy (2022)
-        new_format_inbox = self.export_path / "your_instagram_activity" / "messages" / "inbox"
+        new_format_inbox = (
+            self.export_path / "your_instagram_activity" / "messages" / "inbox"
+        )
         legacy_format_inbox = self.export_path / "messages" / "inbox"
 
         if new_format_inbox.exists():
@@ -57,147 +69,149 @@ class InstagramMessagesPreprocessor:
             self.messages_dir = new_format_inbox
             self.is_legacy_format = False
 
-        # Output directories
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_output_dir = output_base / "media"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
+        # Conversations outside the main inbox, such as those from non-followers
+        requests_dir = self.messages_dir.parent / "message_requests"
+        self.conversation_roots = [self.messages_dir]
+        if requests_dir.is_dir():
+            self.conversation_roots.append(requests_dir)
 
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = Path(final_output_dir) if final_output_dir else output_base
+        # No context merger needed - first occurrence wins
+        # (no accumulating fields like albums)
 
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="Instagram Messages",
-            export_directory=str(export_path),
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_conversations": 0,
+                "total_messages_with_media": 0,
+                "total_media_files": 0,
+                "media_copied": 0,
+                # Media present on disk but not referenced by any message metadata.
+                "orphaned_media_files": 0,
+                # Audio-only files, which a photo library cannot hold.
+                "voice_messages_skipped": 0,
+                "missing_files": 0,
+                "banned_files_skipped": 0,
+                "unique_files": 0,
+                "duplicate_files": 0,
+            }
         )
-
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-        
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
-        self.destination_lock = Lock()
-        self.dedup_lock = Lock()
-
-        # Content hash registry for deduplication
-        # Maps content_hash -> {filename, first_occurrence: {conversation_id, timestamp, sender}}
-        self.content_hashes: Dict[str, Dict] = {}
-
-        # Statistics
-        self.stats = {
-            "total_conversations": 0,
-            "total_messages_with_media": 0,
-            "total_media_files": 0,
-            "media_copied": 0,
-            "orphaned_files": 0,
-            "missing_files": 0,
-            "banned_files_skipped": 0,
-            "unique_files": 0,
-            "duplicate_files": 0,
-        }
-
-        # Log entries
-        self.log_entries = []
 
         # Deleted user counter
         self.deleted_user_counter = 0
         self.deleted_user_mapping = {}
 
-    def log_message(self, category: str, message: str, details: str = "") -> None:
-        """Add a log entry (thread-safe)"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {message}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
-
-    def save_log(self) -> None:
-        """Save log entries to log file"""
-        if not self.log_entries:
-            return
-
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Instagram Messages Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
-
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
-
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
-
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
+        # Track which files were referenced in messages
+        self._referenced_files: set = set()
+        # Every media file on disk, including names that repeat across conversations
+        self._media_paths: set = set()
 
     def validate_export(self) -> bool:
-        """Validate that export directory has required structure"""
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        """Validate that export directory has required structure."""
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.messages_dir.exists():
-            print(f"ERROR: Messages directory not found: {self.messages_dir}")
+        if not self.require_exists(self.messages_dir, label="Messages directory"):
             return False
 
         # Check if at least one conversation folder exists
-        conversation_folders = [d for d in self.messages_dir.iterdir() if d.is_dir()]
-        if not conversation_folders:
-            print(f"ERROR: No conversation folders found in {self.messages_dir}")
+        if not self.require_any_dirs(self.messages_dir, label="conversation"):
             return False
 
         return True
 
-    def _compute_file_hash(self, file_path: Path) -> str:
-        """Compute xxHash64 of file for deduplication.
+    def detect_username(self) -> DetectionResult:
+        """Detect export username using available sources.
 
-        Args:
-            file_path: Path to file
+        Priority:
+        1. personal_information.html - contains Instagram username
+        2. Directory name pattern (instagram-username-YYYYMMDD)
 
         Returns:
-            Hexadecimal hash digest
+            DetectionResult with username and source
         """
-        hasher = xxhash.xxh64()
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                hasher.update(chunk)
-        return hasher.hexdigest()
+
+        def detect_from_personal_info(path: Path) -> Optional[str]:
+            """Extract username from personal_information.html."""
+            # Try new format (2025+): personal_information/personal_information/
+            new_format_path = (
+                path
+                / "personal_information"
+                / "personal_information"
+                / "personal_information.html"
+            )
+            # Legacy format (2022): personal_information/
+            legacy_format_path = (
+                path / "personal_information" / "personal_information.html"
+            )
+
+            html_path = None
+            if new_format_path.exists():
+                html_path = new_format_path
+            elif legacy_format_path.exists():
+                html_path = legacy_format_path
+
+            if not html_path:
+                return None
+
+            try:
+                with open(html_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+
+                # Parse HTML to find Username field
+                # Pattern: <td...>Username<div><div>VALUE</div></div></td>
+                soup = BeautifulSoup(content, "html.parser")
+
+                # Find all td elements containing "Username"
+                for td in soup.find_all("td"):
+                    text = td.get_text()
+                    if text.startswith("Username"):
+                        # Extract the username value after "Username"
+                        username = text[len("Username") :].strip()
+                        if username:
+                            return username
+            except Exception:
+                return None
+
+            return None
+
+        def detect_from_dirname_instagram(path: Path) -> Optional[str]:
+            """Extract username from directory name."""
+            return detect_from_dirname(path, "instagram")
+
+        return resolve_username(
+            self.export_path,
+            [
+                ("personal_information.html", detect_from_personal_info),
+                ("dirname", detect_from_dirname_instagram),
+            ],
+        )
 
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
-        Convert timestamp string to ISO format
+        Convert timestamp string to canonical ISO 8601 format.
         Input formats:
           - New (2025+): "Sep 22, 2017 6:33 am"
           - Legacy (2022): "Sep 22, 2017, 6:33 AM" (extra comma after year)
-        Output format: "2017-09-22 06:33:00"
+        Output format: "2017-09-22T06:33:00Z"
         """
+        from common.text.parse import CANONICAL_TIMESTAMP_FORMAT
+
         # Try both timestamp formats (new format first, then legacy with comma)
         formats = [
-            "%b %d, %Y %I:%M %p",   # New format: "Sep 22, 2017 6:33 am"
+            "%b %d, %Y %I:%M %p",  # New format: "Sep 22, 2017 6:33 am"
             "%b %d, %Y, %I:%M %p",  # Legacy format: "Sep 22, 2017, 6:33 AM"
         ]
-        
+
         for fmt in formats:
             try:
-                dt = datetime.strptime(timestamp_str, fmt)
-                return dt.strftime("%Y-%m-%d %H:%M:%S")
+                dt_local = datetime.strptime(timestamp_str, fmt)
+                dt_utc = dt_local.replace(tzinfo=self._OFFICIAL_EXPORT_TZ).astimezone(
+                    timezone.utc
+                )
+                return dt_utc.strftime(CANONICAL_TIMESTAMP_FORMAT)
             except ValueError:
                 continue
-        
+
         # If all formats fail, log the error
         self.log_message(
             "TIMESTAMP_PARSE_ERROR",
@@ -252,18 +266,30 @@ class InstagramMessagesPreprocessor:
         media_paths = []
 
         try:
-            # Find all <a> tags with href containing "/photos/"
+            # Find all <a> tags with href containing photos/ or videos/
+            #
+            # Instagram exports commonly use relative paths like:
+            #   photos/photo_123.jpg
+            #   videos/video_456.mp4
+            # (no leading slash). Older code only matched "/photos/" which misses real exports.
             links = message_element.find_all("a", href=True)
             for link in links:
                 href = link.get("href", "")
-                if "/photos/" in href:
+                if "photos/" in href or "videos/" in href:
                     media_paths.append(href)
 
-            # Also check <img> tags with src containing "/photos/"
+            # Also check <img> tags with src containing photos/
             images = message_element.find_all("img", src=True)
             for img in images:
                 src = img.get("src", "")
-                if "/photos/" in src and src not in media_paths:
+                if "photos/" in src and src not in media_paths:
+                    media_paths.append(src)
+
+            # Also check <video> tags with src containing videos/
+            videos = message_element.find_all("video", src=True)
+            for video in videos:
+                src = video.get("src", "")
+                if "videos/" in src and src not in media_paths:
                     media_paths.append(src)
 
         except Exception as e:
@@ -275,10 +301,64 @@ class InstagramMessagesPreprocessor:
 
         return media_paths
 
-    def parse_html_file(self, html_path: Path, conversation_id: str) -> List[Dict]:
+    def extract_message_content(self, message_element) -> Optional[str]:
         """
-        Parse an HTML file and extract messages with media
-        Returns list of message dictionaries (only messages with media)
+        Extract message text content from the message element.
+
+        HTML structure:
+            <div class="_3-95 _a6-p">
+              <div>
+                <div></div>
+                <div>Message text here</div>
+                <div></div>
+                <div></div>
+              </div>
+            </div>
+
+        Returns:
+            Message text content, or None if no text found.
+        """
+        try:
+            # Find the content container
+            content_container = message_element.find("div", class_="_3-95 _a6-p")
+            if not content_container:
+                return None
+
+            # The content is inside nested divs - find direct text content
+            # Get all div children and look for ones with actual text
+            inner_div = content_container.find("div", recursive=False)
+            if not inner_div:
+                return None
+
+            # Look through child divs for text content
+            for child_div in inner_div.find_all("div", recursive=False):
+                text = child_div.get_text(strip=True)
+                if text:
+                    # Filter out reaction notifications
+                    if text.startswith("Reacted ") and " to your message" in text:
+                        continue
+                    # Filter out "Liked a message" notifications
+                    if text == "Liked a message":
+                        continue
+                    # Return the first meaningful text found
+                    return text
+
+            return None
+
+        except Exception as e:
+            self.log_message(
+                "CONTENT_EXTRACT_ERROR",
+                "Failed to extract message content",
+                str(e),
+            )
+            return None
+
+    def parse_html_file(self, html_path: Path, _conversation_id: str) -> List[Dict]:
+        """
+        Parse an HTML file and extract messages with media.
+        Returns list of message dictionaries (only messages with media).
+
+        Note: _conversation_id is accepted for API consistency but not used here.
         """
         messages = []
 
@@ -296,7 +376,9 @@ class InstagramMessagesPreprocessor:
                 # New format uses <h2>, legacy format uses <div> with same class
                 sender_elem = container.find("h2", class_="_3-95 _2pim _a6-h _a6-i")
                 if not sender_elem:
-                    sender_elem = container.find("div", class_="_3-95 _2pim _a6-h _a6-i")
+                    sender_elem = container.find(
+                        "div", class_="_3-95 _2pim _a6-h _a6-i"
+                    )
                 sender = sender_elem.get_text(strip=True) if sender_elem else "Unknown"
 
                 # Extract timestamp
@@ -312,6 +394,9 @@ class InstagramMessagesPreprocessor:
                 # Extract media paths
                 media_paths = self.extract_media_paths(container)
 
+                # Extract message content
+                content = self.extract_message_content(container)
+
                 # Only include messages with media
                 if media_paths:
                     message_data = {
@@ -319,16 +404,9 @@ class InstagramMessagesPreprocessor:
                         "timestamp": timestamp,
                         "timestamp_raw": timestamp_raw,
                         "media_paths": media_paths,
+                        "content": content,
                     }
-                    
-                    # Log constructed metadata
-                    logger.debug(f"Constructed metadata for message in {html_path.name}:")
-                    logger.debug(f"  Sender: {sender}")
-                    logger.debug(f"  Timestamp: {timestamp} (raw: {timestamp_raw})")
-                    logger.debug(f"  Media files: {len(media_paths)} file(s)")
-                    for media_path in media_paths:
-                        logger.debug(f"    - {media_path}")
-                    
+
                     messages.append(message_data)
 
         except Exception as e:
@@ -337,199 +415,295 @@ class InstagramMessagesPreprocessor:
                 f"Failed to parse {html_path.name}",
                 str(e),
             )
-            print(f"ERROR: Failed to parse {html_path.name}: {e}")
+            log.parse_error(html_path.name, e)
+
+        if messages:
+            media_refs = sum(len(m.get("media_paths", [])) for m in messages)
+            logger.debug(
+                "Parsed %s: messages_with_media=%d media_refs=%d",
+                html_path.name,
+                len(messages),
+                media_refs,
+            )
 
         return messages
 
+    def _iter_conversation_dirs(self, sorted_: bool = False) -> Iterator[Path]:
+        """Yield conversation folders from the inbox and message requests."""
+        for root in self.conversation_roots:
+            yield from iter_subdirs(
+                root,
+                banned_filter=self.banned_filter,
+                skip_hidden=True,
+                sorted_=sorted_,
+            )
+
     def scan_conversations(self) -> List[Tuple[str, Path]]:
         """
-        Scan messages/inbox directory for all conversation folders
-        Returns list of (conversation_id, html_path) tuples
+        Scan the inbox and message requests for all conversation folders.
+
+        Returns list of (conversation_id, html_path) tuples.
+
+        Uses shared iter_subdirs utility for consistent directory scanning
+        with automatic hidden file and banned pattern filtering.
         """
         conversations = []
 
-        try:
-            # Get all subdirectories
-            import os
-            with os.scandir(self.messages_dir) as entries:
-                for entry in sorted(entries, key=lambda e: e.name):
-                    if not entry.is_dir():
-                        continue
-
-                    conv_dir = Path(entry.path)
-
-                    # Skip banned directories
-                    if self.banned_filter.is_banned(conv_dir):
-                        self.log_message(
-                            "BANNED_DIRECTORY",
-                            f"Skipping banned directory: {entry.name}",
-                        )
-                        with self.stats_lock:
-                            self.stats["banned_files_skipped"] += 1
-                        continue
-
-                    conversation_id = entry.name
-                    html_path = conv_dir / "message_1.html"
-
-                    if html_path.exists():
-                        conversations.append((conversation_id, html_path))
-                    else:
-                        self.log_message(
-                            "MISSING_HTML",
-                            f"No message_1.html found in {conversation_id}",
-                        )
-
-        except Exception as e:
-            self.log_message(
-                "SCAN_ERROR",
-                "Failed to scan conversation folders",
-                str(e),
+        for conv_dir in self._iter_conversation_dirs(sorted_=True):
+            conversation_id = conv_dir.name
+            # Long conversations are split into message_1.html, message_2.html, ...
+            html_paths = sorted(
+                conv_dir.glob("message_*.html"), key=lambda p: (len(p.name), p.name)
             )
-            logger.error(f"Failed to scan conversations: {e}")
+
+            if html_paths:
+                conversations.extend((conversation_id, p) for p in html_paths)
+            else:
+                self.log_message(
+                    "MISSING_HTML",
+                    f"No message_*.html found in {conversation_id}",
+                )
 
         return conversations
 
     def build_file_catalog(self) -> Dict[str, Path]:
         """
-        Scan all photos directories and build catalog mapping filename -> full source path
+        Scan all photos directories and build catalog mapping filename -> full source path.
+
         Returns: Dict[filename, source_path]
+
+        Uses shared scanner utilities for consistent filtering.
         """
         catalog = {}
 
         if not self.messages_dir.exists():
             return catalog
 
-        print("\nScanning media directories...")
+        log.logger.info("Scanning media directories...")
 
-        # Recursively find all media files in photos directories
-        import os
-        with os.scandir(self.messages_dir) as entries:
-            for entry in entries:
-                if not entry.is_dir():
+        # Scan conversation directories
+        for conv_dir in self._iter_conversation_dirs():
+            self._report_voice_messages(conv_dir / "audio")
+
+            # Instagram Messages exports store media under both photos/ and videos/
+            for media_subdir_name in ("photos", "videos"):
+                media_dir = conv_dir / media_subdir_name
+                if not media_dir.exists():
                     continue
 
-                conv_dir = Path(entry.path)
+                # Use iter_media_files for recursive media scanning
+                for file_path in iter_media_files(
+                    media_dir,
+                    banned_filter=self.banned_filter,
+                    skip_hidden=True,
+                    skip_overlays=False,  # Instagram doesn't have overlay concept
+                    skip_thumbnails=False,  # Instagram doesn't have thumbnail files
+                    recursive=True,
+                ):
+                    filename = file_path.name
 
-                # Skip banned directories
-                if self.banned_filter.is_banned(conv_dir):
-                    continue
+                    # Map filename to source path
+                    if filename in catalog:
+                        self.log_message(
+                            "DUPLICATE_FILENAME",
+                            f"Duplicate filename found: {filename}",
+                            f"Previous: {catalog[filename]}, New: {file_path}",
+                        )
+                    catalog[filename] = file_path
+                    self._media_paths.add(file_path)
+                    self.stats["total_media_files"] += 1
 
-                photos_dir = conv_dir / "photos"
-                if not photos_dir.exists():
-                    continue
-
-                for file_path in photos_dir.rglob("*"):
-                    if file_path.is_file():
-                        # Skip banned files
-                        if self.banned_filter.is_banned(file_path):
-                            self.log_message(
-                                "BANNED_FILE",
-                                f"Skipping banned file: {file_path.name}",
-                            )
-                            self.stats["banned_files_skipped"] += 1
-                            continue
-
-                        filename = file_path.name
-
-                        # Map filename to source path
-                        if filename in catalog:
-                            self.log_message(
-                                "DUPLICATE_FILENAME",
-                                f"Duplicate filename found: {filename}",
-                                f"Previous: {catalog[filename]}, New: {file_path}",
-                            )
-                        catalog[filename] = file_path
-                        self.stats["total_media_files"] += 1
-
-        logger.info(f"   Found {len(catalog)} media files")
+        log.found_files(len(catalog), "media")
+        if self.stats["voice_messages_skipped"]:
+            log.logger.warning(
+                "Skipped %d voice messages (audio only); copies are in issues/",
+                self.stats["voice_messages_skipped"],
+            )
 
         return catalog
+
+    def _report_voice_messages(self, audio_dir: Path) -> None:
+        """Record voice messages, which are left out of the processed media.
+
+        Instagram saves some of them as .mp4 files without a picture.
+        """
+        if not audio_dir.is_dir():
+            return
+
+        for file_path in iter_media_files(
+            audio_dir,
+            banned_filter=self.banned_filter,
+            extensions=ALL_EXTENSIONS,
+            skip_overlays=False,
+            skip_thumbnails=False,
+        ):
+            self.stats["voice_messages_skipped"] += 1
+            self.failure_tracker.add_orphaned_media(
+                media_path=file_path,
+                reason="Voice message: audio files are not processed",
+                context={"original_location": str(file_path)},
+            )
+
+    def _process_single_conversation(
+        self, conversation_tuple: Tuple[str, Path]
+    ) -> Optional[Dict]:
+        """
+        Process a single conversation (used by multithreaded processing)
+
+        Args:
+            conversation_tuple: Tuple of (conversation_id, html_path)
+
+        Returns:
+            Conversation data dict or None if conversation has no media messages
+        """
+        conversation_id, html_path = conversation_tuple
+
+        # Extract conversation title
+        conversation_title = self.extract_conversation_title(html_path, conversation_id)
+
+        # Parse messages from HTML
+        messages = self.parse_html_file(html_path, conversation_id)
+
+        # Only include conversations that have messages with media
+        if messages:
+            with self.stats_lock:
+                self.stats["total_messages_with_media"] += len(messages)
+
+            conversation_data = {
+                "conversation_id": conversation_id,
+                "conversation_title": conversation_title,
+                "messages": messages,
+            }
+            return conversation_data
+
+        return None
+
+    def create_metadata(self) -> List[Dict]:
+        """
+        Main processing: scan conversations and parse HTML files
+        Returns list of all conversations with messages (multithreaded)
+        """
+        all_conversations = []
+
+        log.logger.info("Processing conversation files...")
+
+        # Scan all conversation folders
+        conversation_list = self.scan_conversations()
+        log.found_items(len(conversation_list), "conversations")
+
+        log.logger.info(
+            "Processing %d conversations (using %d threads)...",
+            len(conversation_list),
+            self.threads,
+        )
+
+        def on_conversation_error(tid: Any, e: Exception) -> None:
+            self.log_message(
+                "CONVERSATION_PROCESSING_ERROR",
+                f"Failed to process conversation {tid}",
+                str(e),
+            )
+            log.logger.error("Failed to process conversation %s: %s", tid, e)
+
+        # Process conversations in parallel
+        all_conversations = process_parallel_threaded(
+            tasks=conversation_list,
+            worker_fn=self._process_single_conversation,
+            threads=self.threads,
+            phase=PHASE_PREPROCESS,
+            description="Parsing conversations",
+            task_id_fn=lambda t: t[0],  # conversation_id
+            on_error=on_conversation_error,
+        )
+
+        # Join the pages of conversations that are split over several HTML files
+        by_id: Dict[str, Dict] = {}
+        for page in all_conversations:
+            conversation = by_id.setdefault(page["conversation_id"], page)
+            if conversation is not page:
+                conversation["messages"].extend(page["messages"])
+        all_conversations = list(by_id.values())
+
+        with self.stats_lock:
+            self.stats["total_conversations"] = len(all_conversations)
+
+        log.logger.info(
+            "   Processed %d conversations with media",
+            self.stats["total_conversations"],
+        )
+        log.logger.info(
+            "   Found %d messages with media", self.stats["total_messages_with_media"]
+        )
+
+        return all_conversations
+
+    def _find_media(
+        self, conversation_id: str, media_path: str, file_catalog: Dict[str, Path]
+    ) -> Optional[Path]:
+        """Find the file a message refers to.
+
+        Names can repeat in different conversations, so the exact path and the
+        message's own conversation are tried before the name alone.
+        """
+        for candidate in (
+            self.export_path / media_path,
+            *(root / conversation_id / media_path for root in self.conversation_roots),
+        ):
+            if candidate in self._media_paths:
+                return candidate
+        return file_catalog.get(Path(media_path).name)
 
     def copy_media_files(
         self, conversations: List[Dict], file_catalog: Dict[str, Path]
     ) -> None:
-        """Copy media files referenced in metadata to output directory.
+        """Hash media files and build metadata with source_path.
 
-        Implements content-based deduplication using xxHash64. Files with
-        identical content are only copied once, with subsequent references
-        pointing to the same file.
+        Uses batch hash_with_dedup for content-based deduplication.
         """
-        # Create output media directory
-        self.media_output_dir.mkdir(parents=True, exist_ok=True)
 
-        print("\nCopying media files (with deduplication)...")
+        logger.info("Copying media files (with deduplication)...")
 
-        matched_files = set()
+        # Collect all copy tasks from all conversations
+        copy_tasks: List[CopyTask] = []
+        # Map source_path -> list of (conversation, message) for updating later
+        path_to_messages: Dict[str, List[Tuple[Dict, Dict, str]]] = {}
 
         for conversation in conversations:
             for message in conversation["messages"]:
                 media_paths = message.get("media_paths", [])
-                copied_files = []
 
                 for media_path in media_paths:
                     # Extract filename from path
                     filename = Path(media_path).name
 
-                    if filename in file_catalog:
-                        source_path = file_catalog[filename]
+                    source_path = self._find_media(
+                        conversation["conversation_id"], media_path, file_catalog
+                    )
 
-                        # Compute content hash for deduplication
-                        try:
-                            content_hash = self._compute_file_hash(source_path)
-                        except Exception as e:
-                            logger.warning(f"Failed to hash {source_path}: {e}")
-                            # Fall back to copying without deduplication
-                            dest_path = self.media_output_dir / filename
-                            try:
-                                shutil.copy2(source_path, dest_path)
-                                copied_files.append(filename)
-                                matched_files.add(filename)
-                                self.stats["media_copied"] += 1
-                                self.stats["unique_files"] += 1
-                            except Exception as copy_err:
-                                self.log_message(
-                                    "COPY_ERROR",
-                                    f"Failed to copy {filename}",
-                                    str(copy_err),
-                                )
-                                print(f"ERROR: Failed to copy {filename}: {copy_err}")
-                            continue
+                    if source_path is not None:
+                        self._referenced_files.add(source_path)
 
-                        # Check for duplicate using content hash
-                        with self.dedup_lock:
-                            if content_hash in self.content_hashes:
-                                # Duplicate found - use existing file
-                                existing_info = self.content_hashes[content_hash]
-                                existing_filename = existing_info["filename"]
-                                copied_files.append(existing_filename)
-                                matched_files.add(filename)
-                                self.stats["duplicate_files"] += 1
-                            else:
-                                # New unique file - copy and register it
-                                dest_path = self.media_output_dir / filename
-                                try:
-                                    shutil.copy2(source_path, dest_path)
-                                    copied_files.append(filename)
-                                    matched_files.add(filename)
-                                    self.stats["media_copied"] += 1
-                                    self.stats["unique_files"] += 1
+                        # Create copy task with context
+                        context = {
+                            "conversation_id": conversation["conversation_id"],
+                            "timestamp": message.get("timestamp"),
+                            "sender": message.get("sender"),
+                        }
+                        copy_tasks.append(
+                            CopyTask(
+                                source_path=source_path,
+                                dest_filename=filename,
+                                context=context,
+                            )
+                        )
 
-                                    # Register in hash registry
-                                    self.content_hashes[content_hash] = {
-                                        "filename": filename,
-                                        "first_occurrence": {
-                                            "conversation_id": conversation["conversation_id"],
-                                            "timestamp": message.get("timestamp"),
-                                            "sender": message.get("sender"),
-                                        },
-                                    }
-                                except Exception as e:
-                                    self.log_message(
-                                        "COPY_ERROR",
-                                        f"Failed to copy {filename}",
-                                        str(e),
-                                    )
-                                    print(f"ERROR: Failed to copy {filename}: {e}")
+                        # Track for updating message later
+                        path_key = str(source_path)
+                        if path_key not in path_to_messages:
+                            path_to_messages[path_key] = []
+                        path_to_messages[path_key].append(
+                            (conversation, message, media_path)
+                        )
                     else:
                         self.log_message(
                             "MISSING_FILE",
@@ -542,7 +716,9 @@ class InstagramMessagesPreprocessor:
                         self.failure_tracker.add_orphaned_metadata(
                             metadata_entry={
                                 "conversation_id": conversation["conversation_id"],
-                                "conversation_title": conversation["conversation_title"],
+                                "conversation_title": conversation[
+                                    "conversation_title"
+                                ],
                                 "media_path": media_path,
                                 "message_timestamp": message.get("timestamp"),
                                 "sender": message.get("sender"),
@@ -553,22 +729,55 @@ class InstagramMessagesPreprocessor:
                             },
                         )
 
-                # Update message with just filenames (not full paths)
-                message["media_files"] = copied_files
-                # Remove media_paths as it's no longer needed
-                del message["media_paths"]
+        # Execute batch hash with deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        if copy_tasks:
+            results = self.hash_with_dedup(copy_tasks)
 
-        # Report orphaned files (in filesystem but not referenced in HTML)
-        orphaned = set(file_catalog.keys()) - matched_files
-        self.stats["orphaned_files"] = len(orphaned)
-        for filename in orphaned:
+            # Update messages with filenames and source paths
+            for task in copy_tasks:
+                result = results.get(task.source_path)
+                if result:
+                    path_key = str(task.source_path)
+                    if path_key in path_to_messages:
+                        for conv, msg, media_path in path_to_messages[path_key]:
+                            # Replace media_path with dest_filename and source_path in message
+                            if "media_files" not in msg:
+                                msg["media_files"] = []
+                            if "source_paths" not in msg:
+                                msg["source_paths"] = {}
+                            if result.dest_filename not in msg["media_files"]:
+                                msg["media_files"].append(result.dest_filename)
+                                msg["source_paths"][result.dest_filename] = str(
+                                    result.source_path
+                                )
+
+            # Update stats
+            unique_files = sum(1 for r in results.values() if not r.is_duplicate)
+            duplicate_files = sum(1 for r in results.values() if r.is_duplicate)
+            self.stats["media_copied"] = len(copy_tasks)
+            self.stats["unique_files"] = unique_files
+            self.stats["duplicate_files"] = duplicate_files
+
+        # Clean up media_paths from messages (no longer needed)
+        for conversation in conversations:
+            for message in conversation["messages"]:
+                if "media_paths" in message:
+                    del message["media_paths"]
+
+        # Report orphaned media files (media on disk but not referenced in HTML metadata)
+        orphaned = (
+            self._media_paths | set(file_catalog.values())
+        ) - self._referenced_files
+        self.stats["orphaned_media_files"] = len(orphaned)
+        for source_path in sorted(orphaned):
             self.log_message(
-                "ORPHANED_FILE",
-                f"File in filesystem not referenced in any HTML: {filename}",
+                "ORPHANED_MEDIA",
+                "Media file on disk not referenced in any HTML metadata: "
+                f"{source_path.name}",
             )
 
             # Track orphaned media
-            source_path = file_catalog[filename]
             self.failure_tracker.add_orphaned_media(
                 media_path=source_path,
                 reason="No matching metadata found",
@@ -577,159 +786,53 @@ class InstagramMessagesPreprocessor:
                 },
             )
 
-        logger.info(f"   Copied {self.stats['media_copied']} files")
-        print(f"   Unique files copied: {self.stats['unique_files']}")
-        print(f"   Duplicates skipped: {self.stats['duplicate_files']}")
-        print(f"   Missing files: {self.stats['missing_files']}")
-        print(f"   Orphaned files: {self.stats['orphaned_files']}")
-
-    def _process_single_conversation(self, conversation_tuple: Tuple[str, Path]) -> Optional[Dict]:
-        """
-        Process a single conversation (used by multithreaded processing)
-        
-        Args:
-            conversation_tuple: Tuple of (conversation_id, html_path)
-            
-        Returns:
-            Conversation data dict or None if conversation has no media messages
-        """
-        conversation_id, html_path = conversation_tuple
-        
-        # Extract conversation title
-        conversation_title = self.extract_conversation_title(
-            html_path, conversation_id
+        log.logger.info("   Copied %d files", self.stats["media_copied"])
+        log.logger.info("   Unique files copied: %d", self.stats["unique_files"])
+        log.logger.info("   Duplicates skipped: %d", self.stats["duplicate_files"])
+        log.logger.info("   Missing files: %d", self.stats["missing_files"])
+        log.logger.info(
+            "   Orphaned media files: %d", self.stats["orphaned_media_files"]
         )
 
-        # Parse messages from HTML
-        messages = self.parse_html_file(html_path, conversation_id)
+    def get_content_key(self) -> str:
+        """Return the content key for Instagram Messages metadata."""
+        return "conversations"
 
-        # Only include conversations that have messages with media
-        if messages:
-            with self.stats_lock:
-                self.stats["total_messages_with_media"] += len(messages)
-            
-            conversation_data = {
-                "conversation_id": conversation_id,
-                "conversation_title": conversation_title,
-                "messages": messages,
-            }
-            return conversation_data
-        
-        return None
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Instagram Messages."""
+        return "Instagram"
 
-    def create_metadata(self) -> List[Dict]:
-        """
-        Main processing: scan conversations and parse HTML files
-        Returns list of all conversations with messages (multithreaded)
-        """
-        all_conversations = []
-
-        print("\nProcessing conversation files...")
-
-        # Scan all conversation folders
-        conversation_list = self.scan_conversations()
-        logger.info(f"   Found {len(conversation_list)} conversations")
-
-        print(f"Processing {len(conversation_list)} conversations (using {self.workers} workers)...")
-
-        # Process conversations in parallel
-        with ThreadPoolExecutor(max_workers=self.workers) as executor:
-            # Submit all conversation processing tasks
-            future_to_conversation = {
-                executor.submit(self._process_single_conversation, conv_tuple): conv_tuple[0]
-                for conv_tuple in conversation_list
-            }
-            
-            # Collect results as they complete
-            for future in futures_progress(future_to_conversation, PHASE_PREPROCESS, "Parsing conversations", unit="conv"):
-                conversation_id = future_to_conversation[future]
-                try:
-                    conversation_data = future.result()
-                    if conversation_data:
-                        all_conversations.append(conversation_data)
-                except Exception as e:
-                    self.log_message(
-                        "CONVERSATION_PROCESSING_ERROR",
-                        f"Failed to process conversation {conversation_id}",
-                        str(e),
-                    )
-                    logger.error(f"Failed to process conversation {conversation_id}: {e}")
-
-        with self.stats_lock:
-            self.stats["total_conversations"] = len(all_conversations)
-
-        print(
-            f"   Processed {self.stats['total_conversations']} conversations with media"
-        )
-        logger.info(f"   Found {self.stats['total_messages_with_media']} messages with media")
-
-        return all_conversations
-
-    def save_metadata(self, conversations: List[Dict]) -> None:
-        """Save cleaned metadata to metadata.json"""
-        try:
-            # Add export info
-            output = {
-                "export_info": {
-                    "export_path": str(self.export_path),
-                    "export_name": self.export_path.name,
-                    "processed_date": datetime.now().isoformat(),
-                    "total_conversations": self.stats["total_conversations"],
-                    "total_messages_with_media": self.stats[
-                        "total_messages_with_media"
-                    ],
-                    "total_media_files": self.stats["media_copied"],
-                    "unique_files": self.stats["unique_files"],
-                    "duplicate_files": self.stats["duplicate_files"],
-                },
-                "conversations": conversations,
-            }
-
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(output, f, indent=2, ensure_ascii=False)
-
-            print(f"\nSUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+    @staticmethod
+    def get_service() -> str:
+        """Return the service identifier for Instagram Messages."""
+        return "messages"
 
     def print_statistics(self) -> None:
-        """Print processing statistics"""
-        print("\n" + "=" * 70)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 70)
-        print(
-            f"Total conversations processed:    {self.stats['total_conversations']:>6}"
-        )
-        print(
-            f"Total messages with media:        {self.stats['total_messages_with_media']:>6}"
-        )
-        print(f"Total media files found:          {self.stats['total_media_files']:>6}")
-        print(f"Media files copied:               {self.stats['media_copied']:>6}")
-        print(f"Missing files:                    {self.stats['missing_files']:>6}")
-        print(f"Orphaned files:                   {self.stats['orphaned_files']:>6}")
-        print(
-            f"Banned files skipped:             {self.stats['banned_files_skipped']:>6}"
-        )
-        print("=" * 70)
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Conversations": self.stats["total_conversations"],
+            "Messages with media": self.stats["total_messages_with_media"],
+            "Media files found": self.stats["total_media_files"],
+            "Files copied": self.stats["media_copied"],
+            "Missing files": self.stats["missing_files"],
+            "Orphaned media files": self.stats["orphaned_media_files"],
+            "Voice messages skipped": self.stats["voice_messages_skipped"],
+            "Unique files": self.stats["unique_files"],
+            "Duplicates avoided": self.stats["duplicate_files"],
+            "Banned skipped": self.stats["banned_files_skipped"],
+        }
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-        # Deduplication summary
-        if self.stats["unique_files"] > 0 or self.stats["duplicate_files"] > 0:
-            print("\nDEDUPLICATION SUMMARY:")
-            print(f"  Unique media files:             {self.stats['unique_files']:>6}")
-            print(f"  Duplicate instances avoided:    {self.stats['duplicate_files']:>6}")
-            print("=" * 70)
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-    def process(self) -> None:
-        """Main processing pipeline"""
-        logger.info("Starting Instagram Messages Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+        Processes all conversations, matching media files to messages
+        and performing deduplication.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
-
+        Returns:
+            True if processing succeeded, False otherwise
+        """
         # Build file catalog
         file_catalog = self.build_file_catalog()
 
@@ -740,68 +843,15 @@ class InstagramMessagesPreprocessor:
         self.copy_media_files(conversations, file_catalog)
 
         # Save metadata
-        self.save_metadata(conversations)
+        self.save_metadata(
+            conversations,
+            extra_export_info={
+                "total_conversations": self.stats["total_conversations"],
+                "total_messages_with_media": self.stats["total_messages_with_media"],
+                "total_media_files": self.stats["media_copied"],
+                "unique_files": self.stats["unique_files"],
+                "duplicate_files": self.stats["duplicate_files"],
+            },
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures (copy orphaned files, generate report)
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point"""
-    parser = argparse.ArgumentParser(
-        description="Preprocess Instagram messages export: organize media and create cleaned metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ and metadata.json in export directory)
-  python modules/preprocess_files.py instagram-username-2025-10-07
-
-  # Process to a separate output directory
-  python modules/preprocess_files.py instagram-username-2025-10-07 -o processed/
-  
-  # Process with custom number of workers
-  python modules/preprocess_files.py instagram-username-2025-10-07 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Instagram export directory (contains your_instagram_activity/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = InstagramMessagesPreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
+        return True

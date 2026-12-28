@@ -1,0 +1,30 @@
+{
+  "name": "Project Team",
+  "members": [
+    {
+      "name": "Alex Rivera",
+      "email": "alexrivera@example.com",
+      "user_type": "Human"
+    },
+    {
+      "name": "Casey Nguyen",
+      "email": "casey_nguyen@example.com",
+      "user_type": "Human"
+    },
+    {
+      "name": "Morgan Ellis",
+      "email": "morgan_ellis@example.com",
+      "user_type": "Human"
+    },
+    {
+      "name": "Taylor Brooks",
+      "email": "taylor_brooks@example.com",
+      "user_type": "Human"
+    },
+    {
+      "name": "Riley Okafor",
+      "email": "riley_okafor@example.com",
+      "user_type": "Human"
+    }
+  ]
+}

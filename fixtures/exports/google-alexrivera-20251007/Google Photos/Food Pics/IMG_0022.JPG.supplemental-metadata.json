@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0022.JPG",
+  "description": "",
+  "imageViews": "31",
+  "creationTime": {
+    "timestamp": "1645766631",
+    "formatted": "Feb 25, 2022, 5:23:51 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1645759431",
+    "formatted": "Feb 25, 2022, 3:23:51 AM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1Qipk6Ye6S5hXc7SavDZ2Va44Xkuj4ey3y7-4FvSAPB7T5neF_7q7aUaxC5z8w5_",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

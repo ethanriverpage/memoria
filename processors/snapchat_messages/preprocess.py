@@ -2,188 +2,156 @@
 """
 Snapchat Export Preprocessor
 
-Organizes Snapchat export files and creates cleaned metadata:
-- Moves media files to media/ folder
-- Moves overlay files to overlays/ folder
-- Creates metadata.json with essential information
+Preprocesses Snapchat export files with hash-only deduplication:
+- Hashes media files and builds source_path references (no file copying)
+- Matches overlays to videos by timestamp, storing overlay_source_path
+- Creates metadata.json with conversation context and source_path entries
+- Records ambiguous overlay cases for processor materialization into issues/
 """
 
 import json
 import logging
-import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 import re
-import sys
-import argparse
-from threading import Lock
-import multiprocessing
-import xxhash
 
-from common.filter_banned_files import BannedFilesFilter
-from common.failure_tracker import FailureTracker
+from common.detection import DetectionResult
+from common.files.scanner import iter_files
+from common.files.types import ALL_MEDIA_EXTENSIONS, MediaType, get_media_type
+from common.output.logging import get_processor_logger
+from common.output.summary import print_preprocessing_stats
+from common.preprocess.context_mergers import merge_snapchat_context
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
-class SnapchatPreprocessor:
+class SnapchatMessagesPreprocessor(PreprocessorBase):
     """Preprocesses Snapchat export by organizing files and cleaning metadata"""
 
     def __init__(
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
         username_override: Optional[str] = None,
     ):
-        self.export_path = Path(export_path)
+        super().__init__(
+            processor_name="Snapchat Messages",
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
+
         self.chat_media_dir = self.export_path / "chat_media"
         self.json_dir = self.export_path / "json"
         self.chat_history_file = self.json_dir / "chat_history.json"
-        
+
         # Store username override for consolidated exports
         self.username_override = username_override
 
-        # Output directories - use output_dir if specified, otherwise use export_path
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_dir = output_base / "media"
-        self.overlays_dir = output_base / "overlays"
-        self.needs_matching_dir = output_base / "needs_matching"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
+        # Set up context merger for message accumulation
+        self.set_context_merger(merge_snapchat_context)
 
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = Path(final_output_dir) if final_output_dir else output_base
-
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="Snapchat Messages",
-            export_directory=str(export_path),
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_files": 0,
+                "media_files": 0,
+                "overlay_files": 0,
+                "thumbnail_files": 0,
+                "system_files": 0,
+                "banned_files": 0,
+                "skipped_files": 0,
+                "conversations": 0,
+                "messages": 0,
+                "media_messages": 0,
+                "duplicate_files": 0,
+                "deduplicated_files": 0,
+            }
         )
-
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-        
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
-        self.destination_lock = Lock()
-        self.hash_lock = Lock()
-
-        # Statistics
-        self.stats = {
-            "total_files": 0,
-            "media_files": 0,
-            "overlay_files": 0,
-            "thumbnail_files": 0,
-            "system_files": 0,
-            "banned_files": 0,
-            "skipped_files": 0,
-            "conversations": 0,
-            "messages": 0,
-            "media_messages": 0,
-            "duplicate_files": 0,
-            "deduplicated_files": 0,
-        }
-
-        # Log entries for unmatched files
-        self.log_entries = []
-        
-        # Track file hashes for deduplication across conversations
-        # Maps hash -> {"filename": str, "messages": [Dict], "overlay_file": str}
-        self.file_hashes = {}
 
     def log_failure(
         self, category: str, filename: str, reason: str, details: str = ""
     ) -> None:
         """Add a log entry for a file that failed to match (thread-safe)"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {filename}"
+        message = filename
         if reason:
-            entry += f" - {reason}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
+            message += f" - {reason}"
+        self.log_message(category, message, details)
 
-    def save_log(self) -> None:
-        """Save log entries to log file"""
-        if not self.log_entries:
-            return
+    def detect_username(self) -> DetectionResult:
+        """Detect export username from directory name or chat history.
 
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Snapchat Export Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
+        Returns:
+            DetectionResult with username and source
+        """
+        # Use override if provided (for consolidated exports)
+        if self.username_override:
+            return DetectionResult(username=self.username_override, source="override")
 
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
+        # From directory name using regex
+        dir_name = self.export_path.name
+        match = re.match(r"snapchat-(.+?)-\d{4}-?\d{2}-?\d{2}", dir_name)
+        if match:
+            return DetectionResult(username=match.group(1), source="directory_name")
 
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
-
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
+        return DetectionResult(username="unknown", source="none")
 
     def validate_export(self) -> bool:
-        """Validate that export directory has required structure"""
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        """Validate that export directory has required structure."""
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.chat_media_dir.exists():
-            print(f"ERROR: chat_media directory not found: {self.chat_media_dir}")
+        if not self.require_exists(self.chat_media_dir, label="chat_media directory"):
             return False
 
-        if not self.chat_history_file.exists():
-            print(f"ERROR: chat_history.json not found: {self.chat_history_file}")
+        if not self.require_exists(self.chat_history_file, label="chat_history.json"):
             return False
 
         return True
 
-    def load_chat_history(self) -> Dict:
-        """Load and parse chat_history.json"""
+    def load_chat_history(self) -> Optional[Dict]:
+        """Load and parse chat_history.json.
+
+        Returns:
+            Chat history dict, or None if loading fails
+        """
         try:
             with open(self.chat_history_file, "r", encoding="utf-8") as f:
                 chat_history = json.load(f)
 
-            print("SUCCESS: Loaded chat_history.json")
+            logger.info("Loaded chat_history.json")
             return chat_history
         except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse chat_history.json: {e}")
-            sys.exit(1)
-        except Exception as e:
-            print(f"ERROR: Error loading chat_history.json: {e}")
-            sys.exit(1)
+            logger.error("Failed to parse chat_history.json: %s", e)
+            return None
+        except OSError as e:
+            logger.error("Error loading chat_history.json: %s", e)
+            return None
 
     def extract_username(self, chat_history: Dict) -> str:
         """Extract exporter's username from directory name or chat history"""
         # Use override if provided (for consolidated exports)
         if self.username_override:
-            print(f"SUCCESS: Using username from parent directory: {self.username_override}")
+            logger.info(
+                "Using username from parent directory: %s", self.username_override
+            )
             return self.username_override
-        
+
         # Method 1: From directory name using regex to handle both date formats
         dir_name = self.export_path.name
         # Pattern: snapchat-{username}-YYYY-MM-DD or snapchat-{username}-YYYYMMDD
         match = re.match(r"snapchat-(.+?)-\d{4}-?\d{2}-?\d{2}", dir_name)
         if match:
             username = match.group(1)
-            print(f"SUCCESS: Extracted username from directory: {username}")
+            logger.info("Extracted username from directory: %s", username)
             return username
 
         # Method 2: Find messages where IsSender is True
@@ -191,10 +159,10 @@ class SnapchatPreprocessor:
             for message in messages:
                 if message.get("IsSender", False):
                     username = message["From"]
-                    print(f"SUCCESS: Extracted username from IsSender: {username}")
+                    logger.info("Extracted username from IsSender: %s", username)
                     return username
 
-        print("WARNING: Could not extract username")
+        logger.warning("Could not extract username")
         return "unknown"
 
     def classify_file(self, filename: str) -> str:
@@ -270,28 +238,6 @@ class SnapchatPreprocessor:
             return match.group(1)
         return None
 
-    def get_media_type(self, filename: str) -> str:
-        """Determine if file is image or video based on extension - use common utility"""
-        from common.utils import get_media_type as common_get_media_type
-        result = common_get_media_type(filename)
-        return result if result else "unknown"
-
-    def _compute_file_hash(self, file_path: Path) -> str:
-        """
-        Compute xxHash64 of file for deduplication (fast, non-cryptographic)
-        
-        Args:
-            file_path: Path to file to hash
-            
-        Returns:
-            str: Hexadecimal hash digest
-        """
-        hasher = xxhash.xxh64()
-        with open(file_path, 'rb') as f:
-            for chunk in iter(lambda: f.read(65536), b''):  # 64KB chunks
-                hasher.update(chunk)
-        return hasher.hexdigest()
-
     def classify_conversation(
         self, conversation_id: str, messages: List[Dict]
     ) -> Tuple[str, Optional[str]]:
@@ -315,114 +261,90 @@ class SnapchatPreprocessor:
 
         return "dm", None
 
-    def clean_message_metadata(
-        self,
-        message: Dict,
-        conversation_id: str,
-        conversation_type: str,
-        conversation_title: Optional[str],
-    ) -> Dict:
-        """Extract and clean essential metadata from message"""
-        cleaned = {
-            "conversation_id": conversation_id,
-            "conversation_type": conversation_type,
-            "conversation_title": conversation_title,
-            "sender": message.get("From", ""),
-            "media_type": message.get("Media Type", ""),
-            "created": message.get("Created", ""),
-            "content": message.get("Content", ""),
-            "is_sender": message.get("IsSender", False),
-            "media_id": message.get("Media IDs", ""),
-        }
-
-        return cleaned
-
     def build_file_catalog(self) -> Dict[str, Dict]:
         """
-        Scan chat_media directory and build catalog of files
+        Scan chat_media directory and build catalog of files.
 
         Returns: Dict mapping filename -> file metadata
+
+        Uses shared iter_files utility for consistent file scanning
+        with automatic hidden file and banned pattern filtering.
         """
         catalog = {}
 
-        import os
-        with os.scandir(self.chat_media_dir) as entries:
-            for entry in entries:
-                if not entry.is_file():
-                    continue
+        # Use shared scanner for consistent filtering of hidden and banned files
+        for file_path in iter_files(
+            self.chat_media_dir,
+            banned_filter=self.banned_filter,
+            extensions=None,  # Accept all files, classify below
+            skip_hidden=True,
+        ):
+            self.stats["total_files"] += 1
+            filename = file_path.name
 
-                file_path = Path(entry.path)
-                self.stats["total_files"] += 1
-                filename = entry.name
+            file_type = self.classify_file(filename)
 
-                # Check if file is banned (NAS system files, etc.)
-                if self.banned_filter.is_banned(file_path):
-                    self.stats["banned_files"] += 1
-                    self.log_failure(
-                        "BANNED_FILE",
-                        filename,
-                        "File matches banned pattern (NAS/system file)",
-                        f"Patterns: {', '.join(self.banned_filter.get_patterns())}",
+            if file_type == "system":
+                self.stats["system_files"] += 1
+                continue
+
+            if file_type == "thumbnail":
+                self.stats["thumbnail_files"] += 1
+                continue
+
+            if file_type == "unknown":
+                self.stats["skipped_files"] += 1
+                self.log_failure(
+                    "UNKNOWN_FILE", filename, "File type could not be determined"
+                )
+                logger.warning("Unknown file type: %s", filename)
+                if file_path.suffix.lower() in ALL_MEDIA_EXTENSIONS:
+                    self.failure_tracker.add_orphaned_media(
+                        media_path=file_path,
+                        reason="Unrecognized filename",
+                        context={"original_location": str(file_path)},
                     )
-                    continue
+                continue
 
-                file_type = self.classify_file(filename)
+            # Get file modification time (key for matching media with overlays)
+            mtime = file_path.stat().st_mtime
 
-                if file_type == "system":
-                    self.stats["system_files"] += 1
-                    continue
+            # Extract metadata from filename
+            file_metadata = {
+                "original_path": str(file_path),
+                "filename": filename,
+                "type": file_type,
+                "date": self.extract_date_from_filename(filename),
+                "extension": file_path.suffix,
+                "mtime": mtime,
+            }
 
-                if file_type == "thumbnail":
-                    self.stats["thumbnail_files"] += 1
-                    continue
-
-                if file_type == "unknown":
-                    self.stats["skipped_files"] += 1
-                    self.log_failure(
-                        "UNKNOWN_FILE", filename, "File type could not be determined"
-                    )
-                    print(f"WARNING: Unknown file type: {filename}")
-                    continue
-
-                # Get file modification time (key for matching media with overlays)
-                mtime = file_path.stat().st_mtime
-
-                # Extract metadata from filename
-                file_metadata = {
-                    "original_path": str(file_path),
-                    "filename": filename,
-                    "type": file_type,
-                    "date": self.extract_date_from_filename(filename),
-                    "extension": file_path.suffix,
-                    "mtime": mtime,
-                }
-
-                if file_type == "media":
-                    # Try to extract media ID, UUID, or hash
-                    media_id = self.extract_media_id(filename)
-                    if media_id:
-                        file_metadata["media_id"] = media_id
-                    else:
-                        uuid = self.extract_uuid(filename)
-                        if uuid:
-                            file_metadata["uuid"] = uuid
-                        else:
-                            hash_id = self.extract_hash(filename)
-                            if hash_id:
-                                file_metadata["hash"] = hash_id
-
-                elif file_type == "overlay":
+            if file_type == "media":
+                # Try to extract media ID, UUID, or hash
+                media_id = self.extract_media_id(filename)
+                if media_id:
+                    file_metadata["media_id"] = media_id
+                else:
                     uuid = self.extract_uuid(filename)
                     if uuid:
                         file_metadata["uuid"] = uuid
+                    else:
+                        hash_id = self.extract_hash(filename)
+                        if hash_id:
+                            file_metadata["hash"] = hash_id
 
-                catalog[filename] = file_metadata
+            elif file_type == "overlay":
+                uuid = self.extract_uuid(filename)
+                if uuid:
+                    file_metadata["uuid"] = uuid
 
-                # Update stats
-                if file_type == "media":
-                    self.stats["media_files"] += 1
-                elif file_type == "overlay":
-                    self.stats["overlay_files"] += 1
+            catalog[filename] = file_metadata
+
+            # Update stats
+            if file_type == "media":
+                self.stats["media_files"] += 1
+            elif file_type == "overlay":
+                self.stats["overlay_files"] += 1
 
         return catalog
 
@@ -469,202 +391,36 @@ class SnapchatPreprocessor:
 
         return media_id_to_filename, media_id_to_overlay, mtime_to_filenames
 
-    def _deduplicate_media_messages(
-        self, metadata: Dict, file_catalog: Dict
-    ) -> Dict:
+    def collect_media_tasks(
+        self, chat_history: Dict, file_catalog: Dict
+    ) -> Tuple[List[CopyTask], Dict[str, Dict], List[Dict]]:
         """
-        Detect and merge duplicate media files across conversations
-        
-        Args:
-            metadata: Metadata dict with conversations
-            file_catalog: File catalog with media file paths
-            
+        Parse chat_history and collect media copy tasks.
+
         Returns:
-            Updated metadata dict with merged duplicates
+            Tuple of (copy_tasks, file_catalog, ambiguous_cases)
         """
-        # Build map of media filename -> hash
-        media_hashes = {}
-        for filename, file_info in file_catalog.items():
-            if file_info["type"] == "media":
-                try:
-                    file_path = Path(file_info["original_path"])
-                    if file_path.exists():
-                        file_hash = self._compute_file_hash(file_path)
-                        media_hashes[filename] = file_hash
-                except Exception as e:
-                    logger.warning(f"Failed to compute hash for {filename}: {e}")
-        
-        # Track which messages belong to which hash
-        # hash -> list of (conv_id, message_index, message_dict)
-        hash_to_messages = {}
-        
-        # Scan all messages and group by media file hash
-        for conv_id, conv_data in metadata["conversations"].items():
-            messages = conv_data.get("messages", [])
-            for idx, message in enumerate(messages):
-                # Get media file(s) from message
-                media_files = []
-                if "media_file" in message:
-                    media_files = [message["media_file"]]
-                elif "media_files" in message:
-                    media_files = message["media_files"]
-                
-                # For each media file, look up its hash
-                for media_file in media_files:
-                    if media_file in media_hashes:
-                        file_hash = media_hashes[media_file]
-                        if file_hash not in hash_to_messages:
-                            hash_to_messages[file_hash] = []
-                        hash_to_messages[file_hash].append((conv_id, idx, message.copy()))
-        
-        # Scan orphaned media as well
-        orphaned_media = metadata.get("orphaned_media", [])
-        for idx, message in enumerate(orphaned_media):
-            media_file = message.get("media_file")
-            if media_file and media_file in media_hashes:
-                file_hash = media_hashes[media_file]
-                if file_hash not in hash_to_messages:
-                    hash_to_messages[file_hash] = []
-                hash_to_messages[file_hash].append((None, idx, message.copy()))
-        
-        # Identify duplicates (hash with multiple messages)
-        duplicates_found = 0
-        messages_to_remove = {}  # conv_id -> list of message indices to remove
-        orphaned_to_remove = []  # list of orphaned media indices to remove
-        
-        for file_hash, message_list in hash_to_messages.items():
-            if len(message_list) > 1:
-                # Found duplicate! Merge messages
-                duplicates_found += 1
-                
-                # Sort by timestamp to find oldest
-                sorted_messages = sorted(
-                    message_list,
-                    key=lambda x: x[2].get("created", "9999-99-99 99:99:99 UTC")
-                )
-                
-                # Use oldest message as base
-                oldest_conv_id, oldest_idx, oldest_msg = sorted_messages[0]
-                
-                # Get the media file from oldest message
-                if "media_file" in oldest_msg:
-                    primary_media = oldest_msg["media_file"]
-                elif "media_files" in oldest_msg and oldest_msg["media_files"]:
-                    primary_media = oldest_msg["media_files"][0]
-                else:
-                    continue  # Skip if no media file
-                
-                # Get overlay from oldest message (if exists)
-                primary_overlay = oldest_msg.get("overlay_file")
-                
-                # Create merged message structure
-                merged_message = {
-                    "media_file": primary_media,
-                    "messages": [],
-                    "primary_created": oldest_msg.get("created"),
-                    "is_duplicate": True,
-                }
-                
-                if primary_overlay:
-                    merged_message["overlay_file"] = primary_overlay
-                
-                # Add all message metadata to the messages array
-                for conv_id, msg_idx, msg in sorted_messages:
-                    merged_message["messages"].append({
-                        "conversation_id": msg.get("conversation_id"),
-                        "conversation_type": msg.get("conversation_type"),
-                        "conversation_title": msg.get("conversation_title"),
-                        "sender": msg.get("sender"),
-                        "created": msg.get("created"),
-                        "content": msg.get("content", ""),
-                        "is_sender": msg.get("is_sender"),
-                        "media_id": msg.get("media_id", ""),
-                    })
-                    
-                    # Mark for removal (except the oldest one)
-                    if conv_id != oldest_conv_id or msg_idx != oldest_idx:
-                        if conv_id is not None:
-                            if conv_id not in messages_to_remove:
-                                messages_to_remove[conv_id] = []
-                            messages_to_remove[conv_id].append(msg_idx)
-                        else:
-                            orphaned_to_remove.append(msg_idx)
-                
-                # Replace oldest message with merged version
-                if oldest_conv_id is not None:
-                    conv_messages = metadata["conversations"][oldest_conv_id]["messages"]
-                    conv_messages[oldest_idx] = merged_message
-                else:
-                    orphaned_media[oldest_idx] = merged_message
-                
-                # Log the deduplication
-                conv_list = [m.get("conversation_id") for m in merged_message["messages"]]
-                self.log_failure(
-                    "DEDUPLICATED",
-                    primary_media,
-                    f"Found in {len(message_list)} conversations",
-                    f"Hash: {file_hash[:16]}..., Conversations: {', '.join(filter(None, conv_list))}"
-                )
-        
-        # Remove duplicate message entries (in reverse order to maintain indices)
-        for conv_id, indices in messages_to_remove.items():
-            conv_messages = metadata["conversations"][conv_id]["messages"]
-            for idx in sorted(indices, reverse=True):
-                del conv_messages[idx]
-            # Update message count
-            metadata["conversations"][conv_id]["message_count"] = len(conv_messages)
-        
-        # Remove from orphaned media
-        for idx in sorted(orphaned_to_remove, reverse=True):
-            del orphaned_media[idx]
-        
-        # Update statistics
-        with self.stats_lock:
-            self.stats["duplicate_files"] = duplicates_found
-            self.stats["deduplicated_files"] = sum(
-                len(msgs) - 1 for msgs in hash_to_messages.values() if len(msgs) > 1
-            )
-        
-        return metadata
+        copy_tasks: List[CopyTask] = []
+        ambiguous_cases: List[Dict] = []
 
-    def create_metadata(self, chat_history: Dict, file_catalog: Dict) -> Tuple[Dict, List]:
-        """
-        Create cleaned metadata structure
-
-        Returns: Dict with conversations, messages, and file mappings
-        """
-        metadata = {
-            "export_info": {
-                "export_path": str(self.export_path),
-                "export_username": self.extract_username(chat_history),
-                "processed_date": datetime.now().isoformat(),
-            },
-            "conversations": {},
-            "orphaned_media": [],
-        }
-
-        # Build lookup maps for efficient media and overlay matching
+        # Build lookup maps
         media_id_to_filename, _, mtime_to_filenames = self.build_media_overlay_maps(
             file_catalog
         )
 
-        # Build timestamp-based lookup for UUID media files (for matching by timestamp)
+        # Build timestamp-based lookup for UUID media files
         timestamp_to_uuid_files = {}
         for filename, file_info in file_catalog.items():
             if file_info["type"] == "media" and "media_id" not in file_info:
-                # This is a UUID-based media file (no media_id in filename)
                 mtime = file_info.get("mtime")
                 if mtime:
                     if mtime not in timestamp_to_uuid_files:
                         timestamp_to_uuid_files[mtime] = []
                     timestamp_to_uuid_files[mtime].append(filename)
 
-        # Track which media files have been matched to messages
-        matched_media_files = set()
-        matched_overlays = set()  # Changed to set to track which overlays are used
-
-        # Track ambiguous cases for needs_matching folder
-        ambiguous_cases = []
+        # Track matched files and overlays
+        matched_media_files: set = set()
+        matched_overlays: set = set()
 
         # Process each conversation
         for conversation_id, messages in chat_history.items():
@@ -674,578 +430,627 @@ class SnapchatPreprocessor:
                 conversation_id, messages
             )
 
-            cleaned_messages = []
-
             for message in messages:
                 self.stats["messages"] += 1
 
-                # Skip TEXT messages - only keep media messages
+                # Skip TEXT messages
                 if message.get("Media Type") == "TEXT":
                     continue
-
-                cleaned_msg = self.clean_message_metadata(
-                    message, conversation_id, conversation_type, conversation_title
-                )
-
-                # Find and add media file references
-                # Note: Media IDs can be multiple, separated by " | "
-                media_ids_str = message.get("Media IDs", "")
-                if media_ids_str:
-                    # Split by " | " to handle multiple media IDs
-                    media_ids = [mid.strip() for mid in media_ids_str.split("|")]
-
-                    media_files = []
-                    orphaned_media_ids = []  # Track media IDs that couldn't be matched
-
-                    # Phase 1: Match by media_id (existing logic)
-                    for media_id in media_ids:
-                        if not media_id:
-                            continue
-
-                        # Add media filename if found by media_id
-                        if media_id in media_id_to_filename:
-                            media_file = media_id_to_filename[media_id]
-                            media_files.append(media_file)
-                            matched_media_files.add(media_file)
-                        else:
-                            # Track media_id that wasn't found
-                            orphaned_media_ids.append(media_id)
-
-                    # Phase 2: Try to match UUID files by timestamp
-                    # Calculate message timestamp
-                    try:
-                        date_str = message.get("Created", "")
-                        if date_str:
-                            # Parse timestamp: "YYYY-MM-DD HH:MM:SS UTC"
-                            # Remove " UTC" suffix and parse as naive datetime
-                            date_str_no_tz = date_str.replace(" UTC", "")
-                            message_dt = datetime.strptime(
-                                date_str_no_tz, "%Y-%m-%d %H:%M:%S"
-                            )
-                            # Treat as UTC and convert to timestamp
-                            message_timestamp = message_dt.replace(
-                                tzinfo=timezone.utc
-                            ).timestamp()
-
-                            # Check for unmatched UUID files with this timestamp
-                            if message_timestamp in timestamp_to_uuid_files:
-                                uuid_files_at_timestamp = timestamp_to_uuid_files[
-                                    message_timestamp
-                                ]
-                                # Only match if we haven't matched all media_ids yet
-                                unmatched_count = len(media_ids) - len(media_files)
-                                if unmatched_count > 0:
-                                    for uuid_file in uuid_files_at_timestamp:
-                                        if uuid_file not in matched_media_files:
-                                            media_files.append(uuid_file)
-                                            matched_media_files.add(uuid_file)
-                                            unmatched_count -= 1
-                                            if unmatched_count == 0:
-                                                break
-                    except (ValueError, TypeError):
-                        # Failed to parse timestamp, skip UUID matching
-                        pass
-
-                    # Re-evaluate orphaned media_ids after timestamp matching
-                    # If we matched enough files via timestamp, clear false positives
-                    if len(media_files) >= len(media_ids):
-                        # We found at least as many files as media_ids
-                        # Clear orphaned list - these were matched by timestamp
-                        orphaned_media_ids = []
-                    elif len(media_files) > 0 and len(orphaned_media_ids) > 0:
-                        # Partial match - only keep truly unmatched media_ids
-                        # We matched some files, so reduce orphaned count accordingly
-                        matched_count = len(media_files)
-                        expected_count = len(media_ids)
-                        truly_unmatched = expected_count - matched_count
-                        if truly_unmatched < len(orphaned_media_ids):
-                            # Keep only the number of orphaned_media_ids that are truly unmatched
-                            orphaned_media_ids = orphaned_media_ids[:truly_unmatched]
-
-                    # Phase 3: Smart overlay matching (only for unambiguous cases)
-                    overlay_files = []
-                    if media_files:
-                        # Get message timestamp for overlay lookup
-                        try:
-                            date_str = message.get("Created", "")
-                            if date_str:
-                                # Parse timestamp as UTC
-                                date_str_no_tz = date_str.replace(" UTC", "")
-                                message_dt = datetime.strptime(
-                                    date_str_no_tz, "%Y-%m-%d %H:%M:%S"
-                                )
-                                message_timestamp = message_dt.replace(
-                                    tzinfo=timezone.utc
-                                ).timestamp()
-
-                                # Find all overlays with this timestamp
-                                overlays_at_timestamp = []
-                                if message_timestamp in mtime_to_filenames:
-                                    for fname, ftype in mtime_to_filenames[
-                                        message_timestamp
-                                    ]:
-                                        if (
-                                            ftype == "overlay"
-                                            and fname not in matched_overlays
-                                        ):
-                                            overlays_at_timestamp.append(fname)
-
-                                # Determine if we can safely match overlays
-                                # Only count VIDEO files for overlay matching (images never have overlays)
-                                video_count = len([mf for mf in media_files if self.get_media_type(mf) == "video"])
-                                media_count = len(media_files)
-                                overlay_count = len(overlays_at_timestamp)
-
-                                if video_count == 1 and overlay_count == 1:
-                                    # SAFE: Unique 1:1 match (1 video, 1 overlay)
-                                    overlay_files.append(overlays_at_timestamp[0])
-                                    matched_overlays.add(overlays_at_timestamp[0])
-                                elif overlay_count > 0 and (video_count > 1 or overlay_count > 1):
-                                    # AMBIGUOUS: Skip overlay matching and save for manual review
-                                    ambiguous_case = {
-                                        "timestamp": date_str,
-                                        "message_metadata": {
-                                            "conversation_id": conversation_id,
-                                            "conversation_type": conversation_type,
-                                            "conversation_title": conversation_title,
-                                            "sender": message.get("From", ""),
-                                            "content": message.get("Content", ""),
-                                            "is_sender": message.get("IsSender", False),
-                                            "created": message.get("Created", ""),
-                                        },
-                                        "media_files": [],
-                                        "overlays": [],
-                                    }
-
-                                    # Add media file details (only videos, since images never have overlays)
-                                    for media_file in media_files:
-                                        file_info = file_catalog.get(media_file, {})
-                                        media_type = self.get_media_type(media_file)
-                                        # Only include videos in ambiguous cases (images are processed normally)
-                                        if media_type == "video":
-                                            ambiguous_case["media_files"].append(
-                                                {
-                                                    "filename": media_file,
-                                                    "media_id": file_info.get("media_id"),
-                                                    "uuid": file_info.get("uuid"),
-                                                    "type": media_type,
-                                                    "extension": Path(media_file).suffix,
-                                                }
-                                            )
-
-                                    # Add overlay details
-                                    for overlay_file in overlays_at_timestamp:
-                                        ambiguous_case["overlays"].append(
-                                            {
-                                                "filename": overlay_file,
-                                                "uuid": self.extract_uuid(overlay_file),
-                                            }
-                                        )
-
-                                    # Add analysis/hints
-                                    # Calculate counts from original media_files (not ambiguous_case which only has videos)
-                                    image_count = sum(
-                                        1
-                                        for mf in media_files
-                                        if self.get_media_type(mf) == "image"
-                                    )
-                                    # video_count was already calculated earlier for the ambiguity check
-
-                                    hint = f"{image_count} images + {video_count} videos, but only {overlay_count} overlays."
-                                    if video_count == overlay_count and image_count > 0:
-                                        hint += " Images don't need overlays and are processed normally."
-                                    elif overlay_count == 0:
-                                        hint += " Videos can exist without overlays."
-
-                                    ambiguous_case["analysis"] = {
-                                        "media_count": media_count,
-                                        "overlay_count": overlay_count,
-                                        "images": image_count,
-                                        "videos": video_count,
-                                        "hint": hint,
-                                    }
-
-                                    ambiguous_cases.append(ambiguous_case)
-
-                                    self.log_failure(
-                                        "AMBIGUOUS_OVERLAY",
-                                        f"{video_count} videos at {date_str}",
-                                        "Cannot determine correct overlay match",
-                                        f"{overlay_count} overlays available",
-                                    )
-                        except (ValueError, TypeError):
-                            # Failed to parse timestamp, skip overlay matching
-                            pass
-
-                    # Store as array if multiple, or single value for backwards compatibility
-                    if len(media_files) == 1:
-                        cleaned_msg["media_file"] = media_files[0]
-                    elif len(media_files) > 1:
-                        cleaned_msg["media_files"] = media_files
-
-                    if len(overlay_files) == 1:
-                        cleaned_msg["overlay_file"] = overlay_files[0]
-                    elif len(overlay_files) > 1:
-                        cleaned_msg["overlay_files"] = overlay_files
-                    
-                    # Track orphaned metadata (media IDs referenced but files not found)
-                    # Only track if still orphaned after all matching phases
-                    if orphaned_media_ids:
-                        for media_id in orphaned_media_ids:
-                            self.failure_tracker.add_orphaned_metadata(
-                                metadata_entry={
-                                    "conversation_id": conversation_id,
-                                    "conversation_type": conversation_type,
-                                    "conversation_title": conversation_title,
-                                    "message": cleaned_msg,
-                                    "media_id": media_id,
-                                },
-                                reason=f"Media ID '{media_id}' referenced in message but file not found (after all matching attempts)",
-                                context={
-                                    "timestamp": message.get("Created", ""),
-                                    "sender": message.get("From", ""),
-                                    "content": message.get("Content", ""),
-                                    "matched_files_count": len(media_files),
-                                    "expected_files_count": len(media_ids),
-                                    "matching_phases_completed": "media_id + timestamp",
-                                }
-                            )
-
-                cleaned_messages.append(cleaned_msg)
 
                 # Track media messages
                 if message.get("Media Type") in ["MEDIA", "IMAGE", "VIDEO"]:
                     self.stats["media_messages"] += 1
 
-            # Only store conversation if it has media messages
-            if cleaned_messages:
-                metadata["conversations"][conversation_id] = {
-                    "type": conversation_type,
-                    "title": conversation_title,
-                    "message_count": len(cleaned_messages),
-                    "messages": cleaned_messages,
+                # Build message context with normalized timestamp
+                from common.text.parse import normalize_timestamp
+
+                created_raw = message.get("Created", "")
+                created_normalized = normalize_timestamp(created_raw) or created_raw
+                msg_context = {
+                    "conversation_id": conversation_id,
+                    "conversation_type": conversation_type,
+                    "conversation_title": conversation_title,
+                    "sender": message.get("From", ""),
+                    "media_type": message.get("Media Type", ""),
+                    "created": created_normalized,
+                    "content": message.get("Content", ""),
+                    "is_sender": message.get("IsSender", False),
+                    "media_id": message.get("Media IDs", ""),
                 }
 
-        # Create entries for orphaned media files (not matched to any message)
-        orphaned_count = 0
+                # Parse media IDs
+                media_ids_str = message.get("Media IDs", "")
+                if not media_ids_str:
+                    continue
+
+                media_ids = [mid.strip() for mid in media_ids_str.split("|")]
+                media_files = []
+                orphaned_media_ids = []
+
+                # Phase 1: Match by media_id
+                for media_id in media_ids:
+                    if not media_id:
+                        continue
+
+                    if media_id in media_id_to_filename:
+                        media_file = media_id_to_filename[media_id]
+                        media_files.append(media_file)
+                        matched_media_files.add(media_file)
+                    else:
+                        orphaned_media_ids.append(media_id)
+
+                # Phase 2: Match UUID files by timestamp
+                try:
+                    date_str = message.get("Created", "")
+                    if date_str:
+                        date_str_no_tz = date_str.replace(" UTC", "")
+                        message_dt = datetime.strptime(
+                            date_str_no_tz, "%Y-%m-%d %H:%M:%S"
+                        )
+                        message_timestamp = message_dt.replace(
+                            tzinfo=timezone.utc
+                        ).timestamp()
+
+                        if message_timestamp in timestamp_to_uuid_files:
+                            uuid_files = timestamp_to_uuid_files[message_timestamp]
+                            unmatched_count = len(media_ids) - len(media_files)
+                            if unmatched_count > 0:
+                                for uuid_file in uuid_files:
+                                    if uuid_file not in matched_media_files:
+                                        media_files.append(uuid_file)
+                                        matched_media_files.add(uuid_file)
+                                        unmatched_count -= 1
+                                        if unmatched_count == 0:
+                                            break
+                except (ValueError, TypeError):
+                    pass
+
+                # Re-evaluate orphaned media_ids
+                if len(media_files) >= len(media_ids):
+                    orphaned_media_ids = []
+                elif len(media_files) > 0 and len(orphaned_media_ids) > 0:
+                    truly_unmatched = len(media_ids) - len(media_files)
+                    if truly_unmatched < len(orphaned_media_ids):
+                        orphaned_media_ids = orphaned_media_ids[:truly_unmatched]
+
+                # Phase 3: Overlay matching
+                overlay_file = None
+                overlay_source_path = None
+                if media_files:
+                    try:
+                        date_str = message.get("Created", "")
+                        if date_str:
+                            date_str_no_tz = date_str.replace(" UTC", "")
+                            message_dt = datetime.strptime(
+                                date_str_no_tz, "%Y-%m-%d %H:%M:%S"
+                            )
+                            message_timestamp = message_dt.replace(
+                                tzinfo=timezone.utc
+                            ).timestamp()
+
+                            # Find overlays at this timestamp
+                            overlays_at_timestamp = []
+                            if message_timestamp in mtime_to_filenames:
+                                for fname, ftype in mtime_to_filenames[
+                                    message_timestamp
+                                ]:
+                                    if (
+                                        ftype == "overlay"
+                                        and fname not in matched_overlays
+                                    ):
+                                        overlays_at_timestamp.append(fname)
+
+                            video_count = len(
+                                [
+                                    mf
+                                    for mf in media_files
+                                    if get_media_type(mf) == MediaType.VIDEO
+                                ]
+                            )
+                            overlay_count = len(overlays_at_timestamp)
+
+                            if video_count == 1 and overlay_count == 1:
+                                # Safe 1:1 match - get overlay file and its source path
+                                overlay_file = overlays_at_timestamp[0]
+                                overlay_info = file_catalog.get(overlay_file, {})
+                                overlay_source_path = overlay_info.get("original_path")
+                                matched_overlays.add(overlay_file)
+                            elif overlay_count > 0 and (
+                                video_count > 1 or overlay_count > 1
+                            ):
+                                # Ambiguous case
+                                self._record_ambiguous_case(
+                                    ambiguous_cases,
+                                    message,
+                                    media_files,
+                                    overlays_at_timestamp,
+                                    file_catalog,
+                                    conversation_id,
+                                    conversation_type,
+                                    conversation_title,
+                                )
+                    except (ValueError, TypeError):
+                        pass
+
+                # Create copy tasks for each media file
+                for media_file in media_files:
+                    file_info = file_catalog.get(media_file, {})
+                    source_path = Path(file_info.get("original_path", ""))
+
+                    if not source_path.exists():
+                        continue
+
+                    # The overlay was matched to the message's one video, so photos
+                    # sent along with it must not get it
+                    has_overlay = get_media_type(media_file) == MediaType.VIDEO
+
+                    # Build context with messages list for merging
+                    context = {
+                        "messages": [msg_context.copy()],
+                        "overlay_file": overlay_file if has_overlay else None,
+                        "overlay_source_path": (
+                            overlay_source_path if has_overlay else None
+                        ),
+                        "primary_created": msg_context.get("created"),
+                    }
+
+                    copy_tasks.append(
+                        CopyTask(
+                            source_path=source_path,
+                            dest_filename=media_file,
+                            context=context,
+                        )
+                    )
+
+                # Track orphaned metadata
+                for media_id in orphaned_media_ids:
+                    self.failure_tracker.add_orphaned_metadata(
+                        metadata_entry={
+                            "conversation_id": conversation_id,
+                            "conversation_type": conversation_type,
+                            "conversation_title": conversation_title,
+                            "message": msg_context,
+                            "media_id": media_id,
+                        },
+                        reason=f"Media ID '{media_id}' referenced but file not found",
+                        context={
+                            "timestamp": message.get("Created", ""),
+                            "sender": message.get("From", ""),
+                            "content": message.get("Content", ""),
+                            "matched_files_count": len(media_files),
+                            "expected_files_count": len(media_ids),
+                        },
+                    )
+
+        # Collect media files not matched to any message:
+        # Per Failure-Handling.md:
+        # - If has timestamp -> unmatched_media (processable with file-derived timestamp)
+        # - If no timestamp -> orphaned_media via FailureTracker (invalid)
         for filename, file_info in file_catalog.items():
             if file_info["type"] == "media" and filename not in matched_media_files:
-                # Use filesystem mtime for created date (format to match conversation messages)
+                source_path = Path(file_info["original_path"])
+                if not source_path.exists():
+                    continue
+
+                # Try to get timestamp from file mtime or filename-derived date
                 created_date = None
-                if "mtime" in file_info:
-                    created_date = datetime.fromtimestamp(file_info["mtime"]).strftime(
-                        "%Y-%m-%d %H:%M:%S UTC"
-                    )
+                mtime = file_info.get("mtime")
+                if mtime:
+                    created_date = datetime.fromtimestamp(
+                        mtime, tz=timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M:%S UTC")
                 else:
                     created_date = file_info.get("date")
 
-                orphaned_entry = {
-                    "conversation_id": None,
-                    "conversation_type": None,
-                    "conversation_title": None,
-                    "sender": None,
-                    "media_type": "MEDIA",
-                    "created": created_date,
-                    "content": "",
-                    "is_sender": None,
-                    "media_id": file_info.get("media_id", ""),
-                    "media_file": filename,
-                }
+                media_id = file_info.get("media_id", "N/A")
 
-                # Try to find matching overlay using mtime (only if unambiguous)
-                mtime = file_info.get("mtime")
-                overlay_found = False
+                if created_date is None:
+                    # No timestamp = orphaned media (invalid, FailureTracker only)
+                    self.failure_tracker.add_orphaned_media(
+                        media_path=source_path,
+                        reason="Not matched to any message and no timestamp available",
+                        context={
+                            "media_id": media_id,
+                            "date": file_info.get("date"),
+                            "mtime": mtime,
+                        },
+                    )
+                    continue
+
+                # Has timestamp = unmatched media (processable with incomplete context)
+                # Try to find overlay
+                overlay_file = None
+                overlay_source_path = None
                 if mtime and mtime in mtime_to_filenames:
-                    # Count available overlays at this timestamp
                     available_overlays = [
                         fname
                         for fname, ftype in mtime_to_filenames[mtime]
                         if ftype == "overlay" and fname not in matched_overlays
                     ]
-
-                    # Only match if there's exactly 1 unmatched overlay
                     if len(available_overlays) == 1:
-                        orphaned_entry["overlay_file"] = available_overlays[0]
-                        matched_overlays.add(available_overlays[0])
-                        overlay_found = True
+                        overlay_file = available_overlays[0]
+                        overlay_info = file_catalog.get(overlay_file, {})
+                        overlay_source_path = overlay_info.get("original_path")
+                        matched_overlays.add(overlay_file)
 
-                # Log the orphaned media file
-                media_id = file_info.get("media_id", "N/A")
-                overlay_status = "with overlay" if overlay_found else "no overlay"
-                self.log_failure(
-                    "ORPHANED_MEDIA",
-                    filename,
-                    "Not matched to any message",
-                    f"media_id={media_id}, {overlay_status}",
+                unmatched_context = {
+                    "messages": [
+                        {
+                            "conversation_id": None,
+                            "conversation_type": None,
+                            "conversation_title": None,
+                            "sender": None,
+                            "media_type": "MEDIA",
+                            "created": created_date,
+                            "content": "",
+                            "is_sender": None,
+                            "media_id": media_id,
+                        }
+                    ],
+                    "overlay_file": overlay_file,
+                    "overlay_source_path": overlay_source_path,
+                    "primary_created": created_date,
+                    "is_unmatched": True,
+                }
+
+                copy_tasks.append(
+                    CopyTask(
+                        source_path=source_path,
+                        dest_filename=filename,
+                        context=unmatched_context,
+                    )
                 )
 
-                metadata["orphaned_media"].append(orphaned_entry)
-                orphaned_count += 1
-                
-                # Track with FailureTracker
-                media_path = Path(file_info["original_path"])
-                self.failure_tracker.add_orphaned_media(
-                    media_path=media_path,
-                    reason="Not matched to any message in chat_history.json",
-                    context={
-                        "media_id": media_id,
-                        "overlay_status": overlay_status,
-                        "date": file_info.get("date"),
-                        "mtime": file_info.get("mtime"),
-                        "has_overlay": overlay_found,
-                    }
-                )
-
-        # Store statistics
         self.stats["matched_overlays"] = len(matched_overlays)
-        self.stats["orphaned_media"] = orphaned_count
         self.stats["ambiguous_cases"] = len(ambiguous_cases)
 
-        # Deduplicate media files across conversations
-        metadata = self._deduplicate_media_messages(metadata, file_catalog)
+        return copy_tasks, file_catalog, ambiguous_cases
 
-        return metadata, ambiguous_cases
+    def _record_ambiguous_case(
+        self,
+        ambiguous_cases: List[Dict],
+        message: Dict,
+        media_files: List[str],
+        overlays_at_timestamp: List[str],
+        file_catalog: Dict,
+        conversation_id: str,
+        conversation_type: str,
+        conversation_title: Optional[str],
+    ) -> None:
+        """Record an ambiguous overlay matching case with source_path for materialization."""
+        from common.text.parse import normalize_timestamp
 
-    def organize_files(self, file_catalog: Dict) -> None:
-        """Copy files to appropriate directories"""
-        # Create output base directory if it doesn't exist
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        date_str = message.get("Created", "")
+        date_normalized = normalize_timestamp(date_str) or date_str
 
-        # Create output directories
-        self.media_dir.mkdir(exist_ok=True)
-        self.overlays_dir.mkdir(exist_ok=True)
+        ambiguous_case = {
+            "timestamp": date_normalized,
+            "message_metadata": {
+                "conversation_id": conversation_id,
+                "conversation_type": conversation_type,
+                "conversation_title": conversation_title,
+                "sender": message.get("From", ""),
+                "content": message.get("Content", ""),
+                "is_sender": message.get("IsSender", False),
+                "created": date_normalized,
+            },
+            "media_files": [],
+            "overlays": [],
+        }
 
-        print("\nOrganizing files...")
-        print(f"   Output directory: {self.output_dir}")
+        # Add video file details only (with source_path for materialization)
+        image_count = 0
+        video_count = 0
+        for media_file in media_files:
+            file_info = file_catalog.get(media_file, {})
+            media_type = get_media_type(media_file)
+            if media_type == MediaType.VIDEO:
+                video_count += 1
+                ambiguous_case["media_files"].append(
+                    {
+                        "filename": media_file,
+                        "source_path": file_info.get("original_path"),
+                        "media_id": file_info.get("media_id"),
+                        "uuid": file_info.get("uuid"),
+                        "type": media_type.value if media_type else None,
+                        "extension": Path(media_file).suffix,
+                    }
+                )
+            else:
+                image_count += 1
 
+        # Add overlay details (with source_path for materialization)
+        for overlay_file in overlays_at_timestamp:
+            overlay_info = file_catalog.get(overlay_file, {})
+            ambiguous_case["overlays"].append(
+                {
+                    "filename": overlay_file,
+                    "source_path": overlay_info.get("original_path"),
+                    "uuid": self.extract_uuid(overlay_file),
+                }
+            )
+
+        # Add analysis
+        overlay_count = len(overlays_at_timestamp)
+        hint = f"{image_count} images + {video_count} videos, but only {overlay_count} overlays."
+        if video_count == overlay_count and image_count > 0:
+            hint += " Images don't need overlays and are processed normally."
+        elif overlay_count == 0:
+            hint += " Videos can exist without overlays."
+
+        ambiguous_case["analysis"] = {
+            "media_count": len(media_files),
+            "overlay_count": overlay_count,
+            "images": image_count,
+            "videos": video_count,
+            "hint": hint,
+        }
+
+        ambiguous_cases.append(ambiguous_case)
+
+        self.log_failure(
+            "AMBIGUOUS_OVERLAY",
+            f"{video_count} videos at {date_str}",
+            "Cannot determine correct overlay match",
+            f"{overlay_count} overlays available",
+        )
+
+    def validate_overlay_files(self, file_catalog: Dict) -> None:
+        """Validate overlay files exist (no copying - uses source_path directly)."""
         for filename, file_info in file_catalog.items():
-            source = Path(file_info["original_path"])
+            if file_info["type"] != "overlay":
+                continue
 
+            source = Path(file_info["original_path"])
             if not source.exists():
                 self.log_failure(
-                    "FILE_NOT_FOUND",
+                    "MISSING_OVERLAY",
                     filename,
-                    "File missing at source",
-                    f"expected at {source}",
+                    "Overlay file not found",
+                    f"expected={source}",
                 )
-                print(f"WARNING: File not found: {source}")
-                continue
+                logger.warning("Overlay file not found: %s", source)
 
-            # Determine destination
-            if file_info["type"] == "media":
-                destination = self.media_dir / filename
-            elif file_info["type"] == "overlay":
-                destination = self.overlays_dir / filename
+    def get_content_key(self) -> str:
+        """Return the content key for Snapchat Messages metadata."""
+        return "conversations"
+
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Snapchat Messages."""
+        return "Snapchat"
+
+    @staticmethod
+    def get_service() -> str:
+        """Return the service identifier for Snapchat Messages."""
+        return "messages"
+
+    def build_metadata_from_results(self, _chat_history: Dict) -> Dict:
+        """Build metadata from hash_with_dedup results."""
+        # Get merged contexts from base class
+        merged_contexts = self.get_merged_contexts()
+
+        metadata = {
+            "conversations": {},
+        }
+
+        # Group entries by conversation
+        conversation_entries: Dict[str, List[Dict]] = {}
+        unmatched_count = 0
+
+        for content_hash, context in merged_contexts.items():
+            registry_entry = self._hash_registry.get(content_hash, {})
+            filename = registry_entry.get("filename", "")
+            source_path = registry_entry.get("source_path", "")
+
+            messages = context.get("messages", [])
+            overlay_file = context.get("overlay_file")
+            is_unmatched = context.get("is_unmatched", False)
+
+            # Check if this is a duplicate (multiple messages)
+            is_duplicate = len(messages) > 1
+
+            if is_unmatched or (
+                messages and messages[0].get("conversation_id") is None
+            ):
+                # Unmatched media: record as schema-compliant unmatched_media entry.
+                #
+                # NOTE:
+                # - `unmatched_media` entries are NOT message entries.
+                # - They must include: filename + source_path (see common/metadata/schema.py).
+                timestamp = context.get("primary_created")
+                media_id = messages[0].get("media_id", "") if messages else ""
+                try:
+                    if filename and source_path:
+                        self.add_unmatched_media(
+                            filename=filename,
+                            source_path=Path(source_path),
+                            content_hash=content_hash,
+                            timestamp=timestamp,
+                            media_id=media_id,
+                            overlay_file=overlay_file,
+                            overlay_source_path=context.get("overlay_source_path"),
+                        )
+                        unmatched_count += 1
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    # If something goes wrong here, let save_metadata validation surface it
+                    # with a clear error rather than crashing mid-preprocess.
+                    logger.debug("Failed to add unmatched media entry: %s", e)
+            elif is_duplicate:
+                # Duplicate media across conversations - create merged entry
+                conv_id = messages[0].get("conversation_id")
+                if conv_id is None:
+                    continue
+                entry = {
+                    "media_files": [filename],
+                    "source_paths": {filename: source_path},
+                    "messages": messages,
+                    "primary_created": context.get("primary_created"),
+                    "is_duplicate": True,
+                }
+                if overlay_file:
+                    entry["overlay_file"] = overlay_file
+                overlay_source_path = context.get("overlay_source_path")
+                if overlay_source_path:
+                    entry["overlay_source_path"] = overlay_source_path
+
+                if conv_id not in conversation_entries:
+                    conversation_entries[conv_id] = []
+                conversation_entries[conv_id].append(entry)
             else:
+                # Single occurrence
+                msg = messages[0] if messages else {}
+                conv_id = msg.get("conversation_id")
+                if conv_id is None:
+                    continue
+                entry = {
+                    "conversation_id": conv_id,
+                    "conversation_type": msg.get("conversation_type"),
+                    "conversation_title": msg.get("conversation_title"),
+                    "sender": msg.get("sender"),
+                    "media_type": msg.get("media_type"),
+                    "created": msg.get("created"),
+                    "content": msg.get("content"),
+                    "is_sender": msg.get("is_sender"),
+                    "media_id": msg.get("media_id"),
+                    "media_files": [filename],
+                    "source_paths": {filename: source_path},
+                }
+                if overlay_file:
+                    entry["overlay_file"] = overlay_file
+                overlay_source_path = context.get("overlay_source_path")
+                if overlay_source_path:
+                    entry["overlay_source_path"] = overlay_source_path
+
+                if conv_id not in conversation_entries:
+                    conversation_entries[conv_id] = []
+                conversation_entries[conv_id].append(entry)
+
+        # Build conversations structure
+        for conv_id, entries in conversation_entries.items():
+            if conv_id is None:
                 continue
 
-            try:
-                shutil.copy2(str(source), str(destination))
-                # Update path in catalog
-                file_info["new_path"] = str(destination)
-            except Exception as e:
-                self.log_failure(
-                    "COPY_FAILED",
-                    filename,
-                    f"Failed to copy file: {e}",
-                    f"source={source}, dest={destination}",
-                )
-                print(f"ERROR: Failed to copy {filename}: {e}")
+            # Get conversation metadata from first entry
+            first_entry = entries[0]
+            if "messages" in first_entry:
+                # Duplicate entry - get from first message
+                first_msg = first_entry["messages"][0]
+                conv_type = first_msg.get("conversation_type", "dm")
+                conv_title = first_msg.get("conversation_title")
+            else:
+                conv_type = first_entry.get("conversation_type", "dm")
+                conv_title = first_entry.get("conversation_title")
 
-    def organize_ambiguous_files(
+            metadata["conversations"][conv_id] = {
+                "type": conv_type,
+                "title": conv_title,
+                "message_count": len(entries),
+                "messages": entries,
+            }
+
+        # Update stats
+        total_unique = len(merged_contexts)
+        total_messages = sum(
+            len(ctx.get("messages", [])) for ctx in merged_contexts.values()
+        )
+        duplicates = total_messages - total_unique
+        self.stats["duplicate_files"] = duplicates if duplicates > 0 else 0
+        self.stats["deduplicated_files"] = duplicates if duplicates > 0 else 0
+        self.stats["unmatched_media"] = unmatched_count
+
+        return metadata
+
+    def prepare_ambiguous_cases(
         self, ambiguous_cases: List[Dict], export_username: str
-    ) -> None:
-        """Organize ambiguous matching cases into needs_matching/ directory"""
+    ) -> List[Dict]:
+        """Prepare ambiguous matching cases for storage in metadata.json.
+
+        The processor will materialize these into output_dir/issues/needs_matching/
+        using the source_path fields during processing.
+        """
         if not ambiguous_cases:
-            return
+            return []
 
-        self.needs_matching_dir.mkdir(exist_ok=True)
-
-        print(
-            f"\nOrganizing {len(ambiguous_cases)} ambiguous cases for manual matching..."
+        logger.info(
+            "Recording %d ambiguous cases for manual matching...", len(ambiguous_cases)
         )
 
         for case in ambiguous_cases:
-            # Create timestamped subfolder (sanitized)
-            timestamp = case["timestamp"].replace(" ", "_").replace(":", "-")
-            case_dir = self.needs_matching_dir / timestamp
-            case_dir.mkdir(exist_ok=True)
-
-            # Create media and overlays subdirectories
-            media_subdir = case_dir / "media"
-            overlay_subdir = case_dir / "overlays"
-            media_subdir.mkdir(exist_ok=True)
-            overlay_subdir.mkdir(exist_ok=True)
-
-            # Copy media files
-            for media_info in case["media_files"]:
-                filename = media_info["filename"]
-                source = self.media_dir / filename
-                dest = media_subdir / filename
-                if source.exists():
-                    try:
-                        shutil.copy2(source, dest)
-                    except Exception as e:
-                        print(f"WARNING: Failed to copy {filename}: {e}")
-                else:
-                    print(f"WARNING: Source file not found: {source}")
-
-            # Copy overlay files
-            for overlay_info in case["overlays"]:
-                filename = overlay_info["filename"]
-                source = self.overlays_dir / filename
-                dest = overlay_subdir / filename
-                if source.exists():
-                    try:
-                        shutil.copy2(source, dest)
-                    except Exception as e:
-                        print(f"WARNING: Failed to copy {filename}: {e}")
-                else:
-                    print(f"WARNING: Source overlay not found: {source}")
-
-            # Add export username to case
             case["export_username"] = export_username
 
-            # Write match_info.json
-            match_info_path = case_dir / "match_info.json"
-            try:
-                with open(match_info_path, "w", encoding="utf-8") as f:
-                    json.dump(case, f, indent=2, ensure_ascii=False)
-            except Exception as e:
-                print(f"ERROR: Failed to write {match_info_path}: {e}")
-
-        print(
-            f"SUCCESS: Created {len(ambiguous_cases)} folders in {self.needs_matching_dir}"
-        )
-
-    def save_metadata(self, metadata: Dict) -> None:
-        """Save cleaned metadata to metadata.json"""
-        try:
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(metadata, f, indent=2, ensure_ascii=False)
-
-            logger.info(f"SUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+        return ambiguous_cases
 
     def print_statistics(self) -> None:
-        """Print processing statistics"""
-        print("\n" + "=" * 60)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 60)
-        print(f"Total files scanned:        {self.stats['total_files']:>6}")
-        print(f"  Media files:              {self.stats['media_files']:>6}")
-        print(f"  Overlay files:            {self.stats['overlay_files']:>6}")
-        print(f"  Matched overlays:         {self.stats.get('matched_overlays', 0):>6}")
-        print(f"  Thumbnail files (skipped):{self.stats['thumbnail_files']:>6}")
-        print(f"  System files (skipped):   {self.stats['system_files']:>6}")
-        print(f"  Banned files (skipped):   {self.stats['banned_files']:>6}")
-        print(f"  Unknown/skipped:          {self.stats['skipped_files']:>6}")
-        print()
-        print(f"Conversations:              {self.stats['conversations']:>6}")
-        print(f"Total messages:             {self.stats['messages']:>6}")
-        print(f"Media messages:             {self.stats['media_messages']:>6}")
-        print(f"Orphaned media files:       {self.stats.get('orphaned_media', 0):>6}")
-        print(f"Ambiguous cases (manual):   {self.stats.get('ambiguous_cases', 0):>6}")
-        print()
-        print(f"Duplicate media detected:   {self.stats.get('duplicate_files', 0):>6}")
-        print(f"Messages consolidated:      {self.stats.get('deduplicated_files', 0):>6}")
-        print("=" * 60)
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Files scanned": self.stats["total_files"],
+            "Media files": self.stats["media_files"],
+            "Overlay files": self.stats["overlay_files"],
+            "Matched overlays": self.stats.get("matched_overlays", 0),
+            "Conversations": self.stats["conversations"],
+            "Messages": self.stats["messages"],
+            "Media messages": self.stats["media_messages"],
+            "Unmatched media": self.stats.get("unmatched_media", 0),
+            "Duplicates": self.stats.get("duplicate_files", 0),
+            "Banned skipped": self.stats["banned_files"],
+        }
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-    def process(self) -> None:
-        """Main processing pipeline"""
-        logger.info("Starting Snapchat Export Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
+        Processes Snapchat chat media, matching files to messages
+        and performing deduplication.
 
+        Returns:
+            True if processing succeeded, False otherwise
+        """
         # Load chat history
         chat_history = self.load_chat_history()
+        if chat_history is None:
+            return False
 
         # Build file catalog
-        print("\nScanning chat_media directory...")
+        logger.info("Scanning chat_media directory...")
         file_catalog = self.build_file_catalog()
 
-        # Create cleaned metadata
-        print("\nProcessing metadata...")
-        metadata, ambiguous_cases = self.create_metadata(chat_history, file_catalog)
+        # Collect copy tasks
+        logger.info("Processing metadata and collecting media tasks...")
+        copy_tasks, file_catalog, ambiguous_cases = self.collect_media_tasks(
+            chat_history, file_catalog
+        )
 
-        # Organize files
-        self.organize_files(file_catalog)
+        # Hash media files with deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        if copy_tasks:
+            logger.info("Hashing %d media files with deduplication...", len(copy_tasks))
+            results = self.hash_with_dedup(copy_tasks)
 
-        # Organize ambiguous cases for manual matching
+            # Count unique vs duplicates
+            unique = sum(1 for r in results.values() if not r.is_duplicate)
+            duplicates = sum(1 for r in results.values() if r.is_duplicate)
+            logger.info("   Copied %d unique files, %d duplicates", unique, duplicates)
+
+        # Validate overlay files exist (no copying - uses source_path during processing)
+        logger.info("Validating overlay files...")
+        self.validate_overlay_files(file_catalog)
+
+        # Build metadata from dedup results
+        logger.info("Building metadata...")
+        metadata = self.build_metadata_from_results(chat_history)
+
+        # Prepare ambiguous cases for storage in metadata (materialized during processing)
         export_username = metadata.get("export_info", {}).get(
             "export_username", "unknown"
         )
-        self.organize_ambiguous_files(ambiguous_cases, export_username)
+        prepared_cases = self.prepare_ambiguous_cases(ambiguous_cases, export_username)
 
-        # Save metadata
-        self.save_metadata(metadata)
+        # Save metadata (with unmatched_media and ambiguous_cases)
+        self.set_ambiguous_cases(prepared_cases)
+        self.save_metadata(
+            metadata["conversations"],
+            extra_export_info={},
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures (copy orphaned files, generate report)
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point"""
-    parser = argparse.ArgumentParser(
-        description="Preprocess Snapchat export: organize media and create cleaned metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ and overlays/ in export directory)
-  python preprocess_files.py snapchat-username-2025-10-17
-
-  # Process to a separate output directory
-  python preprocess_files.py snapchat-username-2025-10-17 -o snapchat-username-2025-10-17_media/
-  
-  # Process with custom number of workers
-  python preprocess_files.py snapchat-username-2025-10-17 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Snapchat export directory (contains chat_media/ and json/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = SnapchatPreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
+        return True

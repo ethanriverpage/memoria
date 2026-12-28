@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0024.HEIC",
+  "description": "",
+  "imageViews": "17",
+  "creationTime": {
+    "timestamp": "1665793652",
+    "formatted": "Oct 15, 2022, 12:27:32 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1665786452",
+    "formatted": "Oct 14, 2022, 10:27:32 PM UTC"
+  },
+  "geoData": {
+    "latitude": 37.7694,
+    "longitude": -122.4862,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 37.7694,
+    "longitude": -122.4862,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipLQ34P162Jj3d8JF08v8n8pNyGBm35q_fhAk8K4eXVJaajg3bQGHG0gdUsVRs",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

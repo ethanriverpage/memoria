@@ -1,283 +1,426 @@
-"""
-Snapchat Messages Processor
+"""Snapchat Messages Processor - handles chat media with overlays and metadata."""
 
-This processor is designed to be used through memoria.py.
-It handles processing Snapchat chat media with overlays and metadata embedding.
-"""
-import json
 import logging
 import re
-import shutil
-from datetime import datetime
-from multiprocessing import Pool
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from common.dependency_checker import (
-    check_exiftool,
-    check_ffmpeg,
-    print_exiftool_error,
-    print_ffmpeg_error,
+from common.dedup.service import (
+    get_canonical_timestamp,
+    save_dedup_metadata,
 )
-from common.exiftool_batch import (
-    batch_validate_exif,
-    batch_rebuild_exif,
-    batch_read_existing_metadata,
-    batch_write_metadata_snapchat_messages,
+from common.config.runtime import default_thread_count
+from common.dedup.description import (
+    SourceEntry,
+    build_description,
+    build_source_line,
+    format_message_line,
+    PLATFORM_SNAPCHAT,
+    SERVICE_MESSAGES,
 )
-from common.logging_config import init_worker_logging
-from common.overlay import (
+from common.detection import detect_from_dirname
+from common.failures import FailureTracker
+from common.files.naming import FilenameGenerator
+from common.files.timestamps import update_file_timestamps
+from common.files.types import get_media_type, MediaType
+from common.files.utils import copy_file, short_path
+from common.media.exiftool import (
+    DEFAULT_PREAMBLE,
+    DescriptionWriteSpec,
+    MetadataWriteRequest,
+    build_datetime_tags,
+)
+from common.media.overlay import (
     create_image_with_overlay,
     create_video_with_overlay,
+    OverlayProcessingError,
 )
-from common.processing import print_processing_summary, temp_processing_directory
-from common.progress import PHASE_PROCESS, progress_bar
-from common.utils import (
-    default_worker_count,
-    get_media_type,
-    is_preprocessed_directory,
-    sanitize_filename,
-    update_file_timestamps,
-)
+from common.output.logging import get_processor_logger
+from common.output.paths import OutputInfo
+from common.output.summary import print_processing_summary
 from processors.base import ProcessorBase
-from processors.snapchat_messages.preprocess import SnapchatPreprocessor
+from processors.snapchat_messages.preprocess import SnapchatMessagesPreprocessor
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
-# ============================================================================
-# Processor Detection and Registration (for unified memoria.py)
-# ============================================================================
+class SnapchatMessagesProcessor(ProcessorBase):
+    """Processor for Snapchat Messages exports."""
 
+    @staticmethod
+    def detect(input_path: Path) -> bool:
+        """Check if this is a Snapchat Messages export."""
+        try:
+            # Check for consolidated structure first (messages/ subdirectory)
+            messages_subdir = input_path / "messages"
+            if messages_subdir.exists() and messages_subdir.is_dir():
+                # Check for raw export in messages/ subdirectory
+                json_dir = messages_subdir / "json"
+                if json_dir.exists() and json_dir.is_dir():
+                    chat_history = json_dir / "chat_history.json"
+                    snap_history = json_dir / "snap_history.json"
+                    if chat_history.exists() and snap_history.exists():
+                        return True
 
-def detect(input_path: Path) -> bool:
-    """Check if this processor can handle the input directory
+                # Check for preprocessed in messages/ subdirectory
+                if ProcessorBase.is_preprocessed_for_platform(
+                    messages_subdir, platform="Snapchat", service="messages"
+                ):
+                    return True
 
-    Detection criteria for Snapchat Messages:
-    - Raw export: Directory contains 'json/' with 'chat_history.json' and 'snap_history.json'
-    - Preprocessed: Directory contains 'metadata.json' with 'conversations' key
-    - Consolidated: Directory contains 'messages/' subdirectory with above structures
+            # Check for direct structure (old format)
+            # Check for raw export pattern
+            json_dir = input_path / "json"
+            if json_dir.exists() and json_dir.is_dir():
+                chat_history = json_dir / "chat_history.json"
+                snap_history = json_dir / "snap_history.json"
 
-    Args:
-        input_path: Path to the input directory
+                if chat_history.exists() and snap_history.exists():
+                    return True
 
-    Returns:
-        True if this is a Snapchat Messages export, False otherwise
-    """
-    try:
-        # Check for consolidated structure first (messages/ subdirectory)
-        messages_subdir = input_path / "messages"
-        if messages_subdir.exists() and messages_subdir.is_dir():
-            # Check for raw export in messages/ subdirectory
-            json_dir = messages_subdir / "json"
+            # Check for preprocessed pattern using platform/service markers
+            if ProcessorBase.is_preprocessed_for_platform(
+                input_path, platform="Snapchat", service="messages"
+            ):
+                return True
+
+            return False
+
+        except Exception as e:
+            log.detection_failed("Snapchat Messages", e)
+            return False
+
+    @staticmethod
+    def get_name() -> str:
+        return "Snapchat Messages"
+
+    @staticmethod
+    def get_priority() -> int:
+        # Slower processor (~tens of minutes) - run after the fastest processors
+        return 69
+
+    @staticmethod
+    def get_required_dependencies() -> List[str]:
+        return ["exiftool", "ffmpeg", "pillow"]
+
+    @staticmethod
+    def get_output_info() -> OutputInfo:
+        return OutputInfo(
+            platform="Snapchat",
+            service="messages",
+            username_prefix="snapchat",
+        )
+
+    @staticmethod
+    def supports_dedup() -> bool:
+        return True
+
+    @staticmethod
+    def needs_preprocessing(input_dir: str) -> bool:
+        """Check if Snapchat Messages export needs preprocessing."""
+        # Check if already preprocessed
+        if SnapchatMessagesProcessor.is_preprocessed_export_dir(
+            Path(input_dir), container_key="conversations"
+        ):
+            return False
+
+        input_path = Path(input_dir)
+
+        # Check for raw export structure - must match detect() criteria
+        # Raw exports have json/chat_history.json + json/snap_history.json
+        def _has_raw_json_structure(base_path: Path) -> bool:
+            json_dir = base_path / "json"
             if json_dir.exists() and json_dir.is_dir():
                 chat_history = json_dir / "chat_history.json"
                 snap_history = json_dir / "snap_history.json"
                 if chat_history.exists() and snap_history.exists():
                     return True
-            
-            # Check for preprocessed in messages/ subdirectory
-            metadata_file = messages_subdir / "metadata.json"
-            media_dir = messages_subdir / "media"
-            if metadata_file.exists() and media_dir.exists():
-                try:
-                    with open(metadata_file, "r", encoding="utf-8") as f:
-                        metadata = json.load(f)
-                    if isinstance(metadata, dict) and "conversations" in metadata:
-                        export_info = metadata.get("export_info", {})
-                        if (
-                            "export_username" in export_info
-                            or len(metadata.get("conversations", {})) > 0
-                        ):
-                            return True
-                except (json.JSONDecodeError, KeyError):
-                    pass
-
-        # Check for direct structure (old format)
-        # Check for raw export pattern
-        json_dir = input_path / "json"
-        if json_dir.exists() and json_dir.is_dir():
-            chat_history = json_dir / "chat_history.json"
-            snap_history = json_dir / "snap_history.json"
-
-            if chat_history.exists() and snap_history.exists():
-                return True
-
-        # Check for preprocessed pattern
-        metadata_file = input_path / "metadata.json"
-        media_dir = input_path / "media"
-
-        if metadata_file.exists() and media_dir.exists():
-            try:
-                with open(metadata_file, "r", encoding="utf-8") as f:
-                    metadata = json.load(f)
-
-                # Preprocessed Snapchat Messages has 'conversations' key
-                if isinstance(metadata, dict) and "conversations" in metadata:
-                    # Also check it's not Snapchat Memories (which has different structure)
-                    export_info = metadata.get("export_info", {})
-                    # Snapchat Messages should have export_username
-                    if (
-                        "export_username" in export_info
-                        or len(metadata.get("conversations", {})) > 0
-                    ):
-                        return True
-
-            except (json.JSONDecodeError, KeyError):
-                pass
-
-        return False
-
-    except Exception as e:
-        logger.debug(f"Detection failed for Snapchat Messages: {e}")
-        return False
-
-
-class SnapchatMessagesProcessor(ProcessorBase):
-    """Processor for Snapchat Messages exports"""
-
-    @staticmethod
-    def detect(input_path: Path) -> bool:
-        """Check if this processor can handle the input"""
-        return detect(input_path)
-
-    @staticmethod
-    def get_name() -> str:
-        """Return processor name"""
-        return "Snapchat Messages"
-
-    @staticmethod
-    def get_priority() -> int:
-        """Return priority (higher = run first)"""
-        return 85  # High priority - runs before memories
-
-    @staticmethod
-    def process(input_dir: str, output_dir: Optional[str] = None, **kwargs) -> bool:
-        """Process Snapchat Messages export
-
-        Args:
-            input_dir: Path to input directory
-            output_dir: Optional base output directory
-            **kwargs: Additional arguments (verbose, workers, temp_dir)
-
-        Returns:
-            True if processing succeeded, False otherwise
-        """
-        # Check for required dependencies
-        if not check_exiftool():
-            print_exiftool_error()
             return False
 
-        if not check_ffmpeg():
-            print_ffmpeg_error()
-            return False
-
-        try:
-            # Check if this is a consolidated export with messages/ subdirectory
-            input_path = Path(input_dir)
-            messages_subdir = input_path / "messages"
-            
-            # Use messages/ subdirectory if it exists, otherwise use root
-            username_override = None
-            if messages_subdir.exists() and messages_subdir.is_dir():
-                # Verify it's actually a messages export in the subdirectory
-                json_dir = messages_subdir / "json"
-                metadata_file = messages_subdir / "metadata.json"
-                if (json_dir.exists() and (json_dir / "chat_history.json").exists()) or metadata_file.exists():
-                    actual_input_dir = str(messages_subdir)
-                    logger.info(f"Detected consolidated export structure, using: {actual_input_dir}")
-                    # Extract username from parent directory for consolidated exports
-                    username_override = _extract_username_from_dir(input_dir)
-                else:
-                    actual_input_dir = input_dir
-            else:
-                actual_input_dir = input_dir
-
-            # Create messages subdirectory under output
-            if output_dir:
-                processor_output = str(Path(output_dir) / "messages")
-            else:
-                processor_output = kwargs.get("output", "final_snapmsgs/messages")
-
-            # Call processing logic directly
-            process_logic(
-                input_dir=actual_input_dir,
-                output_dir=processor_output,
-                temp_dir=kwargs.get("temp_dir", "../pre"),
-                verbose=kwargs.get("verbose", False),
-                workers=kwargs.get("workers"),
-                username_override=username_override,
-            )
+        # Check direct structure
+        if _has_raw_json_structure(input_path):
             return True
 
-        except Exception as e:
-            logger.error(f"Error in SnapchatMessagesProcessor: {e}")
-            return False
+        # Check consolidated structure (messages/ subdirectory)
+        messages_subdir = input_path / "messages"
+        if messages_subdir.exists() and messages_subdir.is_dir():
+            if _has_raw_json_structure(messages_subdir):
+                return True
 
-
-def get_processor():
-    """Return processor class for auto-discovery
-
-    This function is called by the unified memoria.py during
-    automatic processor discovery.
-
-    Returns:
-        SnapchatMessagesProcessor class (not instance, as it uses static methods)
-    """
-    return SnapchatMessagesProcessor
-
-
-# ============================================================================
-# Helper Functions
-# ============================================================================
-
-
-def _extract_username_from_dir(directory: str) -> str:
-    """Extract username from Snapchat export directory name
-    
-    Args:
-        directory: Directory path (e.g., snapchat-username-20251007)
-    
-    Returns:
-        Extracted username or "unknown"
-    """
-    dir_name = Path(directory).name
-    # Pattern: snapchat-{username}-YYYY-MM-DD or snapchat-{username}-YYYYMMDD
-    match = re.match(r"snapchat-(.+?)-\d{4}-?\d{2}-?\d{2}", dir_name)
-    if match:
-        return match.group(1)
-    return "unknown"
-
-
-def check_pillow():
-    """Check if PIL/Pillow is installed"""
-    try:
-        __import__("PIL")
-        return True
-    except ImportError:
         return False
 
+    @staticmethod
+    def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
+        """Run preprocessing on raw Snapchat Messages export."""
+        input_path = Path(input_dir)
+        cache_path = Path(cache_dir)
+        threads = kwargs.get("threads")
+        username_override = None
 
-def load_metadata(metadata_path: Path) -> dict:
-    """Load and parse metadata.json
+        # Check for consolidated export structure (messages/chat_media/)
+        # If found, preprocess from the messages/ subdirectory
+        messages_subdir = input_path / "messages"
+        if messages_subdir.exists() and messages_subdir.is_dir():
+            chat_media_check = messages_subdir / "chat_media"
+            json_check = messages_subdir / "json"
+            if chat_media_check.exists() or json_check.exists():
+                logger.info(
+                    "Detected consolidated export structure, preprocessing from: %s",
+                    messages_subdir,
+                )
+                # Extract username from parent directory BEFORE switching
+                username_override = detect_from_dirname(input_path, "snapchat")
+                input_path = messages_subdir
+
+        logger.info("Preprocessing Snapchat Messages export to: %s", cache_path)
+
+        cache_path.mkdir(parents=True, exist_ok=True)
+
+        preprocessor = SnapchatMessagesPreprocessor(
+            export_path=input_path,
+            output_dir=cache_path,
+            threads=threads,
+            username_override=username_override,
+        )
+
+        if preprocessor.run():
+            return str(cache_path)
+        return None
+
+    @staticmethod
+    def build_catalog(input_dir: str, **kwargs):
+        """Build catalog of files with hashes and metadata (generator).
+
+        Requires preprocessed directory with metadata.json and source_path fields.
+
+        Args:
+            input_dir: Path to preprocessed input directory
+            **kwargs: Additional arguments (threads)
+
+        Yields:
+            Catalog entries with processor name and file data.
+        """
+        input_path = Path(input_dir)
+        threads = kwargs.get("threads", 4)
+
+        def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
+            """Extract metadata from preprocessed entry.
+
+            Handles both single-occurrence entries (top-level fields) and
+            duplicate entries (fields nested in messages array).
+            """
+            result: Dict[str, Any] = {}
+
+            # For duplicate entries, metadata is in the messages array
+            if "messages" in entry and isinstance(entry["messages"], list):
+                # Use first message for context (primary occurrence)
+                first_msg = entry["messages"][0] if entry["messages"] else {}
+                if "sender" in first_msg:
+                    result["sender"] = first_msg["sender"]
+                if "conversation_title" in first_msg:
+                    result["conversation"] = first_msg["conversation_title"]
+                # Use primary_created for timestamp (already merged)
+                if "primary_created" in entry:
+                    result["timestamp"] = entry["primary_created"]
+                elif "created" in first_msg:
+                    result["timestamp"] = first_msg["created"]
+            else:
+                # Single occurrence - fields at top level
+                if "sender" in entry:
+                    result["sender"] = entry["sender"]
+                if "conversation_title" in entry:
+                    result["conversation"] = entry["conversation_title"]
+                if "created" in entry:
+                    result["timestamp"] = entry["created"]
+
+            return result
+
+        catalog_iter = SnapchatMessagesProcessor.catalog_from_preprocessed_if_available(
+            processor_name="Snapchat Messages",
+            input_path=input_path,
+            threads=threads,
+            metadata_extractor=extract_preprocessed_metadata,
+            container_key="conversations",
+        )
+        if catalog_iter is not None:
+            yield from catalog_iter
+            return
+
+        logger.warning("Directory not preprocessed, skipping catalog: %s", input_path)
+
+    @classmethod
+    def _process_impl(
+        cls,
+        input_dir: str,
+        output_dir: str,
+        dedup_manifest: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> bool:
+        """Process Snapchat Messages export."""
+        # Check if this is a consolidated export with messages/ subdirectory
+        input_path = Path(input_dir)
+        messages_subdir = input_path / "messages"
+
+        # Use messages/ subdirectory if it exists, otherwise use root
+        if messages_subdir.exists() and messages_subdir.is_dir():
+            # Verify it's actually a messages export in the subdirectory
+            json_dir = messages_subdir / "json"
+            metadata_file = messages_subdir / "metadata.json"
+            if (
+                json_dir.exists() and (json_dir / "chat_history.json").exists()
+            ) or metadata_file.exists():
+                actual_input_dir = str(messages_subdir)
+                logger.info(
+                    "Detected consolidated export structure, using: %s",
+                    actual_input_dir,
+                )
+            else:
+                actual_input_dir = input_dir
+        else:
+            actual_input_dir = input_dir
+
+        # Call processing logic directly
+        return process_logic(
+            input_dir=actual_input_dir,
+            output_dir=output_dir,
+            threads=kwargs.get("threads"),
+            dedup_manifest=dedup_manifest,
+        )
+
+
+def _build_description(message: dict, export_username: str) -> str:
+    """Build the description string for a Snapchat message using unified format."""
+    is_merged = "messages" in message and isinstance(message["messages"], list)
+
+    # Build source line using unified format
+    source_entry = SourceEntry(
+        processor=PLATFORM_SNAPCHAT,
+        username=export_username,
+        service=SERVICE_MESSAGES,
+    )
+    source_line = build_source_line(source_entry)
+    description_parts = [source_line]
+
+    if is_merged:
+        # Merged message - list all conversations in unified format
+        for msg in message["messages"]:
+            conv_type = msg.get("conversation_type")
+            conv_id = msg.get("conversation_id")
+            sender = msg.get("sender", "unknown")
+            content = msg.get("content", "")
+
+            if conv_id:
+                if conv_type == "dm":
+                    conv_name = f"DM with {conv_id}"
+                else:
+                    conv_name = msg.get("conversation_title", "Unknown Group")
+
+                # Use unified message context format
+                msg_entry = SourceEntry(
+                    processor=PLATFORM_SNAPCHAT,
+                    sender=sender,
+                    conversation=conv_name,
+                    content=content,
+                )
+                msg_line = format_message_line(msg_entry)
+                if msg_line:
+                    description_parts.append(msg_line)
+
+        return "&#xa;".join(description_parts)
+    else:
+        # Single message - use same unified format
+        conv_type = message.get("conversation_type")
+        conv_id = message.get("conversation_id")
+
+        if conv_id is None or conv_type is None:
+            # Unmatched media - minimal metadata (processable but missing full context)
+            return build_description(source_entry)
+        else:
+            # Normal message with unified format
+            if conv_type == "dm":
+                conv_name = f"DM with {conv_id}"
+            else:
+                conv_name = message.get("conversation_title", "Unknown Group")
+
+            sender = message.get("sender", "unknown")
+            content = message.get("content", "")
+
+            # Use unified message context format
+            msg_entry = SourceEntry(
+                processor=PLATFORM_SNAPCHAT,
+                sender=sender,
+                conversation=conv_name,
+                content=content,
+            )
+            msg_line = format_message_line(msg_entry)
+            if msg_line:
+                description_parts.append(msg_line)
+
+            return "&#xa;".join(description_parts)
+
+
+def _build_metadata_requests(
+    file_info: List[Tuple[Optional[str], dict, str, Optional[str], Optional[str]]],
+) -> List[MetadataWriteRequest]:
+    """Build MetadataWriteRequest objects for Snapchat Messages files.
+
+    Args:
+        file_info: List of (file_path, message, export_username, content_hash,
+                   original_filename) tuples
 
     Returns:
-        dict with 'export_info' and 'conversations' keys
+        List of MetadataWriteRequest objects
     """
-    with open(metadata_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    requests: List[MetadataWriteRequest] = []
+
+    for (
+        file_path,
+        message,
+        export_username,
+        content_hash,
+        original_filename,
+    ) in file_info:
+        if file_path is None:
+            continue
+        # Skip MKV files (they already have metadata from overlay creation)
+        if file_path.endswith(".mkv"):
+            continue
+
+        # Check if this is a merged message
+        is_merged = "messages" in message and isinstance(message["messages"], list)
+
+        # Build datetime tags from canonical ISO 8601 timestamp
+        date_str = message.get("canonical_timestamp") or (
+            message.get("primary_created") if is_merged else message.get("created")
+        )
+        datetime_tags = build_datetime_tags(date_str, strip_utc=True)
+
+        # Build description
+        default_description = _build_description(message, export_username)
+
+        requests.append(
+            MetadataWriteRequest(
+                file_path=file_path,
+                arg_preamble=DEFAULT_PREAMBLE,
+                datetime_tags=datetime_tags,
+                gps=None,
+                description=DescriptionWriteSpec(
+                    default_description=default_description,
+                ),
+                processor_name="snapchat_messages",
+                content_hash=content_hash,
+                original_filename=original_filename,
+            )
+        )
+
+    return requests
 
 
 def build_media_index(metadata: dict) -> dict:
-    """Build index mapping media_id to message metadata
-
-    Args:
-        metadata: Parsed metadata.json content
-
-    Returns:
-        dict mapping media_id -> message dict
-    """
+    """Build index mapping media_id to message metadata."""
     media_index = {}
 
     # Index messages from conversations
@@ -291,9 +434,16 @@ def build_media_index(metadata: dict) -> dict:
                     if mid:
                         media_index[mid] = message
 
-    # Index orphaned media
-    for message in metadata.get("orphaned_media", []):
-        media_id = message.get("media_id", "")
+    # Index unmatched media
+    unmatched_media = metadata.get("unmatched_media", [])
+    for message in unmatched_media:
+        # Unmatched media entries follow a different schema than messages.
+        # Prefer top-level media_id, but also allow it under metadata{}.
+        media_id = message.get("media_id", "") or (
+            (message.get("metadata") or {}).get("media_id", "")
+            if isinstance(message, dict)
+            else ""
+        )
         if media_id:
             # Split by " | " to handle multiple media IDs
             media_ids = [mid.strip() for mid in media_id.split("|")]
@@ -305,52 +455,16 @@ def build_media_index(metadata: dict) -> dict:
 
 
 def build_filename_index(metadata: dict) -> dict:
-    """Build index mapping media_file to message metadata
-
-    This indexes all messages by their matched filenames (from preprocessing)
-
-    Args:
-        metadata: Parsed metadata.json content
-
-    Returns:
-        dict mapping media_file -> message dict
-    """
-    filename_index = {}
-
-    # Index messages from conversations
-    for conv_data in metadata.get("conversations", {}).values():
-        for message in conv_data.get("messages", []):
-            # Handle both singular media_file and plural media_files
-            if "media_file" in message:
-                filename_index[message["media_file"]] = message
-            elif "media_files" in message:
-                for media_file in message["media_files"]:
-                    filename_index[media_file] = message
-
-    # Index orphaned media by filename
-    for message in metadata.get("orphaned_media", []):
-        # Handle both singular media_file and plural media_files
-        if "media_file" in message:
-            filename_index[message["media_file"]] = message
-        elif "media_files" in message:
-            for media_file in message["media_files"]:
-                filename_index[media_file] = message
-
-    return filename_index
+    """Build index mapping media filename to message metadata."""
+    return ProcessorBase.build_media_filename_index(
+        metadata,
+        media_keys=["media_files"],
+        include_orphaned=True,
+    )
 
 
 def extract_media_id_from_filename(filename: str) -> Optional[str]:
-    """Extract media_id from filename
-
-    Patterns:
-    - YYYY-MM-DD_b~{media_id}.{ext}
-
-    Args:
-        filename: Media file name
-
-    Returns:
-        media_id or None
-    """
+    """Extract media_id from filename (pattern: YYYY-MM-DD_b~{media_id}.{ext})."""
     # Pattern: YYYY-MM-DD_b~{media_id}.{ext}
     match = re.match(r"^\d{4}-\d{2}-\d{2}_b~(.+)\.\w+$", filename)
     if match:
@@ -360,128 +474,28 @@ def extract_media_id_from_filename(filename: str) -> Optional[str]:
 
 
 def extract_date_from_filename(filename: str) -> Optional[str]:
-    """Extract date from filename
-
-    Args:
-        filename: Media file name with YYYY-MM-DD prefix
-
-    Returns:
-        date string in "YYYY-MM-DD" format or None
-    """
+    """Extract date from filename with YYYY-MM-DD prefix."""
     match = re.match(r"^(\d{4}-\d{2}-\d{2})_", filename)
     if match:
         return match.group(1)
     return None
 
 
-def generate_chat_filename(
-    message: dict, export_username: str, extension: str, used_filenames: set
-) -> str:
-    """Generate unique filename for a chat message
-
-    Format:
-    - Merged (duplicate): snap-messages-{username}-{YYYYMMDD}.{ext}
-    - DM: snap-messages-{username}-{other_user}-{YYYYMMDD}.{ext}
-    - Group: snap-messages-{username}-{sanitized_title}-{YYYYMMDD}.{ext}
-    - Orphaned: snap-messages-{username}-unknown-{YYYYMMDD}.{ext}
-
-    Sequence numbers (_2, _3, etc.) are only added if the base filename is already in use.
-
-    Args:
-        message: Message metadata dict (can have 'messages' array for merged duplicates)
-        export_username: Username from export
-        extension: File extension (including dot)
-        used_filenames: Set tracking already-used filenames
-
-    Returns:
-        Generated filename
-    """
-    # Check if this is a merged/duplicate message
+def _get_message_timestamp(message: dict) -> Optional[str]:
+    """Extract timestamp string from message metadata."""
     is_merged = "messages" in message and isinstance(message["messages"], list)
-    
-    # Get date string - use primary_created for merged messages
+
     if is_merged:
-        date_str = message.get("primary_created") or message["messages"][0].get("created")
-    else:
-        date_str = message.get("created")
-
-    # All messages should have full timestamp format: YYYY-MM-DD HH:MM:SS UTC
-    # Fallback to date-only parsing for backwards compatibility with old metadata
-    if date_str is None:
-        # Fallback to current date if no timestamp available
-        date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC")
-    
-    if len(date_str) == 10 and date_str.count(":") == 0:
-        # Legacy date-only format: YYYY-MM-DD
-        date_obj = datetime.strptime(date_str, "%Y-%m-%d")
-    else:
-        # Standard timestamp format: YYYY-MM-DD HH:MM:SS UTC
-        date_obj = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S UTC")
-
-    date_key = date_obj.strftime("%Y%m%d")
-
-    # Initialize conv_prefix for non-merged messages
-    conv_prefix = "unknown"
-
-    # For merged messages, use simplified naming without conversation
-    if is_merged:
-        base_filename = f"snap-messages-{export_username}-{date_key}{extension}"
-    else:
-        # Determine conversation type and identifier
-        conv_type = message.get("conversation_type")
-        conv_id = message.get("conversation_id")
-
-        # Handle orphaned media (no conversation context)
-        if conv_id is None or conv_type is None:
-            conv_prefix = "unknown"
-        elif conv_type == "dm":
-            # Direct message - use conversation_id (other user's username)
-            identifier = sanitize_filename(conv_id)
-            conv_prefix = identifier
-        else:
-            # Group chat - use conversation_title
-            title = message.get("conversation_title", "unknown")
-            identifier = sanitize_filename(title)
-            conv_prefix = identifier
-
-        # Generate base filename without sequence
-        base_filename = (
-            f"snap-messages-{export_username}-{conv_prefix}-{date_key}{extension}"
+        return message.get("primary_created") or (
+            message["messages"][0].get("created") if message["messages"] else None
         )
-
-    # Check if base filename is already used
-    if base_filename not in used_filenames:
-        used_filenames.add(base_filename)
-        return base_filename
-
-    # Base filename is taken, find next available sequence number
-    sequence = 2
-    while True:
-        if is_merged:
-            filename = f"snap-messages-{export_username}-{date_key}_{sequence}{extension}"
-        else:
-            filename = f"snap-messages-{export_username}-{conv_prefix}-{date_key}_{sequence}{extension}"
-        if filename not in used_filenames:
-            used_filenames.add(filename)
-            return filename
-        sequence += 1
+    else:
+        # Snapchat Messages uses `created`. Unmatched media entries use `timestamp`.
+        return message.get("created") or message.get("timestamp")
 
 
 def _update_snapchat_timestamps(file_path: Path, message: dict) -> bool:
-    """Update filesystem timestamps to match message date
-
-    Snapchat messages have complex timestamp handling with multiple formats:
-    - primary_created for merged messages
-    - created for single messages
-    - Formats: "YYYY-MM-DD HH:MM:SS UTC" or legacy "YYYY-MM-DD"
-
-    Args:
-        file_path: Path to the file
-        message: Message metadata with 'created' or 'primary_created' field
-
-    Returns:
-        True if successful, False otherwise
-    """
+    """Update filesystem timestamps to match message date."""
     # Parse date from message - use primary_created for merged messages
     if "primary_created" in message:
         date_str = message["primary_created"]
@@ -491,47 +505,50 @@ def _update_snapchat_timestamps(file_path: Path, message: dict) -> bool:
     if not date_str:
         return False
 
-    # All messages should have full timestamp format: YYYY-MM-DD HH:MM:SS UTC
-    # Fallback to date-only parsing for backwards compatibility with old metadata
-    if len(date_str) == 10 and date_str.count(":") == 0:
-        # Legacy date-only format: YYYY-MM-DD
-        timestamp_format = "%Y-%m-%d"
-    else:
-        # Standard timestamp format: YYYY-MM-DD HH:MM:SS UTC
-        timestamp_format = "%Y-%m-%d %H:%M:%S"
-
-    return update_file_timestamps(file_path, date_str, timestamp_format)
-
-
+    return update_file_timestamps(file_path, date_str)
 
 
 def _create_file_worker(args_tuple):
-    """Worker function for creating output files with overlays (Phase 1)
+    """Worker function for creating output files with overlays.
 
     Args:
-        args_tuple: Tuple of (media_path, message, export_username, output_dir,
-                             overlays_dir, output_filename)
+        args_tuple: (media_path, message, export_username, output_dir,
+                    output_filename, content_hash, original_filename)
 
     Returns:
-        Tuple of (success: bool, output_path: str or None, is_mkv: bool, message: dict, export_username: str)
+        Tuple of (success, output_path, is_mkv, message, export_username, content_hash,
+        original_filename, overlay_failure_context)
+
+        overlay_failure_context is None on success, or a dict with:
+            - error: str - the exception message
+            - source_media_path: str - original media file path
+            - overlay_source_path: str - the overlay that failed
+            - intended_mkv_path: str - what the MKV would have been
     """
-    media_path, message, export_username, output_dir, overlays_dir, output_filename = (
-        args_tuple
-    )
+    (
+        media_path,
+        message,
+        export_username,
+        output_dir,
+        output_filename,
+        content_hash,
+        original_filename,
+    ) = args_tuple
 
     try:
         # Determine file type
-        is_video = get_media_type(media_path) == "video"
-        is_image = get_media_type(media_path) == "image"
-        
+        is_video = get_media_type(media_path) == MediaType.VIDEO
+        is_image = get_media_type(media_path) == MediaType.IMAGE
+
         # Get file extension for filename generation
         file_ext = media_path.suffix.lower()
 
         # Get overlay from message metadata (matched during preprocessing)
+        # Uses overlay_source_path directly from metadata (hash-only preprocessing)
         overlay_path = None
-        overlay_filename = message.get("overlay_file")
-        if overlay_filename:
-            potential_overlay = overlays_dir / overlay_filename
+        overlay_source_path = message.get("overlay_source_path")
+        if overlay_source_path:
+            potential_overlay = Path(overlay_source_path)
             if potential_overlay.exists():
                 overlay_path = potential_overlay
 
@@ -541,426 +558,607 @@ def _create_file_worker(args_tuple):
         if overlay_path:
             if is_video:
                 # Video with overlay - create multi-track MKV
-                # Handle both single and merged message formats
+                # Build video metadata for date/GPS embedding
                 if "primary_created" in message:
                     # Merged message format
                     video_metadata = {
                         "date": message["primary_created"],
-                        "conversation_type": "multiple",
-                        "conversation_id": "merged",
-                        "conversation_title": f"{len(message['messages'])} conversations",
-                        "sender": "multiple",
-                        "content": message.get("content", ""),
                     }
                 else:
                     # Single message format
                     video_metadata = {
                         "date": message.get("created"),
-                        "conversation_type": message.get("conversation_type"),
-                        "conversation_id": message.get("conversation_id"),
-                        "conversation_title": message.get("conversation_title"),
-                        "sender": message.get("sender"),
-                        "content": message.get("content", ""),
                     }
 
-                success = create_video_with_overlay(
-                    media_path,
-                    overlay_path,
-                    output_path,
-                    video_metadata,
-                    export_username=export_username,
-                )
+                # Build description with full message context (handles merged messages)
+                video_description = _build_description(message, export_username)
 
-                if success:
-                    _update_snapchat_timestamps(output_path, message)
-                    # MKV files already have metadata embedded
-                    return (True, str(output_path), True, message, export_username)
-                else:
-                    # Fallback: copy original video with original extension
+                try:
+                    success = create_video_with_overlay(
+                        media_path,
+                        overlay_path,
+                        output_path,
+                        video_metadata,
+                        description=video_description,
+                        original_filename=original_filename,
+                    )
+
+                    if success:
+                        _update_snapchat_timestamps(output_path, message)
+                        # MKV files already have metadata embedded (including original_filename)
+                        return (
+                            True,
+                            str(output_path),
+                            True,
+                            message,
+                            export_username,
+                            content_hash,
+                            original_filename,
+                            None,  # No overlay failure
+                        )
+                    else:
+                        # Fallback: copy original video with original extension
+                        fallback_filename = output_filename.replace(".mkv", file_ext)
+                        fallback_path = output_dir / fallback_filename
+                        copy_file(media_path, fallback_path)
+                        _update_snapchat_timestamps(fallback_path, message)
+                        # Fallback file needs batch EXIF processing
+                        return (
+                            True,
+                            str(fallback_path),
+                            False,
+                            message,
+                            export_username,
+                            content_hash,
+                            original_filename,
+                            None,  # No overlay failure (just returned False)
+                        )
+                except OverlayProcessingError as e:
+                    # Overlay processing failed - copy base video as fallback
+                    # Return success with fallback path and failure context for tracking
+                    logger.warning(
+                        "Overlay processing failed for %s: %s - copying base video",
+                        media_path.name,
+                        e,
+                    )
                     fallback_filename = output_filename.replace(".mkv", file_ext)
                     fallback_path = output_dir / fallback_filename
-                    shutil.copy2(media_path, fallback_path)
+                    copy_file(media_path, fallback_path)
                     _update_snapchat_timestamps(fallback_path, message)
-                    # Fallback file needs batch EXIF processing
-                    return (True, str(fallback_path), False, message, export_username)
+                    # Return success with fallback path and failure context
+                    overlay_failure_context = {
+                        "error": str(e),
+                        "source_media_path": str(media_path),
+                        "overlay_source_path": str(overlay_path),
+                        "intended_mkv_path": str(output_path),
+                    }
+                    return (
+                        True,
+                        str(fallback_path),
+                        False,
+                        message,
+                        export_username,
+                        content_hash,
+                        original_filename,
+                        overlay_failure_context,
+                    )
 
             elif is_image:
                 # Image with overlay - composite
-                success = create_image_with_overlay(
-                    media_path, overlay_path, output_path
-                )
-
-                if success:
+                try:
+                    create_image_with_overlay(media_path, overlay_path, output_path)
                     _update_snapchat_timestamps(output_path, message)
                     # Image needs batch EXIF processing
-                    return (True, str(output_path), False, message, export_username)
-                else:
-                    # Fallback: copy original
-                    shutil.copy2(media_path, output_path)
+                    return (
+                        True,
+                        str(output_path),
+                        False,
+                        message,
+                        export_username,
+                        content_hash,
+                        original_filename,
+                        None,  # No overlay failure
+                    )
+                except OverlayProcessingError as e:
+                    # Overlay processing failed - copy base image as fallback
+                    # Return success with fallback path and failure context for tracking
+                    logger.warning(
+                        "Overlay processing failed for %s: %s - copying base image",
+                        media_path.name,
+                        e,
+                    )
+                    copy_file(media_path, output_path)
                     _update_snapchat_timestamps(output_path, message)
-                    return (True, str(output_path), False, message, export_username)
+                    # Return success with failure context
+                    overlay_failure_context = {
+                        "error": str(e),
+                        "source_media_path": str(media_path),
+                        "overlay_source_path": str(overlay_path),
+                        "intended_output_path": str(output_path),
+                    }
+                    return (
+                        True,
+                        str(output_path),
+                        False,
+                        message,
+                        export_username,
+                        content_hash,
+                        original_filename,
+                        overlay_failure_context,
+                    )
             else:
                 # Unknown file type with overlay - just copy
-                shutil.copy2(media_path, output_path)
+                copy_file(media_path, output_path)
                 _update_snapchat_timestamps(output_path, message)
-                return (True, str(output_path), False, message, export_username)
+                return (
+                    True,
+                    str(output_path),
+                    False,
+                    message,
+                    export_username,
+                    content_hash,
+                    original_filename,
+                    None,  # No overlay failure
+                )
         else:
             # No overlay - just copy
-            shutil.copy2(media_path, output_path)
+            copy_file(media_path, output_path)
             _update_snapchat_timestamps(output_path, message)
             # File needs batch EXIF processing
-            return (True, str(output_path), False, message, export_username)
+            return (
+                True,
+                str(output_path),
+                False,
+                message,
+                export_username,
+                content_hash,
+                original_filename,
+                None,  # No overlay failure
+            )
 
     except Exception as e:
-        logger.error(f"Error processing {media_path.name}: {e}")
-        return (False, None, False, message, export_username)
+        logger.error("Error processing %s: %s", media_path.name, e)
+        return (
+            False,
+            None,
+            False,
+            message,
+            export_username,
+            content_hash,
+            original_filename,
+            None,  # No overlay failure context for general errors
+        )
 
 
 def process_logic(
     input_dir,
     output_dir="processed_messages",
-    temp_dir="../pre",
-    verbose=False,
-    workers=None,
-    username_override=None,
-):
-    """Core processing logic for Snapchat Messages exports
+    threads=None,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Core processing logic for Snapchat Messages exports.
 
-    Args:
-        input_dir: Input directory (raw export or preprocessed)
-        output_dir: Output directory for processed files
-        temp_dir: Directory for temporary preprocessing files
-        verbose: Enable verbose logging
-        workers: Number of parallel workers (None = CPU count - 1)
-        username_override: Optional override for export username (used for consolidated exports)
+    Expects input_dir to be preprocessed (via memoria.py preprocessing phase
+    or by calling SnapchatMessagesProcessor.preprocess() directly).
+
+    Returns:
+        True if processing succeeded, False otherwise.
     """
-    # Logging is configured by the main process
-    # Verbose mode enables detailed logging to file
-    
-    # Pass log filename to worker processes if in verbose mode
-    log_filename = None
-
     # Validate input directory exists
     input_dir = Path(input_dir)
     if not input_dir.exists():
-        logger.error(f"Input directory not found: {input_dir}")
-        return
+        logger.error("Input directory not found: %s", short_path(input_dir))
+        return False
 
     # Check for required tools
-    if not check_exiftool():
-        print_exiftool_error()
-        return
-
-    if not check_ffmpeg():
-        print_ffmpeg_error()
-        return
-
-    if not check_pillow():
-        logger.error("PIL/Pillow is not installed")
-        logger.error("Please install Pillow:")
-        logger.error("  pip install Pillow")
-        return
+    if not SnapchatMessagesProcessor.check_dependencies():
+        return False
 
     logger.info("Snapchat Messages Processor")
-    logger.info("=" * 50)
 
-    # Determine if input needs preprocessing
     output_dir = Path(output_dir)
 
-    # Check if input is already preprocessed
-    if is_preprocessed_directory(str(input_dir)):
-        logger.info(f"Input directory is already preprocessed: {input_dir}")
-        _process_snapchat_working_directory(
-            input_dir, output_dir, workers, log_filename
+    # Require preprocessed input
+    if not SnapchatMessagesProcessor.is_preprocessed_export_dir(
+        input_dir, container_key="conversations"
+    ):
+        logger.error(
+            "Input directory is not preprocessed: %s. "
+            "Call preprocess() first or run via memoria.py.",
+            input_dir,
         )
-    else:
-        logger.info(f"Input directory is raw export: {input_dir}")
-        logger.info("Running preprocessing...")
+        return False
 
-        # Use context manager for temp directory with automatic cleanup
-        with temp_processing_directory(temp_dir, "snap_msgs") as temp_dir_path:
-            logger.info(f"Preprocessing to: {temp_dir_path}")
-
-            # Run preprocessing with final output directory for failure tracking
-            # Note: output_dir already has /messages appended by the caller (process method)
-            preprocessor = SnapchatPreprocessor(
-                export_path=Path(input_dir),
-                output_dir=temp_dir_path,
-                workers=workers,
-                final_output_dir=output_dir,
-                username_override=username_override,
-            )
-            preprocessor.process()
-
-            logger.info(f"Preprocessing complete. Using: {temp_dir_path}")
-            _process_snapchat_working_directory(
-                temp_dir_path, output_dir, workers, log_filename
-            )
+    logger.info("Processing preprocessed directory: %s", short_path(input_dir))
+    return _process_snapchat_working_directory(
+        input_dir, output_dir, threads, dedup_manifest
+    )
 
 
-def _process_snapchat_working_directory(working_dir, output_dir, workers, log_filename):
-    """Process a working directory (preprocessed Snapchat Messages export)
+def _process_snapchat_working_directory(
+    working_dir,
+    output_dir,
+    threads,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Process a working directory (preprocessed Snapchat Messages export).
 
-    Args:
-        working_dir: Path to preprocessed directory with metadata.json and media/
-        output_dir: Output directory for processed files
-        workers: Number of parallel workers
-        log_filename: Log filename for worker processes
+    Returns:
+        True if processing succeeded, False otherwise.
     """
     # Ensure working_dir is a Path
     working_dir = Path(working_dir)
 
     # Configuration
     metadata_file = working_dir / "metadata.json"
-    media_dir = working_dir / "media"
-    overlays_dir = working_dir / "overlays"
 
     # Check for metadata file (should exist after preprocessing or if already preprocessed)
     if not metadata_file.exists():
-        logger.error(f"Metadata file not found: {metadata_file}")
-        return
-
-    # Check for media directory
-    if not media_dir.exists():
-        logger.error(f"Media directory not found: {media_dir}")
-        return
+        logger.error("Metadata file not found: %s", short_path(metadata_file))
+        return False
 
     # Load metadata
-    logger.info(f"Loading metadata from {metadata_file}...")
-    metadata = load_metadata(metadata_file)
-
-    export_username = metadata.get("export_info", {}).get(
-        "export_username", "unknown"
+    logger.info("Loading metadata from %s...", short_path(metadata_file))
+    metadata = SnapchatMessagesProcessor.load_metadata(
+        metadata_file,
+        validate=True,
+        require_source_paths=True,
+        processor_name="Snapchat Messages",
     )
-    logger.info(f"Export username: {export_username}")
+
+    export_info = metadata.get("export_info", {})
+    export_username = export_info.get("export_username")
+    log.export_username(export_username)
+
+    # Initialize failure tracker for this export
+    failure_tracker = FailureTracker(
+        processor_name="Snapchat Messages",
+        export_directory=str(working_dir),
+    )
 
     # Build media index
     logger.info("Building media index...")
     media_index = build_media_index(metadata)
     filename_index = build_filename_index(metadata)
-    logger.info(f"Found {len(media_index)} messages with media IDs")
-    logger.info(f"Found {len(filename_index)} orphaned media entries by filename")
+    logger.info("Found %d messages with media IDs", len(media_index))
+    logger.info(
+        "Indexed %d media items by filename (including unmatched_media)",
+        len(filename_index),
+    )
 
-    # Scan media directory
-    logger.info(f"Scanning media directory: {media_dir}")
-    media_files = []
-    for ext in ["*.jpg", "*.jpeg", "*.png", "*.mp4", "*.mov", "*.webp"]:
-        media_files.extend(media_dir.glob(ext))
+    # Build list of source files from metadata.
+    #
+    # Conversation messages store:
+    #   media_files + source_paths{filename -> absolute path}
+    # Unmatched media entries store:
+    #   filename + source_path
+    media_files: list[Path] = []
+    missing_source_path = 0
+    missing_path_examples: list[str] = []
+    missing_file_count = 0
+    missing_file_examples: list[str] = []
+    for filename, ctx in filename_index.items():
+        source_path_str: Optional[str] = None
+        if isinstance(ctx, dict) and ctx.get("source_path"):
+            source_path_str = ctx.get("source_path")
+        else:
+            source_paths = ctx.get("source_paths", {}) if isinstance(ctx, dict) else {}
+            if isinstance(source_paths, dict):
+                source_path_str = source_paths.get(filename)
 
-    logger.info(f"Found {len(media_files)} media files")
+        if not source_path_str:
+            missing_source_path += 1
+            if len(missing_path_examples) < 5:
+                missing_path_examples.append(filename)
+            continue
+
+        source_path = Path(source_path_str)
+        if source_path.exists():
+            media_files.append(source_path)
+        else:
+            missing_file_count += 1
+            if len(missing_file_examples) < 5:
+                missing_file_examples.append(short_path(source_path))
+
+    if missing_source_path > 0:
+        logger.info(
+            "Missing source_path for %d files (e.g. %s)",
+            missing_source_path,
+            ", ".join(missing_path_examples),
+        )
+    if missing_file_count > 0:
+        logger.info(
+            "Source file not found for %d files (e.g. %s)",
+            missing_file_count,
+            ", ".join(missing_file_examples),
+        )
+
+    logger.info("Found %d media files from metadata", len(media_files))
+
+    # Filter out secondary files based on dedup manifest (using hash-based lookup)
+    file_hashes = metadata.get("file_hashes", {})
+    skipped_secondary_files: list[str] = []
+    if dedup_manifest:
+        original_count = len(media_files)
+        filtered_files = []
+        for f in media_files:
+            content_hash = file_hashes.get(f.name)
+            source_path_str = str(f)
+            if SnapchatMessagesProcessor.should_skip_for_dedup(
+                dedup_manifest, content_hash, "Snapchat Messages", source_path_str
+            ):
+                skipped_secondary_files.append(source_path_str)
+            else:
+                filtered_files.append(f)
+        media_files = filtered_files
+        skipped_count = original_count - len(media_files)
+        if skipped_count > 0:
+            log.skipped_secondary(skipped_count)
+
+    # Check for no media files (export-level soft-fail)
+    if not media_files:
+        return SnapchatMessagesProcessor.finish_without_media(
+            "Snapchat Messages",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
+        )
 
     # Create output directory (subdirectory already set by caller)
     output_dir.mkdir(exist_ok=True, parents=True)
 
     # Match media files to messages
-    logger.info("\nMatching media files to messages...")
+    logger.info("Matching media files to messages...")
     matched_files = []
-    unmatched_files = []
+    orphaned_media_files = []
 
     for media_file in media_files:
-        # Try to extract media_id from filename
         media_id = extract_media_id_from_filename(media_file.name)
 
-        if media_id and media_id in media_index:
-            # Direct match by media_id
-            message = media_index[media_id]
-            matched_files.append((media_file, message))
-        elif media_file.name in filename_index:
-            # Match by filename (for orphaned media without media_id)
-            message = filename_index[media_file.name]
-            matched_files.append((media_file, message))
+        if media_file.name in filename_index:
+            # Exact entry for this file (conversation entries and unmatched_media)
+            matched_files.append((media_file, filename_index[media_file.name]))
+        elif media_id and media_id in media_index:
+            matched_files.append((media_file, media_index[media_id]))
         else:
-            # Could not match - add to unmatched
-            unmatched_files.append(media_file)
+            # Could not match to any metadata entry - orphaned media (matching failure)
+            orphaned_media_files.append(media_file)
 
-    logger.info(f"Matched {len(matched_files)} files")
-    logger.info(f"Unmatched {len(unmatched_files)} files")
+    logger.info("Matched %d files", len(matched_files))
+    logger.info("Orphaned media files: %d", len(orphaned_media_files))
 
     # Pre-generate all output filenames to ensure deterministic naming
     logger.info("Pre-generating output filenames...")
-    used_filenames = set()
-    output_filenames = []  # List of output filenames in same order as matched_files
+    # Enable content hash suffix for cross-process uniqueness when in dedup mode
+    filename_gen = FilenameGenerator(
+        "snap",
+        export_username,
+        service="msgs",
+        include_content_hash=(dedup_manifest is not None),
+    )
+    output_filenames = []  # List of output filenames in same order as dated_files
+    dated_files = []  # matched_files that can be named, with their own message dict
 
     for media_file, message in matched_files:
-        is_video = get_media_type(media_file) == "video"
+        is_video = get_media_type(media_file) == MediaType.VIDEO
 
         # Get file extension for filename generation
         file_ext = media_file.suffix.lower()
 
-        # Check if this file will get an overlay and become MKV
-        overlay_filename = message.get("overlay_file")
+        # Check if this file will get an overlay and become MKV.
+        # Conversation messages use top-level overlay_source_path.
+        # Unmatched media entries store extra fields under metadata{}.
+        overlay_source_path = message.get("overlay_source_path") or (
+            (message.get("metadata") or {}).get("overlay_source_path", "")
+            if isinstance(message, dict)
+            else ""
+        )
         will_have_overlay = False
-        if overlay_filename:
-            potential_overlay = overlays_dir / overlay_filename
-            if potential_overlay.exists() and is_video:
+        if overlay_source_path and is_video:
+            if Path(overlay_source_path).exists():
                 will_have_overlay = True
 
-        # Generate filename with appropriate extension
-        if will_have_overlay:
-            output_filename = generate_chat_filename(
-                message, export_username, ".mkv", used_filenames
+        # Generate output filename from canonical timestamp (dedup merged earliest preferred)
+        timestamp = _get_message_timestamp(message)
+        content_hash = file_hashes.get(media_file.name)
+        canonical_ts = get_canonical_timestamp(dedup_manifest, content_hash, timestamp)
+        if SnapchatMessagesProcessor.track_missing_timestamp(
+            failure_tracker, media_file, canonical_ts
+        ):
+            continue
+        # Files of one message can have different dates: don't share the dict
+        dated_files.append(
+            (media_file, {**message, "canonical_timestamp": canonical_ts})
+        )
+        # If adding the overlay fails, the video is saved under its own extension,
+        # so that name must be free too
+        extensions = [".mkv", file_ext] if will_have_overlay else [file_ext]
+        output_filenames.append(
+            filename_gen.generate_base(
+                canonical_ts, extensions, content_hash=content_hash
             )
-        else:
-            output_filename = generate_chat_filename(
-                message, export_username, file_ext, used_filenames
-            )
-
-        output_filenames.append(output_filename)
+            + extensions[0]
+        )
+    matched_files = dated_files
 
     # Process matched files with parallel processing
-    logger.info(f"Processing {len(matched_files)} matched files to {output_dir}/")
-    logger.info("=" * 50)
+    logger.info(
+        "Processing %d matched files to %s/",
+        len(matched_files),
+        short_path(output_dir),
+    )
 
-    # Determine number of parallel workers
-    num_workers = workers if workers is not None else default_worker_count()
-    logger.info(f"Using {num_workers} parallel workers")
+    # Determine number of parallel threads
+    num_threads = threads if threads is not None else default_thread_count()
+    logger.info("Using %d parallel threads", num_threads)
 
     # Prepare arguments for parallel processing
     process_args = []
     for idx, (media_file, message) in enumerate(matched_files):
         output_filename = output_filenames[idx]
+        # Get content_hash from cached file_hashes (computed during catalog phase)
+        content_hash = file_hashes.get(media_file.name)
+        # Get original filename for XMP:PreservedFileName embedding
+        original_filename = media_file.name
         process_args.append(
             (
                 media_file,
                 message,
                 export_username,
                 output_dir,
-                overlays_dir,
                 output_filename,
+                content_hash,
+                original_filename,
             )
         )
 
-    # Process files in parallel
-    # Phase 1: Create all files with overlays in parallel
-    success_count = 0
-    failed_count = 0
+    # Process files in parallel using threads
+    # Note: Logging is configured in-process, no initializer needed for threads
+    results = SnapchatMessagesProcessor.process_items_threaded(
+        tasks=process_args,
+        worker_fn=_create_file_worker,
+        num_threads=num_threads,
+        description="Creating files",
+    )
 
-    if num_workers > 1:
-        # Specify app modules for DEBUG level in workers
-        worker_app_modules = [
-            __name__,
-            "common.overlay",
-            "common.video_encoder",
-            "processors.snapchat_messages.preprocess",
-        ]
-        with Pool(
-            processes=num_workers,
-            initializer=init_worker_logging,
-            initargs=(log_filename, worker_app_modules),
-        ) as pool:
-            results = list(
-                progress_bar(
-                    pool.imap(_create_file_worker, process_args),
-                    PHASE_PROCESS,
-                    "Creating files",
-                    total=len(process_args),
-                )
+    # Phase 2: Track overlay failures and collect non-MKV files for batch EXIF processing
+    # Result tuple: (success, output_path, is_mkv, message, exp_username, content_hash,
+    #                original_filename, overlay_failure_context)
+    # Track overlay failures before collecting results (fallback files still go through EXIF)
+    overlay_failure_count = 0
+    for r in results:
+        success = r[0]
+        output_path = r[1]
+        overlay_failure_context = r[7] if len(r) > 7 else None
+
+        if success and output_path and overlay_failure_context:
+            # Overlay embedding failed - track as processing failure
+            # The fallback output will still go through EXIF processing,
+            # and FailureTracker will move it to issues/failed-processing/
+            failure_tracker.add_processing_failure(
+                media_path=Path(output_path),
+                metadata=r[3],  # message
+                reason="overlay_embed_failed",
+                error_details=overlay_failure_context.get("error", "Unknown error"),
+                context={
+                    "source_media_path": overlay_failure_context.get(
+                        "source_media_path"
+                    ),
+                    "overlay_source_path": overlay_failure_context.get(
+                        "overlay_source_path"
+                    ),
+                    "intended_mkv_path": overlay_failure_context.get(
+                        "intended_mkv_path"
+                    ),
+                },
             )
-    else:
-        # Single-threaded for debugging
-        results = []
-        for args_tuple in progress_bar(process_args, PHASE_PROCESS, "Creating files"):
-            results.append(_create_file_worker(args_tuple))
+            overlay_failure_count += 1
 
-    # Phase 2: Collect non-MKV files for batch EXIF processing
-    file_paths = []
-    file_info = []
+    if overlay_failure_count > 0:
+        logger.info("Tracked %d overlay embedding failures", overlay_failure_count)
 
-    for success, output_path, is_mkv, message, exp_username in results:
-        if success and output_path:
-            success_count += 1
-            # Only add non-MKV files to batch processing list
-            # (MKV files already have metadata from overlay creation)
-            if not is_mkv:
-                file_paths.append(output_path)
-                file_info.append((output_path, message, exp_username))
-        else:
-            failed_count += 1
+    # Skip MKV files in file_info (they already have metadata from overlay creation)
+    def extract_non_mkv_info(r):
+        is_mkv = r[2]
+        if is_mkv:
+            return None  # Skip MKV files from EXIF processing
+        return (
+            r[1],
+            r[3],
+            r[4],
+            r[5],
+            r[6],
+        )  # (output_path, message, exp_username, hash, original_filename)
 
-    logger.info(f"\nCreated {success_count} files ({len(file_info)} need EXIF processing)")
+    collected = SnapchatMessagesProcessor.collect_processing_results(
+        results, extract_non_mkv_info
+    )
 
-    # Phase 3: Batch process EXIF operations on non-MKV files
-    exif_rebuilt_count = 0
-    if file_paths:
-        logger.info("Batch processing EXIF metadata...")
+    logger.info(
+        "Created %d files (%d need EXIF processing)",
+        collected.success_count,
+        len(collected.file_info),
+    )
 
-        # Batch validate and rebuild
-        corrupted_files = batch_validate_exif(file_paths)
-        if corrupted_files:
-            logger.info(f"Rebuilding {len(corrupted_files)} corrupted EXIF structures...")
-            batch_rebuild_exif(list(corrupted_files))
-            exif_rebuilt_count = len(corrupted_files)
+    # Phase 3: Correct file extensions and batch process EXIF metadata
+    logger.info("Batch processing EXIF metadata...")
 
-        # Batch read and write metadata
-        existing_metadata_map = batch_read_existing_metadata(file_paths)
-        batch_write_metadata_snapchat_messages(file_info, existing_metadata_map)
+    # Build metadata lookup for failure tracking
+    file_info_map = {info[0]: info for info in collected.file_info}
 
-    # Handle unmatched files - copy to failed-matching directory
-    if unmatched_files:
-        logger.info(f"Processing {len(unmatched_files)} unmatched files...")
-        failed_matching_dir = output_dir / "issues" / "failed-matching" / "media"
-        failed_matching_dir.mkdir(exist_ok=True, parents=True)
+    def metadata_for_file(file_path: str) -> Optional[dict]:
+        info = file_info_map.get(file_path)
+        return info[1] if info else None  # info[1] is message
 
-        for media_file in unmatched_files:
-            try:
-                # Copy to failed-matching directory with original filename
-                shutil.copy2(media_file, failed_matching_dir / media_file.name)
-            except Exception as e:
-                logger.error(f"Error copying unmatched file {media_file.name}: {e}")
+    _, _, exif_rebuilt_count = SnapchatMessagesProcessor.finalize_files(
+        collected.file_paths,
+        collected.file_info,
+        _build_metadata_requests,
+        dedup_manifest,
+        path_index=0,
+        failure_tracker=failure_tracker,
+        metadata_for_file=metadata_for_file,
+    )
+
+    # Handle orphaned media files via FailureTracker (matching failure)
+    if orphaned_media_files:
+        logger.info(
+            "Tracking %d orphaned media files via FailureTracker...",
+            len(orphaned_media_files),
+        )
+        for media_file in orphaned_media_files:
+            failure_tracker.add_orphaned_media(
+                media_path=Path(media_file),
+                reason="No matching metadata found",
+            )
+
+    # Handle failures - copy orphaned media files and generate report
+    failure_tracker.handle_failures(output_dir)
+
+    # Save dedup references for skipped secondary files
+    if dedup_manifest and skipped_secondary_files:
+        save_dedup_metadata(
+            manifest=dedup_manifest,
+            skipped_files=skipped_secondary_files,
+            processor_name="Snapchat Messages",
+            output_dir=output_dir,
+        )
 
     # Print summary using shared utility
     print_processing_summary(
-        success=success_count,
-        failed=failed_count,
+        success=collected.success_count,
+        failed=collected.failed_count,
         total=len(media_files),
         output_dir=str(output_dir),
         extra_stats={
             "EXIF structures rebuilt": exif_rebuilt_count,
-            "Unmatched": len(unmatched_files),
+            "Orphaned media": len(orphaned_media_files),
         },
     )
 
-    if unmatched_files:
+    if orphaned_media_files:
         logger.info(
-            f"Unmatched files saved to: {(output_dir / 'issues' / 'failed-matching' / 'media').absolute()}"
+            "Orphaned media files were tracked via FailureTracker (see issues/failure-report.json)."
         )
 
-    print("\nNote: Videos with overlays are saved as multi-track MKV files:")
-    print("  - Track 0 (default): Video with overlay embedded")
-    print("  - Track 1: Original video without overlay")
-    print("  Switch tracks in VLC: Video > Video Track > Select track")
+    logger.info("Note: Videos with overlays are saved as multi-track MKV files:")
+    logger.info("  - Track 0 (default): Video with overlay embedded")
+    logger.info("  - Track 1: Original video without overlay")
+    logger.info("  Switch tracks in VLC: Video > Video Track > Select track")
 
-    # Move any needs_matching folders from the preprocessing temp dir
-    # into the final processed output so they persist after cleanup.
+    # Materialize ambiguous cases from metadata into output/issues/needs_matching/
+    # These were recorded during preprocessing with source_path for each file
     try:
-        needs_matching_src = working_dir / "needs_matching"
-        if needs_matching_src.exists() and needs_matching_src.is_dir():
-            needs_matching_dest = output_dir / "needs_matching"
-            needs_matching_dest.mkdir(parents=True, exist_ok=True)
-
-            for child in needs_matching_src.iterdir():
-                dest_path = needs_matching_dest / child.name
-                try:
-                    # If destination exists, merge by moving contents where possible
-                    if dest_path.exists() and child.is_dir():
-                        # Move each item within the child directory
-                        for sub in child.iterdir():
-                            shutil.move(str(sub), str(dest_path / sub.name))
-                        try:
-                            child.rmdir()
-                        except Exception:
-                            pass
-                    else:
-                        shutil.move(str(child), str(dest_path))
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to move {child} to {dest_path}: {e}"
-                    )
-
+        materialized = SnapchatMessagesProcessor.materialize_ambiguous_cases(
+            metadata, output_dir
+        )
+        if materialized > 0:
+            needs_matching_dest = output_dir / "issues" / "needs_matching"
             logger.info(
-                f"Ambiguous cases moved to: {needs_matching_dest.absolute()}"
+                "Ambiguous cases created in: %s", short_path(needs_matching_dest)
             )
     except Exception as e:
-        logger.warning(
-            f"Failed to move needs_matching directory to output: {e}"
-        )
+        logger.warning("Failed to materialize ambiguous cases: %s", e)
+
+    return True

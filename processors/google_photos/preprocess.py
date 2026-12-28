@@ -10,103 +10,100 @@ Organizes Google Photos export files and creates cleaned metadata:
 
 import json
 import logging
-import shutil
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
-import sys
-import argparse
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
-import multiprocessing
-import xxhash
 
-from common.progress import PHASE_PREPROCESS, futures_progress
+from common.detection import (
+    DetectionResult,
+    detect_from_dirname,
+    find_google_path,
+    resolve_username,
+)
+from common.files.scanner import iter_subdirs, iter_files
+from common.files.types import ALL_MEDIA_EXTENSIONS
+from common.output.logging import get_processor_logger
+from common.output.progress import PHASE_PREPROCESS
+from common.output.summary import print_preprocessing_stats
+from common.preprocess.context_mergers import merge_albums
+from common.processing import process_parallel_threaded
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
-from common.file_utils import detect_and_correct_extension
-from common.utils import ALL_MEDIA_EXTENSIONS
-from common.filter_banned_files import BannedFilesFilter
-from common.failure_tracker import FailureTracker
-
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
-class GooglePhotosPreprocessor:
+class GooglePhotosPreprocessor(PreprocessorBase):
     """Preprocesses Google Photos export by organizing files and cleaning metadata"""
 
     # Compiled regex patterns for better performance
     SUPPLEMENTAL_WITH_DUP_PATTERN = re.compile(r"(\.[^.]+)\.supp[^.]*\((\d+)\)\.json$")
     SUPPLEMENTAL_PATTERN = re.compile(r"\.supp[^.]*\.json$")
     FILE_INDEX_PATTERN = re.compile(r"\((\d+)\)(\.[^.]+)$")
+    # Pattern to match Google Photos edit suffixes (e.g., -edited, -effects, -collage)
+    # These are appended by Google Photos when saving edited versions
+    EDIT_SUFFIX_PATTERN = re.compile(
+        r"-(?:edited|effect[s]?|collage|animation|movie)$", re.IGNORECASE
+    )
+    # Used to build fast candidate sets for "long common prefix" matchers without O(n) scans
+    _PREFIX_INDEX_LEN_STRONG = 40
+    _PREFIX_INDEX_LEN_WEAK = 30
 
     def __init__(
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
     ):
-        self.export_path = Path(export_path)
-        self.photos_dir = self.export_path / "Google Photos"
-
-        # Output directories
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_output_dir = output_base / "media"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
-
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = Path(final_output_dir) if final_output_dir else output_base
-
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
+        super().__init__(
             processor_name="Google Photos",
-            export_directory=str(export_path),
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
         )
 
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-        
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
-        self.destination_lock = Lock()
-        self.hash_lock = Lock()
+        # Support both raw and Takeout layouts
+        self.photos_dir = self._resolve_google_photos_dir(self.export_path)
 
-        # Statistics
-        self.stats = {
-            "total_albums": 0,
-            "total_media_files": 0,
-            "media_copied": 0,
-            "matched_files": 0,
-            "unmatched_files": 0,
-            "fuzzy_matches": 0,
-            "extensions_corrected": 0,
-            "duplicate_files": 0,
-            "deduplicated_files": 0,
-            "skipped_banned": 0,
-        }
+        # Set up context merger for album accumulation
+        self.set_context_merger(merge_albums)
 
-        # Log entries
-        self.log_entries = []
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_albums": 0,
+                "total_media_files": 0,
+                "unique_files": 0,
+                "matched_files": 0,
+                "unmatched_files": 0,
+                "fuzzy_matches": 0,
+                "deduplicated_files": 0,
+                "skipped_banned": 0,
+            }
+        )
 
-        # Track copied files to avoid duplicates
-        self.copied_files = {}  # maps (size, hash) -> destination_filename
+        # Track destination filenames to avoid collisions (used by base class)
         self.destination_files = {}  # maps destination_filename -> source_path
-        
-        # Track file hashes for deduplication across albums
-        # Maps hash -> {"filename": str, "albums": [str], "metadata": Dict}
-        self.file_hashes = {}
+
+        # Storage for parsed metadata keyed by source path
+        self._parsed_metadata: Dict[str, Dict] = {}
+
+    @staticmethod
+    def _resolve_google_photos_dir(export_path: Path) -> Path:
+        """Resolve the Google Photos directory for both raw and Takeout exports."""
+        raw = export_path / "Google Photos"
+        if raw.exists() and raw.is_dir():
+            return raw
+        takeout = export_path / "Takeout" / "Google Photos"
+        if takeout.exists() and takeout.is_dir():
+            return takeout
+        # Default (for error messages)
+        return raw
 
     def is_banned(self, path: Path) -> bool:
         """
@@ -120,54 +117,89 @@ class GooglePhotosPreprocessor:
         """
         return self.banned_filter.is_banned(path)
 
-    def log_message(self, category: str, message: str, details: str = "") -> None:
-        """Add a log entry (thread-safe)"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {message}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
-
-    def save_log(self) -> None:
-        """Save log entries to log file"""
-        if not self.log_entries:
-            return
-
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Google Photos Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
-
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
-
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
-
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
-
     def validate_export(self) -> bool:
-        """Validate that export directory has required structure"""
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        """Validate that export directory has required structure."""
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.photos_dir.exists():
-            print(f"ERROR: Google Photos directory not found: {self.photos_dir}")
+        # Re-resolve in case export_path was populated after init (tests/generators)
+        self.photos_dir = self._resolve_google_photos_dir(self.export_path)
+
+        if not self.require_exists(self.photos_dir, label="Google Photos directory"):
             return False
 
         # Check if at least one album folder exists
-        album_folders = [d for d in self.photos_dir.iterdir() if d.is_dir()]
-        if not album_folders:
-            print(f"ERROR: No album folders found in {self.photos_dir}")
+        if not self.require_any_dirs(self.photos_dir, label="album"):
             return False
 
         return True
+
+    def detect_username(self) -> DetectionResult:
+        """Detect export username using available sources.
+
+        Priority:
+        1. Profile/Profile.json - Google account profile
+        2. Google Chat user_info.json - if Chat is in same export
+        3. Directory name pattern (google-username-YYYYMMDD)
+
+        Returns:
+            DetectionResult with username and source
+        """
+
+        def detect_from_profile_json(path: Path) -> Optional[str]:
+            """Extract username from Profile/Profile.json."""
+            profile_path = find_google_path(path, "Profile", "Profile.json")
+            if not profile_path.exists():
+                return None
+            try:
+                with open(profile_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                # Get first email and strip @gmail.com
+                emails = data.get("emails", [])
+                if emails:
+                    email = emails[0].get("value", "")
+                    if "@gmail.com" in email:
+                        return email.replace("@gmail.com", "")
+                    # For non-gmail, use the part before @
+                    if "@" in email:
+                        return email.split("@")[0]
+                return None
+            except Exception:
+                return None
+
+        def detect_from_google_chat_user_info(path: Path) -> Optional[str]:
+            """Extract username from Google Chat user_info.json if present."""
+            users_dir = find_google_path(path, "Google Chat", "Users")
+            if not users_dir.exists():
+                return None
+            try:
+                user_dirs = [d for d in users_dir.iterdir() if d.is_dir()]
+                if not user_dirs:
+                    return None
+                user_info_path = user_dirs[0] / "user_info.json"
+                if not user_info_path.exists():
+                    return None
+                with open(user_info_path, "r", encoding="utf-8") as f:
+                    user_data = json.load(f)
+                email = user_data.get("user", {}).get("email")
+                if email:
+                    return email.replace("@gmail.com", "")
+                return None
+            except Exception:
+                return None
+
+        def detect_from_dirname_google(path: Path) -> Optional[str]:
+            """Extract username from directory name."""
+            return detect_from_dirname(path, "google")
+
+        return resolve_username(
+            self.export_path,
+            [
+                ("Profile.json", detect_from_profile_json),
+                ("Google Chat user_info.json", detect_from_google_chat_user_info),
+                ("dirname", detect_from_dirname_google),
+            ],
+        )
 
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
@@ -189,63 +221,43 @@ class GooglePhotosPreprocessor:
 
     def scan_albums(self) -> List[Tuple[str, Path]]:
         """
-        Scan Google Photos directory for all album folders
-        Returns list of (album_name, folder_path) tuples
+        Scan Google Photos directory for all album folders.
+
+        Returns list of (album_name, folder_path) tuples.
+
+        Uses shared iter_subdirs utility for consistent directory scanning
+        with automatic hidden file and banned pattern filtering.
         """
         albums = []
 
-        try:
-            import os
-            with os.scandir(self.photos_dir) as entries:
-                for entry in sorted(entries, key=lambda e: e.name):
-                    if not entry.is_dir():
-                        continue
+        def has_files(album_dir: Path) -> bool:
+            """Check if directory contains at least one file."""
+            try:
+                for item in album_dir.iterdir():
+                    if item.is_file():
+                        return True
+            except OSError:
+                pass
+            return False
 
-                    # Skip system directories early
-                    if entry.name.startswith((".", "_")):
-                        continue
-
-                    album_dir = Path(entry.path)
-
-                    # Skip banned directories
-                    if self.is_banned(album_dir):
-                        with self.stats_lock:
-                            self.stats["skipped_banned"] += 1
-                        self.log_message(
-                            "SKIPPED_BANNED",
-                            f"Skipped banned directory: {entry.name}",
-                        )
-                        continue
-
-                    album_name = entry.name
-
-                    # Check if folder has media or metadata
-                    has_content = False
-                    with os.scandir(album_dir) as items:
-                        for item in items:
-                            if item.is_file():
-                                has_content = True
-                                break
-
-                    if has_content:
-                        albums.append((album_name, album_dir))
-
-        except Exception as e:
-            self.log_message(
-                "SCAN_ERROR",
-                "Failed to scan album folders",
-                str(e),
-            )
-            logger.error(f"Failed to scan albums: {e}")
+        for album_dir in iter_subdirs(
+            self.photos_dir,
+            banned_filter=self.banned_filter,
+            skip_hidden=True,
+            sorted_=True,
+        ):
+            if has_files(album_dir):
+                albums.append((album_dir.name, album_dir))
 
         return albums
 
     def build_album_catalog(self, album_folder: Path) -> Dict:
         """
-        Build file catalog for a specific album folder
+        Build file catalog for a specific album folder.
+
         Returns: Dict with 'media' (filename -> path) and 'metadata' (filename -> json_path)
         """
-        catalog = {
+        catalog: Dict[str, Any] = {
             "media": {},
             "metadata": {},
         }
@@ -254,79 +266,133 @@ class GooglePhotosPreprocessor:
         media_extensions = ALL_MEDIA_EXTENSIONS
 
         try:
-            import os
-            with os.scandir(album_folder) as entries:
-                for entry in entries:
-                    if not entry.is_file():
-                        continue
+            # Use shared scanner for consistent filtering of hidden and banned files
+            for file_path in iter_files(
+                album_folder,
+                banned_filter=self.banned_filter,
+                extensions=None,  # Accept all files, filter below
+                skip_hidden=True,
+            ):
+                filename = file_path.name
 
-                    filename = entry.name
+                # Check for metadata JSON files
+                if filename.endswith(".json"):
+                    # Album metadata file
+                    if filename == "metadata.json":
+                        catalog["album_metadata"] = file_path
+                    # Media metadata file - handle multiple patterns
+                    else:
+                        # Extract the base media filename
+                        base_name = None
 
-                    # Skip system files early (before Path creation)
-                    if filename.startswith((".", "_")):
-                        continue
-
-                    # Create Path object only once when needed
-                    file_path = Path(entry.path)
-
-                    # Skip banned files
-                    if self.is_banned(file_path):
-                        with self.stats_lock:
-                            self.stats["skipped_banned"] += 1
-                        continue
-
-                    # Check for metadata JSON files
-                    if filename.endswith(".json"):
-                        # Album metadata file
-                        if filename == "metadata.json":
-                            catalog["album_metadata"] = file_path
-                        # Media metadata file - handle multiple patterns
+                        # Pattern 1: file.ext.supplemental*(N).json (with duplicate number)
+                        # Example: RenderedImage.JPG.supplemental-metadata(1).json -> RenderedImage(1).JPG
+                        # Must check this first before the general supplemental pattern
+                        # Matches ANY truncation: .supplemental-metadata(1), .supplemental-meta(1),
+                        # .supplemental(1), .suppl(1), etc.
+                        # Changed to .supp[^.]* to handle truncation within the word itself
+                        match = self.SUPPLEMENTAL_WITH_DUP_PATTERN.search(filename)
+                        if match:
+                            # Extract extension and duplicate index to reconstruct correct base name
+                            ext = match.group(1)  # e.g., ".JPG"
+                            idx = match.group(2)  # e.g., "1"
+                            base_without_ext = filename[
+                                : match.start()
+                            ]  # e.g., "RenderedImage"
+                            # Reconstruct with duplicate number in correct position
+                            base_name = f"{base_without_ext}({idx}){ext}"
                         else:
-                            # Extract the base media filename
-                            base_name = None
-
-                            # Pattern 1: file.ext.supplemental*(N).json (with duplicate number)
-                            # Example: RenderedImage.JPG.supplemental-metadata(1).json → RenderedImage(1).JPG
-                            # Must check this first before the general supplemental pattern
-                            # Matches ANY truncation: .supplemental-metadata(1), .supplemental-meta(1),
-                            # .supplemental(1), .suppl(1), etc.
+                            # Pattern 2: file.ext.supplemental*.json (any truncation)
+                            # Matches .supplemental-metadata.json, .supplemental-meta.json,
+                            # .supplemental.json, .supple.json, .suppl.json, etc.
+                            # Uses regex HasPrefix logic like immich-go to handle all truncations
                             # Changed to .supp[^.]* to handle truncation within the word itself
-                            match = self.SUPPLEMENTAL_WITH_DUP_PATTERN.search(filename)
+                            match = self.SUPPLEMENTAL_PATTERN.search(filename)
                             if match:
-                                # Extract extension and duplicate index to reconstruct correct base name
-                                ext = match.group(1)  # e.g., ".JPG"
-                                idx = match.group(2)  # e.g., "1"
-                                base_without_ext = filename[
-                                    : match.start()
-                                ]  # e.g., "RenderedImage"
-                                # Reconstruct with duplicate number in correct position
-                                base_name = f"{base_without_ext}({idx}){ext}"
+                                base_name = filename[: match.start()]
+                            # Pattern 3: file.ext.json (has 2+ dots, likely media metadata)
+                            elif filename.count(".") >= 2:
+                                base_name = filename[:-5]  # Remove .json
+                            # Pattern 4: single extension .json that's not metadata.json
+                            # These are direct metadata files like "uuid__hash.json"
                             else:
-                                # Pattern 2: file.ext.supplemental*.json (any truncation)
-                                # Matches .supplemental-metadata.json, .supplemental-meta.json,
-                                # .supplemental.json, .supple.json, .suppl.json, etc.
-                                # Uses regex HasPrefix logic like immich-go to handle all truncations
-                                # Changed to .supp[^.]* to handle truncation within the word itself
-                                match = self.SUPPLEMENTAL_PATTERN.search(filename)
-                                if match:
-                                    base_name = filename[: match.start()]
-                                # Pattern 3: file.ext.json (has 2+ dots, likely media metadata)
-                                elif filename.count(".") >= 2:
-                                    base_name = filename[:-5]  # Remove .json
-                                # Pattern 4: single extension .json that's not metadata.json
-                                # These are direct metadata files like "uuid__hash.json"
-                                else:
-                                    # This is likely a media metadata file without double extension
-                                    # Store without .json extension
-                                    base_name = filename[:-5]  # Remove .json
+                                # This is likely a media metadata file without double extension
+                                # Store without .json extension
+                                base_name = filename[:-5]  # Remove .json
 
-                            if base_name:
-                                catalog["metadata"][base_name] = file_path
-                        continue
+                        if base_name:
+                            catalog["metadata"][base_name] = file_path
 
-                    # Check if it's a media file
-                    if file_path.suffix.lower() in media_extensions:
-                        catalog["media"][filename] = file_path
+                            # Some Google Photos exports store media sidecars as "uuid__hash.json"
+                            # (no media extension) but the JSON "title" contains the real media
+                            # filename (including extension). Index by title too to improve matching.
+                            #
+                            # This prevents cases where media exists on disk with a long common prefix
+                            # but the metadata sidecar name is truncated or lacks the extension.
+                            try:
+                                base_suffix = Path(base_name).suffix.lower()
+                                if base_suffix not in ALL_MEDIA_EXTENSIONS:
+                                    with open(file_path, "r", encoding="utf-8") as f:
+                                        metadata_json = json.load(f)
+                                    title = (metadata_json.get("title") or "").strip()
+                                    if (
+                                        title
+                                        and Path(title).suffix.lower()
+                                        in ALL_MEDIA_EXTENSIONS
+                                    ):
+                                        catalog["metadata"].setdefault(title, file_path)
+                            except (
+                                OSError,
+                                UnicodeDecodeError,
+                                json.JSONDecodeError,
+                                ValueError,
+                                TypeError,
+                            ):
+                                # Title indexing is a best-effort optimization; never fail cataloging.
+                                pass
+                    continue
+
+                # Check if it's a media file
+                if file_path.suffix.lower() in media_extensions:
+                    catalog["media"][filename] = file_path
+
+            # Build stem index for O(1) candidate lookup
+            catalog["metadata_by_stem"] = {}
+            # Build prefix index to enable fast “common prefix” candidate lookup.
+            # Keys are first N characters of the metadata stem (lowercased).
+            catalog["metadata_by_prefix"] = {
+                self._PREFIX_INDEX_LEN_STRONG: {},
+                self._PREFIX_INDEX_LEN_WEAK: {},
+            }
+            for metadata_name, metadata_path in catalog["metadata"].items():
+                stem = Path(metadata_name).stem.lower()
+                # Also index without trailing punctuation for trailing_chars matcher
+                stem_clean = stem.rstrip("-_.")
+
+                catalog["metadata_by_stem"].setdefault(stem, []).append(
+                    (metadata_name, metadata_path)
+                )
+                if stem_clean != stem:
+                    catalog["metadata_by_stem"].setdefault(stem_clean, []).append(
+                        (metadata_name, metadata_path)
+                    )
+
+                # Index base name without duplicate index for duplicate matching
+                # e.g., "IMG_0004(1)" -> also index under "IMG_0004"
+                base, idx = self.get_file_index(metadata_name)
+                if idx:
+                    base_stem = Path(base).stem.lower()
+                    catalog["metadata_by_stem"].setdefault(base_stem, []).append(
+                        (metadata_name, metadata_path)
+                    )
+
+                # Prefix indexes (strong/weak) for truncated/suffix-variant matching
+                for n in (self._PREFIX_INDEX_LEN_STRONG, self._PREFIX_INDEX_LEN_WEAK):
+                    if len(stem) >= n:
+                        key = stem[:n]
+                        catalog["metadata_by_prefix"][n].setdefault(key, []).append(
+                            (metadata_name, metadata_path)
+                        )
 
         except Exception as e:
             self.log_message(
@@ -427,20 +493,19 @@ class GooglePhotosPreprocessor:
 
         Based on immich-go's matchEditedName logic.
 
-        Example:
+        Examples:
         - JSON: PXL_20220405_090123740.PORTRAIT.jpg.json
         - metadata_name: PXL_20220405_090123740.PORTRAIT.jpg
-        - media_name: PXL_20220405_090123740.PORTRAIT-modifié.jpg
+        - media_name: PXL_20220405_090123740.PORTRAIT-modifie.jpg
+
+        Also handles edited duplicates:
+        - media: IMG_3661-edited(1).JPG -> metadata: IMG_3661(1).JPG
+        - media: 26 (3)-edited.jpg -> metadata: 26 (3).jpg
 
         This matcher checks if the metadata name contains a media extension,
         strips it, and checks if the media file name (without extension) starts
         with the metadata base (without media extension).
         """
-        # Don't match if media has numbered duplicates like IMG_0001(1).JPG
-        _, media_idx = self.get_file_index(media_name)
-        if media_idx:
-            return False
-
         # Define media extensions
         media_extensions = ALL_MEDIA_EXTENSIONS
 
@@ -448,17 +513,55 @@ class GooglePhotosPreprocessor:
         metadata_ext = Path(metadata_name).suffix.lower()
 
         # Check if metadata_name has a media extension as its last extension
-        # This is the key difference from matchForgottenDuplicates
-        if metadata_ext and metadata_ext in media_extensions:
-            # Strip the media extension from both
-            metadata_base = Path(metadata_name).stem
-            media_base = Path(media_name).stem
+        if metadata_ext and metadata_ext not in media_extensions:
+            return False
 
-            # Check if media base starts with metadata base
-            # AND that media base is actually different (longer) than metadata base
-            # This prevents matching regular Live Photos where bases are identical
-            if media_base.startswith(metadata_base) and media_base != metadata_base:
-                return True
+        # Strip the media extension from both
+        metadata_base = Path(metadata_name).stem
+        media_base = Path(media_name).stem
+
+        # Handle files with duplicate indices (e.g., IMG_3661-edited(1).JPG)
+        media_base_no_idx, media_idx = self.get_file_index(media_name)
+        metadata_base_no_idx, metadata_idx = self.get_file_index(metadata_name)
+
+        # Special case: media has edit suffix AFTER an internal duplicate index
+        # e.g., "26 (3)-edited.jpg" - get_file_index returns no idx because -edited is at end
+        # but "26 (3).jpg" - get_file_index returns idx='3'
+        # Check if stripping the edit suffix reveals a matching duplicate index
+        if not media_idx and metadata_idx:
+            edit_match = self.EDIT_SUFFIX_PATTERN.search(media_base)
+            if edit_match:
+                media_base_stripped = media_base[: edit_match.start()]
+                # Try to extract duplicate index from stripped media base
+                internal_match = self.FILE_INDEX_PATTERN.search(
+                    media_base_stripped + Path(media_name).suffix
+                )
+                if internal_match and internal_match.group(1) == metadata_idx:
+                    # Both have same duplicate index - compare base names
+                    media_base = media_base_stripped[: -len(f"({metadata_idx})")]
+                    media_base = media_base.rstrip(" ")  # Handle space before (N)
+                    metadata_base = Path(metadata_base_no_idx).stem.rstrip(" ")
+                    # Since we're comparing base names and they're both stripped,
+                    # they should be equal (not startswith) for this case
+                    return media_base == metadata_base
+
+        if media_idx or metadata_idx:
+            # If both have indices at the end, they must match
+            if media_idx and metadata_idx and media_idx != metadata_idx:
+                return False
+            # If only metadata has an index (and we didn't handle internal idx above),
+            # they can't match via this matcher
+            if not media_idx and metadata_idx:
+                return False
+            # Both have the same index - compare base names without index
+            media_base = Path(media_base_no_idx).stem
+            metadata_base = Path(metadata_base_no_idx).stem
+
+        # Check if media base starts with metadata base
+        # AND that media base is actually different (longer) than metadata base
+        # This prevents matching regular Live Photos where bases are identical
+        if media_base.startswith(metadata_base) and media_base != metadata_base:
+            return True
 
         return False
 
@@ -547,18 +650,118 @@ class GooglePhotosPreprocessor:
         return False
 
     def find_metadata_for_media(
-        self, media_name: str, metadata_catalog: Dict[str, Path]
+        self, media_name: str, catalog: Dict[str, Any]
     ) -> Optional[Path]:
         """
         Find matching metadata for a media file using various matching strategies
         Returns metadata file path or None
+
+        Uses stem-based index for O(1) candidate lookup instead of iterating all metadata.
 
         When multiple matches exist, applies tie-breaking logic to select the best match:
         1. Prioritize exact matches
         2. Prefer matches with same duplicate index
         3. Fall back to first match found
         """
+        metadata_catalog = catalog["metadata"]
+        stem_index = catalog.get("metadata_by_stem", {})
+        prefix_index = catalog.get("metadata_by_prefix", {})
+
+        # Fast path: exact match (O(1) dictionary lookup)
+        if media_name in metadata_catalog:
+            self.log_message(
+                "EXACT_MATCH",
+                f"{media_name} -> {metadata_catalog[media_name].name} (exact)",
+            )
+            return metadata_catalog[media_name]
+
+        # Build candidate set from stem index (O(1) average per lookup)
+        media_stem = Path(media_name).stem.lower()
+        candidates: Dict[str, Path] = {}
+
+        # Add candidates matching the media stem
+        for metadata_name, metadata_path in stem_index.get(media_stem, []):
+            candidates[metadata_name] = metadata_path
+
+        # Also check base stem without duplicate index
+        base, idx = self.get_file_index(media_name)
+        if idx:
+            base_stem = Path(base).stem.lower()
+            for metadata_name, metadata_path in stem_index.get(base_stem, []):
+                candidates[metadata_name] = metadata_path
+
+        # Also check cleaned stem (without trailing punctuation)
+        stem_clean = media_stem.rstrip("-_.")
+        if stem_clean != media_stem:
+            for metadata_name, metadata_path in stem_index.get(stem_clean, []):
+                candidates[metadata_name] = metadata_path
+
+        # Check for Google Photos edit suffixes (e.g., IMG_6205-edited -> IMG_6205)
+        # This handles cases where edited photos have no dedicated metadata
+        # and should inherit metadata from the original file
+        edit_match = self.EDIT_SUFFIX_PATTERN.search(media_stem)
+        if edit_match:
+            original_stem = media_stem[: edit_match.start()]
+            for metadata_name, metadata_path in stem_index.get(original_stem, []):
+                candidates[metadata_name] = metadata_path
+
+        # Also handle edited files with duplicate indices: IMG_3661-edited(1).JPG
+        # Strip the duplicate index first, check for edit suffix, then search with both
+        # the base stem and the base stem + duplicate index
+        if idx:
+            # base is already the name without the duplicate index (e.g., IMG_3661-edited.JPG)
+            base_stem_only = Path(base).stem.lower()
+            edit_match_base = self.EDIT_SUFFIX_PATTERN.search(base_stem_only)
+            if edit_match_base:
+                # Found edit suffix in the base name (without duplicate index)
+                original_base = base_stem_only[: edit_match_base.start()]
+                # Look for original stem (IMG_3661)
+                for metadata_name, metadata_path in stem_index.get(original_base, []):
+                    candidates[metadata_name] = metadata_path
+
+        # Handle files with INTERNAL duplicate indices followed by edit suffix:
+        # e.g., "26 (3)-edited.jpg" -> should match "26 (3).jpg"
+        # These have the duplicate number BEFORE the edit suffix, not at the end
+        # The edit suffix is at the end of the stem (no idx extracted)
+        if not idx and edit_match:
+            # Already stripped the -edited suffix above; now check if what remains
+            # has a duplicate index pattern: "26 (3)" -> base="26", idx="3"
+            original_stem_with_idx = media_stem[: edit_match.start()]
+            # Try to extract duplicate index from the remaining stem
+            # Pattern: match "name (N)" at end of stem
+            import re
+
+            internal_idx_match = re.search(
+                r"^(.*?)\s*\((\d+)\)$", original_stem_with_idx
+            )
+            if internal_idx_match:
+                # Found internal duplicate index: "26 (3)" -> stem_with_idx = "26 (3)"
+                # Look for metadata with the same stem including the index
+                for metadata_name, metadata_path in stem_index.get(
+                    original_stem_with_idx, []
+                ):
+                    candidates[metadata_name] = metadata_path
+
+        # If no candidates from stem index, fall back to prefix-index candidate generation.
+        # This enables match_truncated and match_live_photo_variants for cases where the
+        # metadata stem and media stem share a long prefix but differ in trailing chars.
+        if not candidates and prefix_index:
+            for n in (self._PREFIX_INDEX_LEN_STRONG, self._PREFIX_INDEX_LEN_WEAK):
+                if len(media_stem) >= n:
+                    key = media_stem[:n]
+                    for metadata_name, metadata_path in prefix_index.get(n, {}).get(
+                        key, []
+                    ):
+                        candidates[metadata_name] = metadata_path
+                if candidates:
+                    break
+
+        # Still no candidates means no match possible without expensive scanning.
+        if not candidates:
+            return None
+
         # Try matchers in priority order (based on immich-go)
+        # Only run matchers on the small candidate set, not all metadata
         matchers = [
             ("exact", self.match_exact),
             (
@@ -576,7 +779,7 @@ class GooglePhotosPreprocessor:
         all_matches = []
 
         for matcher_name, matcher_fn in matchers:
-            for metadata_name, metadata_path in metadata_catalog.items():
+            for metadata_name, metadata_path in candidates.items():
                 if matcher_fn(media_name, metadata_name):
                     all_matches.append((metadata_name, metadata_path, matcher_name))
 
@@ -755,169 +958,20 @@ class GooglePhotosPreprocessor:
             )
             return None
 
-    def _compute_file_hash(self, file_path: Path) -> str:
+    def _collect_album_tasks(
+        self, album_tuple: Tuple[str, Path]
+    ) -> Tuple[List[CopyTask], Dict, List[str], Optional[Dict]]:
         """
-        Compute xxHash64 of file for deduplication (fast, non-cryptographic)
-        
-        Args:
-            file_path: Path to file to hash
-            
-        Returns:
-            str: Hexadecimal hash digest
-        """
-        hasher = xxhash.xxh64()
-        with open(file_path, 'rb') as f:
-            for chunk in iter(lambda: f.read(65536), b''):  # 64KB chunks
-                hasher.update(chunk)
-        return hasher.hexdigest()
+        Collect copy tasks for a single album (used by multithreaded processing).
 
-    def copy_media_file(self, source_path: Path, filename: str, album_name: str) -> Optional[str]:
-        """
-        Copy media file to output directory with hash-based deduplication
-        Returns destination filename or None
-        
-        Args:
-            source_path: Path to source media file
-            filename: Original filename
-            album_name: Name of album this file belongs to
-            
-        Returns:
-            Destination filename if successful, None otherwise
-        """
-        # Define image and video extension categories
-        image_extensions = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"}
-        video_extensions = {".mov", ".mp4", ".avi", ".webm", ".mkv"}
-
-        # Detect and correct extension if needed using shared utility
-        correct_ext = detect_and_correct_extension(
-            source_path,
-            filename,
-            log_callback=lambda msg, details: self.log_message("EXTENSION_CORRECTED", msg, details),
-        )
-        original_ext = Path(filename).suffix.lower()
-
-        if correct_ext != original_ext:
-            # Check if conversion is valid (same category)
-            original_is_image = original_ext in image_extensions
-            original_is_video = original_ext in video_extensions
-            correct_is_image = correct_ext in image_extensions
-            correct_is_video = correct_ext in video_extensions
-
-            # Only apply correction if both are same type (image->image or video->video)
-            if (original_is_image and correct_is_image) or (
-                original_is_video and correct_is_video
-            ):
-                base_name = Path(filename).stem
-                corrected_filename = base_name + correct_ext
-                self.log_message(
-                    "EXTENSION_CORRECTED",
-                    f"Fixed extension: {filename} -> {corrected_filename}",
-                    f"Actual format: {correct_ext}",
-                )
-                with self.stats_lock:
-                    self.stats["extensions_corrected"] += 1
-                filename = corrected_filename
-            elif (original_is_image and correct_is_video) or (
-                original_is_video and correct_is_image
-            ):
-                # Skip cross-category conversions
-                self.log_message(
-                    "EXTENSION_CROSS_CATEGORY_SKIPPED",
-                    f"Skipped cross-category conversion: {filename}",
-                    f"Original: {original_ext}, Detected: {correct_ext}",
-                )
-
-        # Compute file hash for content-based deduplication
-        try:
-            file_hash = self._compute_file_hash(source_path)
-        except Exception as e:
-            self.log_message(
-                "HASH_ERROR",
-                f"Failed to compute hash for {filename}",
-                str(e),
-            )
-            # If hash computation fails, fall back to old behavior
-            file_hash = None
-
-        dest_filename = filename
-        
-        # Check if this file content already exists (thread-safe)
-        if file_hash:
-            with self.hash_lock:
-                if file_hash in self.file_hashes:
-                    # Duplicate content found - reuse existing file
-                    existing_entry = self.file_hashes[file_hash]
-                    existing_filename = existing_entry["filename"]
-                    
-                    # Add this album to the list if not already present
-                    if album_name not in existing_entry["albums"]:
-                        existing_entry["albums"].append(album_name)
-                    
-                    with self.stats_lock:
-                        self.stats["deduplicated_files"] += 1
-                    
-                    self.log_message(
-                        "DEDUPLICATED",
-                        f"Duplicate content: {filename} in album '{album_name}'",
-                        f"Using existing file: {existing_filename}, Hash: {file_hash[:16]}...",
-                    )
-                    
-                    # Return existing filename (file already copied)
-                    return existing_filename
-
-        # Not a duplicate - proceed with copy
-        dest_path = self.media_output_dir / dest_filename
-
-        # Handle filename collisions (thread-safe)
-        with self.destination_lock:
-            if dest_filename in self.destination_files:
-                # Different file with same name - create unique name
-                base, ext = filename.rsplit(".", 1) if "." in filename else (filename, "")
-                counter = 1
-                while dest_filename in self.destination_files:
-                    dest_filename = (
-                        f"{base}_dup{counter}.{ext}" if ext else f"{base}_dup{counter}"
-                    )
-                    counter += 1
-                dest_path = self.media_output_dir / dest_filename
-
-            try:
-                shutil.copy2(source_path, dest_path)
-                self.destination_files[dest_filename] = source_path
-                with self.stats_lock:
-                    self.stats["media_copied"] += 1
-                
-                # Record hash for future deduplication
-                if file_hash:
-                    with self.hash_lock:
-                        self.file_hashes[file_hash] = {
-                            "filename": dest_filename,
-                            "albums": [album_name],
-                            "metadata": {}  # Will be populated later
-                        }
-                
-                return dest_filename
-
-            except Exception as e:
-                self.log_message(
-                    "COPY_ERROR",
-                    f"Failed to copy {filename}",
-                    str(e),
-                )
-                return None
-
-    def _process_single_album(self, album_tuple: Tuple[str, Path]) -> Optional[Dict]:
-        """
-        Process a single album (used by multithreaded processing)
-        
         Args:
             album_tuple: Tuple of (album_name, album_path)
-            
+
         Returns:
-            Album data dict or None if album has no media
+            Tuple of (copy_tasks, path_to_metadata, unmatched_files, album_metadata)
         """
         album_name, album_path = album_tuple
-        
+
         # Build catalog for this album
         catalog = self.build_album_catalog(album_path)
 
@@ -926,65 +980,54 @@ class GooglePhotosPreprocessor:
         if "album_metadata" in catalog:
             album_metadata = self.parse_album_metadata(catalog["album_metadata"])
 
-        album_title = (
-            album_metadata.get("title", album_name)
-            if album_metadata
-            else album_name
-        )
-
-        media_files = []
-        album_unmatched = []
-        matched_metadata_paths = set()
+        copy_tasks: List[CopyTask] = []
+        path_to_metadata: Dict[str, Dict] = {}
+        album_unmatched: List[str] = []
+        matched_metadata_paths: set = set()
 
         # Process each media file
         for media_name, media_path in catalog["media"].items():
             with self.stats_lock:
                 self.stats["total_media_files"] += 1
 
-            # Find matching metadata
-            metadata_path = self.find_metadata_for_media(
-                media_name, catalog["metadata"]
-            )
+            # Find matching metadata (uses stem index for O(1) candidate lookup)
+            metadata_path = self.find_metadata_for_media(media_name, catalog)
 
             if metadata_path:
                 matched_metadata_paths.add(str(metadata_path))
-                
+
                 # Parse metadata
                 media_metadata = self.parse_media_metadata(metadata_path)
                 if media_metadata:
                     with self.stats_lock:
                         self.stats["matched_files"] += 1
 
-                    # Copy media file (handles deduplication)
-                    dest_filename = self.copy_media_file(media_path, media_name, album_name)
-                    if dest_filename:
-                        media_metadata["filename"] = dest_filename
-                        media_metadata["original_filename"] = media_metadata.get(
-                            "title", media_name
+                    # Create copy task with album context
+                    context = {
+                        "albums": [album_name],
+                        "metadata": media_metadata,
+                    }
+                    copy_tasks.append(
+                        CopyTask(
+                            source_path=media_path,
+                            dest_filename=media_name,
+                            context=context,
                         )
-                        media_files.append(media_metadata)
-                        
-                        # Update metadata in file_hashes for consolidated output
-                        # Need to find the hash entry for this file
-                        try:
-                            file_hash = self._compute_file_hash(media_path)
-                            with self.hash_lock:
-                                if file_hash in self.file_hashes:
-                                    # Store/merge metadata (prefer non-empty values)
-                                    stored_metadata = self.file_hashes[file_hash]["metadata"]
-                                    if not stored_metadata:
-                                        self.file_hashes[file_hash]["metadata"] = media_metadata.copy()
-                                    else:
-                                        # Merge metadata, preferring non-empty values
-                                        for key, value in media_metadata.items():
-                                            if key not in stored_metadata or not stored_metadata[key]:
-                                                stored_metadata[key] = value
-                        except Exception as e:
-                            logger.debug(f"Failed to update hash metadata for {media_name}: {e}")
+                    )
+                    path_to_metadata[str(media_path)] = media_metadata
                 else:
                     with self.stats_lock:
                         self.stats["unmatched_files"] += 1
                     album_unmatched.append(media_name)
+                    self.failure_tracker.add_orphaned_media(
+                        media_path=media_path,
+                        reason="Metadata file could not be read",
+                        context={
+                            "album": album_name,
+                            "original_location": str(media_path),
+                            "metadata_file": str(metadata_path),
+                        },
+                    )
             else:
                 with self.stats_lock:
                     self.stats["unmatched_files"] += 1
@@ -994,7 +1037,7 @@ class GooglePhotosPreprocessor:
                     f"album: {album_name}",
                 )
                 album_unmatched.append(media_name)
-                
+
                 # Track orphaned media file
                 self.failure_tracker.add_orphaned_media(
                     media_path=media_path,
@@ -1004,7 +1047,7 @@ class GooglePhotosPreprocessor:
                         "original_location": str(media_path),
                     },
                 )
-        
+
         # Track orphaned metadata (metadata files that didn't match any media)
         for metadata_name, metadata_path in catalog["metadata"].items():
             if str(metadata_path) not in matched_metadata_paths:
@@ -1013,9 +1056,11 @@ class GooglePhotosPreprocessor:
                     with open(metadata_path, "r", encoding="utf-8") as f:
                         metadata_content = json.load(f)
                 except Exception as e:
-                    logger.debug(f"Failed to parse orphaned metadata {metadata_path}: {e}")
+                    logger.debug(
+                        f"Failed to parse orphaned metadata {metadata_path}: {e}"
+                    )
                     metadata_content = {"filename": metadata_name}
-                
+
                 self.failure_tracker.add_orphaned_metadata(
                     metadata_entry=metadata_content,
                     reason="Media file not found in filesystem",
@@ -1026,223 +1071,184 @@ class GooglePhotosPreprocessor:
                     },
                 )
 
-        # Only include albums that have media files
-        if media_files or album_unmatched:
-            album_data = {
-                "album_name": album_name,
-                "album_title": album_title,
-                "media_files": media_files,
-            }
-
-            if album_metadata:
-                if album_metadata.get("description"):
-                    album_data["description"] = album_metadata["description"]
-                if album_metadata.get("location"):
-                    album_data["location"] = album_metadata["location"]
-
-            if album_unmatched:
-                album_data["unmatched_media"] = album_unmatched
-
-            return album_data
-        
-        return None
+        return copy_tasks, path_to_metadata, album_unmatched, album_metadata
 
     def process_albums(self) -> List[Dict]:
         """
         Main processing: scan albums, match files with metadata, copy media
         Returns list of all albums with media files (multithreaded)
         """
-        all_albums = []
-
-        print("\nScanning albums...")
+        logger.info("Scanning albums...")
         album_list = self.scan_albums()
-        logger.info(f"   Found {len(album_list)} albums")
+        logger.info("   Found %d albums", len(album_list))
 
-        # Create output media directory
-        self.media_output_dir.mkdir(parents=True, exist_ok=True)
+        logger.info(
+            "Processing albums and media files (using %d threads)...", self.threads
+        )
 
-        print(f"\nProcessing albums and media files (using {self.workers} workers)...")
+        # Phase 1: Collect all copy tasks from all albums in parallel
+        all_copy_tasks: List[CopyTask] = []
+        album_data_list: List[Dict] = []
 
-        # Process albums in parallel
-        with ThreadPoolExecutor(max_workers=self.workers) as executor:
-            # Submit all album processing tasks
-            future_to_album = {
-                executor.submit(self._process_single_album, album_tuple): album_tuple[0]
-                for album_tuple in album_list
+        # Process albums in parallel - each returns (album_tuple, result_data)
+        def process_album_with_context(album_tuple: Tuple) -> Tuple[Tuple, Tuple]:
+            """Wrapper to include album_tuple in result for post-processing."""
+            return (album_tuple, self._collect_album_tasks(album_tuple))
+
+        def on_album_error(tid: Any, e: Exception) -> None:
+            self.log_message(
+                "ALBUM_PROCESSING_ERROR",
+                f"Failed to process album {tid}",
+                str(e),
+            )
+            logger.error("Failed to process album %s: %s", tid, e)
+
+        results = process_parallel_threaded(
+            tasks=album_list,
+            worker_fn=process_album_with_context,
+            threads=self.threads,
+            phase=PHASE_PREPROCESS,
+            description="Parsing albums",
+            task_id_fn=lambda t: t[0],  # album_name
+            on_error=on_album_error,
+        )
+
+        # Post-process results
+        for album_tuple, result_data in results:
+            album_name = album_tuple[0]
+            (
+                copy_tasks,
+                path_to_metadata,
+                album_unmatched,
+                album_metadata,
+            ) = result_data
+
+            # Store metadata for later use
+            self._parsed_metadata.update(path_to_metadata)
+
+            # Add to all copy tasks
+            all_copy_tasks.extend(copy_tasks)
+
+            # Store album info for later
+            album_title = (
+                album_metadata.get("title", album_name)
+                if album_metadata
+                else album_name
+            )
+            album_data = {
+                "album_name": album_name,
+                "album_title": album_title,
+                "unmatched_media": album_unmatched,
+                "album_metadata": album_metadata,
             }
-            
-            # Collect results as they complete
-            for future in futures_progress(future_to_album, PHASE_PREPROCESS, "Parsing albums", unit="album"):
-                album_name = future_to_album[future]
-                try:
-                    album_data = future.result()
-                    if album_data:
-                        all_albums.append(album_data)
-                except Exception as e:
-                    self.log_message(
-                        "ALBUM_PROCESSING_ERROR",
-                        f"Failed to process album {album_name}",
-                        str(e),
-                    )
-                    logger.error(f"Failed to process album {album_name}: {e}")
+            album_data_list.append(album_data)
+
+        # Phase 2: Hash all files with deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        if all_copy_tasks:
+            logger.info("Hashing %d files with deduplication...", len(all_copy_tasks))
+            results = self.hash_with_dedup(all_copy_tasks)
+
+            # Update stats
+            duplicates = sum(1 for r in results.values() if r.is_duplicate)
+            with self.stats_lock:
+                self.stats["unique_files"] = len(all_copy_tasks) - duplicates
+                self.stats["deduplicated_files"] = duplicates
 
         with self.stats_lock:
-            self.stats["total_albums"] = len(all_albums)
+            self.stats["total_albums"] = len(
+                [a for a in album_data_list if a.get("unmatched_media") is not None]
+            )
 
-        print(f"   Processed {self.stats['total_albums']} albums")
-        logger.info(f"   Found {self.stats['total_media_files']} media files")
-        print(f"   Matched {self.stats['matched_files']} files with metadata")
-        print(f"   Unmatched {self.stats['unmatched_files']} files")
+        logger.info("   Processed %d albums", self.stats["total_albums"])
+        logger.info("   Found %d media files", self.stats["total_media_files"])
+        logger.info("   Matched %d files with metadata", self.stats["matched_files"])
+        logger.info("   Unmatched %d files", self.stats["unmatched_files"])
 
-        return all_albums
+        return album_data_list
 
-    def save_metadata(self, albums: List[Dict]) -> None:
-        """Save consolidated metadata to metadata.json (file-centric structure)"""
-        try:
-            # Build file-centric structure from file_hashes
-            media_files = []
-            
-            with self.hash_lock:
-                for file_hash, entry in self.file_hashes.items():
-                    # Get metadata for this file
-                    file_metadata = entry["metadata"].copy()
-                    
-                    # Add albums list and filename
-                    file_metadata["albums"] = sorted(entry["albums"])
-                    file_metadata["filename"] = entry["filename"]
-                    
-                    media_files.append(file_metadata)
-            
-            # Sort by filename for consistency
-            media_files.sort(key=lambda x: x.get("filename", ""))
-            
-            output = {
-                "export_info": {
-                    "export_path": str(self.export_path),
-                    "export_name": self.export_path.name,
-                    "processed_date": datetime.now().isoformat(),
-                    "total_albums": self.stats["total_albums"],
-                    "total_media_files": self.stats["total_media_files"],
-                    "matched_files": self.stats["matched_files"],
-                    "unmatched_files": self.stats["unmatched_files"],
-                    "media_copied": self.stats["media_copied"],
-                    "deduplicated_files": self.stats["deduplicated_files"],
-                    "unique_files": len(media_files),
-                },
-                "media_files": media_files,
-            }
+    def get_content_key(self) -> str:
+        """Return the content key for Google Photos metadata."""
+        return "media_files"
 
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(output, f, indent=2, ensure_ascii=False)
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Google Photos."""
+        return "Google"
 
-            print(f"\nSUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+    @staticmethod
+    def get_service() -> str:
+        """Return the service identifier for Google Photos."""
+        return "photos"
+
+    def _build_media_files_from_contexts(self) -> List[Dict]:
+        """Build file-centric media_files list from merged contexts.
+
+        Returns:
+            List of media file dicts sorted by filename.
+        """
+        media_files = []
+
+        merged_contexts = self.get_merged_contexts()
+        for content_hash, context in merged_contexts.items():
+            # Get the stored registry entry for filename and source_path
+            registry_entry = self._hash_registry.get(content_hash, {})
+            filename = registry_entry.get("filename", "")
+            source_path = registry_entry.get("source_path", "")
+
+            # Build file metadata
+            file_metadata = context.get("metadata", {}).copy()
+            file_metadata["albums"] = sorted(context.get("albums", []))
+            file_metadata["filename"] = filename
+            file_metadata["source_path"] = source_path
+            file_metadata["content_hash"] = content_hash
+
+            media_files.append(file_metadata)
+
+        # Sort by filename for consistency
+        media_files.sort(key=lambda x: x.get("filename", ""))
+        return media_files
 
     def print_statistics(self) -> None:
-        """Print processing statistics"""
-        print("\n" + "=" * 70)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 70)
-        print(f"Total albums processed:           {self.stats['total_albums']:>6}")
-        print(f"Total media files found:          {self.stats['total_media_files']:>6}")
-        print(f"Files matched with metadata:      {self.stats['matched_files']:>6}")
-        print(f"Files without metadata:           {self.stats['unmatched_files']:>6}")
-        print(f"Media files copied:               {self.stats['media_copied']:>6}")
-        print(f"Deduplicated files (not copied):  {self.stats['deduplicated_files']:>6}")
-        print(f"Fuzzy matches applied:            {self.stats['fuzzy_matches']:>6}")
-        print(
-            f"Extensions corrected:             {self.stats['extensions_corrected']:>6}"
-        )
-        print(f"Banned items skipped:             {self.stats['skipped_banned']:>6}")
-        print("=" * 70)
-        
-        # Calculate and display space savings
-        if self.stats['deduplicated_files'] > 0:
-            unique_files = len(self.file_hashes)
-            print("\nDEDUPLICATION SUMMARY:")
-            print(f"  Unique media files:             {unique_files:>6}")
-            print(f"  Duplicate instances avoided:    {self.stats['deduplicated_files']:>6}")
-            print(f"  Space savings: Deduplicated {self.stats['deduplicated_files']} files")
-            print("=" * 70)
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Albums processed": self.stats["total_albums"],
+            "Media files found": self.stats["total_media_files"],
+            "Files matched": self.stats["matched_files"],
+            "Unmatched files": self.stats["unmatched_files"],
+            "Unique files": self.stats["unique_files"],
+            "Deduplicated": self.stats["deduplicated_files"],
+            "Fuzzy matches": self.stats["fuzzy_matches"],
+            "Banned skipped": self.stats["skipped_banned"],
+        }
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-    def process(self) -> None:
-        """Main processing pipeline"""
-        logger.info("Starting Google Photos Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
+        Processes all albums and media files, performing metadata matching
+        and deduplication.
 
+        Returns:
+            True if processing succeeded, False otherwise
+        """
         # Process all albums and media
-        albums = self.process_albums()
+        self.process_albums()
+
+        # Build file-centric media_files from merged contexts
+        media_files = self._build_media_files_from_contexts()
 
         # Save consolidated metadata
-        self.save_metadata(albums)
+        self.save_metadata(
+            media_files,
+            extra_export_info={
+                "total_albums": self.stats["total_albums"],
+                "total_media_files": self.stats["total_media_files"],
+                "matched_files": self.stats["matched_files"],
+                "unmatched_files": self.stats["unmatched_files"],
+                "unique_files": self.stats["unique_files"],
+                "deduplicated_files": self.stats["deduplicated_files"],
+            },
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures (copy orphaned files, generate report)
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point"""
-    parser = argparse.ArgumentParser(
-        description="Preprocess Google Photos export: organize media and create cleaned metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ and metadata.json in export directory)
-  python modules/preprocess_files.py originals/google-username-2025-10-07
-
-  # Process to a separate output directory
-  python modules/preprocess_files.py originals/google-username-2025-10-07 -o processed/
-  
-  # Process with custom number of workers
-  python modules/preprocess_files.py originals/google-username-2025-10-07 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Google Photos export directory (contains Google Photos/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = GooglePhotosPreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
+        return True

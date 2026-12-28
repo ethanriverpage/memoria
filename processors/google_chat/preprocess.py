@@ -10,94 +10,70 @@ Organizes Google Chat message export files and creates cleaned metadata:
 
 import json
 import logging
-import shutil
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
-import sys
-import argparse
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
-import multiprocessing
 
-from common.progress import PHASE_PREPROCESS, futures_progress
+from common.detection import (
+    DetectionResult,
+    detect_from_dirname,
+    find_google_path,
+    resolve_username,
+)
+from common.files.scanner import iter_subdirs, iter_files
+from common.files.types import ALL_MEDIA_EXTENSIONS
+from common.output.logging import get_processor_logger
+from common.output.progress import PHASE_PREPROCESS
+from common.output.summary import print_preprocessing_stats
+from common.processing import process_parallel_threaded
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
-from common.file_utils import detect_and_correct_extension
-from common.utils import ALL_MEDIA_EXTENSIONS
-from common.filter_banned_files import BannedFilesFilter
-from common.failure_tracker import FailureTracker
-
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
-class GoogleChatPreprocessor:
+class GoogleChatPreprocessor(PreprocessorBase):
     """Preprocesses Google Chat message export by organizing files and cleaning metadata"""
 
     def __init__(
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
     ):
-        
-        self.export_path = Path(export_path)
-        self.chat_dir = self.export_path / "Google Chat"
-        self.groups_dir = self.chat_dir / "Groups"
-        self.users_dir = self.chat_dir / "Users"
+        super().__init__(
+            processor_name="Google Chat",
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
 
-        # Output directories
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_output_dir = output_base / "media"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
-
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = Path(final_output_dir) if final_output_dir else output_base
+        self._resolve_chat_dirs()
 
         # Export username (detected from user_info.json)
         self.export_username = None
-        self.export_email = None
+        # Export identity for DM partner detection
+        self.export_email: Optional[str] = None
+        self.export_display_name: Optional[str] = None
 
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="Google Chat",
-            export_directory=str(export_path),
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_conversations": 0,
+                "total_messages_with_media": 0,
+                "total_media_files": 0,
+                "media_copied": 0,
+                "missing_files": 0,
+                "fuzzy_matches": 0,
+                "banned_files_skipped": 0,
+            }
         )
-
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-        
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
-        self.destination_lock = Lock()
-
-        # Statistics
-        self.stats = {
-            "total_conversations": 0,
-            "total_messages_with_media": 0,
-            "total_media_files": 0,
-            "media_copied": 0,
-            "missing_files": 0,
-            "fuzzy_matches": 0,
-            "extensions_corrected": 0,
-            "banned_files_skipped": 0,
-        }
-
-        # Log entries
-        self.log_entries = []
 
         # Track used files for duplicate handling
         self.used_files = defaultdict(int)
@@ -105,156 +81,233 @@ class GoogleChatPreprocessor:
         # Track which media files were copied (for orphaned media detection)
         self.copied_media_paths = set()
 
-    def log_message(self, category: str, message: str, details: str = "") -> None:
-        """Add a log entry (thread-safe)"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {message}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
-
-    def save_log(self) -> None:
-        """Save log entries to log file"""
-        if not self.log_entries:
-            return
-
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Google Chat Messages Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
-
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
-
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
-
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
+    def _resolve_chat_dirs(self) -> None:
+        """Locate the Google Chat folders in both raw and Takeout exports."""
+        self.chat_dir = find_google_path(self.export_path, "Google Chat")
+        self.groups_dir = self.chat_dir / "Groups"
+        self.users_dir = self.chat_dir / "Users"
 
     def validate_export(self) -> bool:
-        """Validate that export directory has required structure"""
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        """Validate that export directory has required structure."""
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.chat_dir.exists():
-            print(f"ERROR: Google Chat directory not found: {self.chat_dir}")
+        # Re-resolve in case export_path was populated after init
+        self._resolve_chat_dirs()
+
+        if not self.require_exists(self.chat_dir, label="Google Chat directory"):
             return False
 
-        if not self.groups_dir.exists():
-            print(f"ERROR: Groups directory not found: {self.groups_dir}")
+        if not self.require_exists(self.groups_dir, label="Groups directory"):
             return False
 
         # Check if at least one conversation folder exists
-        conversation_folders = [d for d in self.groups_dir.iterdir() if d.is_dir()]
-        if not conversation_folders:
-            print(f"ERROR: No conversation folders found in {self.groups_dir}")
+        if not self.require_any_dirs(self.groups_dir, label="conversation"):
             return False
 
         return True
 
-    def detect_export_username(self) -> bool:
+    def detect_username(self) -> DetectionResult:
+        """Detect export username using available sources.
+
+        Priority:
+        1. Profile/Profile.json - Google account profile
+        2. Google Chat user_info.json - chat-specific user info
+        3. Directory name pattern (google-username-YYYYMMDD)
+
+        Returns:
+            DetectionResult with username and source
         """
-        Detect export username from user_info.json
-        Returns True if successful, False otherwise
+
+        def detect_from_profile_json(path: Path) -> Optional[str]:
+            """Extract username from Profile/Profile.json."""
+            profile_path = find_google_path(path, "Profile", "Profile.json")
+            if not profile_path.exists():
+                return None
+            try:
+                with open(profile_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                # Get first email and strip @gmail.com
+                emails = data.get("emails", [])
+                if emails:
+                    email = emails[0].get("value", "")
+                    if "@gmail.com" in email:
+                        return email.replace("@gmail.com", "")
+                    # For non-gmail, use the part before @
+                    if "@" in email:
+                        return email.split("@")[0]
+                return None
+            except Exception:
+                return None
+
+        def detect_from_user_info_json(path: Path) -> Optional[str]:
+            """Extract username from Google Chat user_info.json."""
+            users_dir = find_google_path(path, "Google Chat", "Users")
+            if not users_dir.exists():
+                return None
+            try:
+                user_dirs = [d for d in users_dir.iterdir() if d.is_dir()]
+                if not user_dirs:
+                    return None
+                user_info_path = user_dirs[0] / "user_info.json"
+                if not user_info_path.exists():
+                    return None
+                with open(user_info_path, "r", encoding="utf-8") as f:
+                    user_data = json.load(f)
+                email = user_data.get("user", {}).get("email")
+                if email:
+                    return email.replace("@gmail.com", "")
+                return None
+            except Exception:
+                return None
+
+        def detect_from_dirname_google(path: Path) -> Optional[str]:
+            """Extract username from directory name."""
+            return detect_from_dirname(path, "google")
+
+        return resolve_username(
+            self.export_path,
+            [
+                ("Profile.json", detect_from_profile_json),
+                ("user_info.json", detect_from_user_info_json),
+                ("dirname", detect_from_dirname_google),
+            ],
+        )
+
+    def detect_export_identity(self) -> Tuple[Optional[str], Optional[str]]:
+        """Detect export user's email and display name for DM partner identification.
+
+        Detection sources (in priority order):
+        1. Profile/Profile.json - Google account profile (email + displayName)
+        2. Google Chat/Users/*/user_info.json - chat-specific user info (email + name)
+
+        Returns:
+            Tuple of (export_email, export_display_name), either may be None
         """
-        if not self.users_dir.exists():
-            self.log_message(
-                "USERNAME_DETECTION_ERROR",
-                f"Users directory not found: {self.users_dir}",
+        export_email: Optional[str] = None
+        export_display_name: Optional[str] = None
+
+        # Try Profile/Profile.json first
+        profile_path = find_google_path(self.export_path, "Profile", "Profile.json")
+        if profile_path.exists():
+            try:
+                with open(profile_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                # Get first email
+                emails = data.get("emails", [])
+                if emails:
+                    export_email = emails[0].get("value", "")
+                # Get display name
+                export_display_name = data.get("displayName", "")
+            except Exception as e:
+                logger.debug("Failed to parse Profile.json for identity: %s", e)
+
+        # Try Google Chat/Users/*/user_info.json as fallback
+        if not export_email:
+            users_dir = find_google_path(self.export_path, "Google Chat", "Users")
+            if users_dir.exists():
+                try:
+                    user_dirs = [d for d in users_dir.iterdir() if d.is_dir()]
+                    if user_dirs:
+                        user_info_path = user_dirs[0] / "user_info.json"
+                        if user_info_path.exists():
+                            with open(user_info_path, "r", encoding="utf-8") as f:
+                                user_data = json.load(f)
+                            user_obj = user_data.get("user", {})
+                            if not export_email:
+                                export_email = user_obj.get("email", "")
+                            if not export_display_name:
+                                export_display_name = user_obj.get("name", "")
+                except Exception as e:
+                    logger.debug("Failed to parse user_info.json for identity: %s", e)
+
+        # Normalize empty strings to None
+        if not export_email:
+            export_email = None
+        if not export_display_name:
+            export_display_name = None
+
+        if export_email:
+            logger.info("Export identity detected: email=%s", export_email)
+        else:
+            logger.warning(
+                "Could not detect export email for DM partner identification"
             )
-            return False
 
-        # Find the user info file (should be only one)
-        user_dirs = [d for d in self.users_dir.iterdir() if d.is_dir()]
-        if not user_dirs:
-            self.log_message(
-                "USERNAME_DETECTION_ERROR",
-                "No user directories found",
-            )
-            return False
+        return (export_email, export_display_name)
 
-        user_info_path = user_dirs[0] / "user_info.json"
-        if not user_info_path.exists():
-            self.log_message(
-                "USERNAME_DETECTION_ERROR",
-                f"user_info.json not found in {user_dirs[0]}",
-            )
-            return False
-
-        try:
-            with open(user_info_path, "r", encoding="utf-8") as f:
-                user_data = json.load(f)
-
-            email = user_data.get("user", {}).get("email")
-            if not email:
-                self.log_message(
-                    "USERNAME_DETECTION_ERROR",
-                    "Email not found in user_info.json",
-                )
-                return False
-
-            self.export_email = email
-            # Strip @gmail.com to get username
-            self.export_username = email.replace("@gmail.com", "")
-
-            print(f"   Detected export user: {self.export_username}")
-            return True
-
-        except Exception as e:
-            self.log_message(
-                "USERNAME_DETECTION_ERROR",
-                "Failed to read user_info.json",
-                str(e),
-            )
-            return False
-
-    def sanitize_name(self, name: str) -> str:
-        """
-        Sanitize a name for use in filenames
-        Replaces spaces and special characters with underscores
-        """
-        # Replace spaces with underscores
-        sanitized = name.replace(" ", "_")
-        # Remove or replace other problematic characters
-        sanitized = re.sub(r'[<>:"/\\|?*]', "_", sanitized)
-        # Remove quotes, parentheses, commas, and other punctuation
-        sanitized = re.sub(r'["\',()[\]{}!@#$%^&*+=;~`]', "", sanitized)
-        # Clean up multiple underscores
-        sanitized = re.sub(r"_+", "_", sanitized)
-        # Strip leading/trailing underscores
-        sanitized = sanitized.strip("_")
-        return sanitized
+    def _normalize_name(self, name: str) -> str:
+        """Normalize a display name for comparison (lowercase, strip whitespace)."""
+        return name.lower().strip() if name else ""
 
     def extract_conversation_name(
         self, group_info: Dict, conversation_type: str, conversation_id: str
     ) -> str:
         """
         Extract conversation name from group_info
-        For DMs: name of the other participant
+        For DMs: "DM with <other participant>" (exactly 2 members expected)
         For Spaces: group name or constructed from members
         Returns the ORIGINAL name with spaces intact (sanitization happens at filename creation time)
         """
         members = group_info.get("members", [])
 
         if conversation_type == "DM":
-            # Find the member who isn't the export user
-            for member in members:
-                member_email = member.get("email", "")
-                member_name = member.get("name", "")
-                if member_email != self.export_email:
-                    return member_name  # Return original name, not sanitized
+            # DMs should have exactly 2 members (export user + other)
+            if len(members) != 2:
+                self.log_message(
+                    "CONVERSATION_NAME_ERROR",
+                    f"Unexpected DM member count ({len(members)}) for {conversation_id}",
+                )
+                return conversation_id
 
-            self.log_message(
-                "CONVERSATION_NAME_ERROR",
-                f"Could not determine DM partner for {conversation_id}",
-            )
-            return conversation_id
+            # Find the member who isn't the export user
+            other_member = None
+
+            if self.export_email:
+                # Prefer email-based identification (most reliable)
+                # Verify export email matches one member, then pick the other
+                export_member_found = False
+                for member in members:
+                    member_email = member.get("email", "")
+                    if member_email == self.export_email:
+                        export_member_found = True
+                    elif member_email:
+                        other_member = member
+                # Only use result if we found the export user
+                if not export_member_found:
+                    other_member = None
+            elif self.export_display_name:
+                # Fall back to display name matching if email unavailable
+                # Verify export display name matches one member, then pick the other
+                export_name_normalized = self._normalize_name(self.export_display_name)
+                export_member_found = False
+                for member in members:
+                    member_name = member.get("name", "")
+                    if self._normalize_name(member_name) == export_name_normalized:
+                        export_member_found = True
+                    else:
+                        other_member = member
+                # Only use result if we found the export user
+                if not export_member_found:
+                    other_member = None
+
+            if other_member is None:
+                # Could not reliably identify which member is the export user
+                self.log_message(
+                    "CONVERSATION_NAME_ERROR",
+                    f"Could not identify export user to determine DM partner for {conversation_id}",
+                )
+                return conversation_id
+
+            other_name = other_member.get("name", "")
+            if not other_name:
+                self.log_message(
+                    "CONVERSATION_NAME_ERROR",
+                    f"DM partner has no name for {conversation_id}",
+                )
+                return conversation_id
+
+            return f"DM with {other_name}"
 
         elif conversation_type == "Space":
             # Check if there's a custom name
@@ -285,14 +338,16 @@ class GoogleChatPreprocessor:
 
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
-        Convert timestamp string to ISO format
+        Convert timestamp string to canonical ISO 8601 format.
         Input format: "Wednesday, May 4, 2016 at 4:20:19 AM UTC"
-        Output format: "2016-05-04 04:20:19"
+        Output format: "2016-05-04T04:20:19Z"
         """
+        from common.text.parse import CANONICAL_TIMESTAMP_FORMAT
+
         try:
             # Parse the timestamp
             dt = datetime.strptime(timestamp_str, "%A, %B %d, %Y at %I:%M:%S %p %Z")
-            return dt.strftime("%Y-%m-%d %H:%M:%S")
+            return dt.strftime(CANONICAL_TIMESTAMP_FORMAT)
         except (ValueError, AttributeError) as e:
             self.log_message(
                 "TIMESTAMP_PARSE_ERROR",
@@ -313,6 +368,110 @@ class GoogleChatPreprocessor:
         # Handle ' -> _ (apostrophes get converted to underscores in filesystem)
         normalized = normalized.replace("'", "_")
         return normalized
+
+    @staticmethod
+    def _strip_copy_suffix(filename: str) -> str:
+        """
+        Strip filesystem copy suffixes like "(1)" right before the extension.
+
+        Example:
+            "File-abc(1).jpg" -> "File-abc.jpg"
+        """
+        try:
+            p = Path(filename)
+            stem = p.stem
+            suffix = p.suffix
+            # Only strip if the stem ends with "(digits)"
+            match = re.search(r"\(\d+\)$", stem)
+            if not match:
+                return filename
+            return stem[: match.start()] + suffix
+        except Exception:
+            return filename
+
+    @staticmethod
+    def _copy_suffix_index(filename: str) -> Optional[int]:
+        """
+        Return copy-suffix index if filename ends with "(N)" before extension.
+
+        Examples:
+            "a.jpg" -> None
+            "a(1).jpg" -> 1
+            "a(12).jpg" -> 12
+        """
+        try:
+            stem = Path(filename).stem
+            match = re.search(r"\((\d+)\)$", stem)
+            if not match:
+                return None
+            return int(match.group(1))
+        except Exception:
+            return None
+
+    def _allocate_copy_variant(
+        self, canonical_filename: str, file_catalog: Dict[str, Path]
+    ) -> Optional[Tuple[str, Path]]:
+        """
+        Allocate the correct on-disk variant for a canonical filename across multiple
+        references in message order:
+          1st reference -> canonical file (no suffix) if present, else first available variant
+          2nd reference -> "(1)" variant
+          3rd reference -> "(2)" variant
+          ...
+
+        Uses self.used_files[canonical_filename] as the counter (canonical key), and also
+        marks the chosen actual filename as used to avoid reusing a file via other fuzzy paths.
+        """
+        use_count = self.used_files[canonical_filename]
+
+        # Prefer exact canonical file for first use if it exists and is unused.
+        if use_count == 0 and canonical_filename in file_catalog:
+            if self.used_files[canonical_filename] == 0:
+                self.used_files[canonical_filename] += 1
+                return (canonical_filename, file_catalog[canonical_filename])
+
+        # Next, try the explicit numbered variant for this use_count (e.g. (1), (2), ...)
+        base, ext = (
+            canonical_filename.rsplit(".", 1)
+            if "." in canonical_filename
+            else (canonical_filename, "")
+        )
+        numbered_name = f"{base}({use_count}).{ext}" if ext else f"{base}({use_count})"
+        if numbered_name in file_catalog and self.used_files[numbered_name] == 0:
+            self.used_files[canonical_filename] += 1
+            self.used_files[numbered_name] += 1
+            return (numbered_name, file_catalog[numbered_name])
+
+        # Fallback: choose the next unused variant with the same stripped base, ordered by suffix index.
+        family = [
+            fn
+            for fn in file_catalog.keys()
+            if self._strip_copy_suffix(fn) == canonical_filename
+        ]
+        if not family:
+            return None
+
+        def sort_key(fn: str) -> tuple:
+            idx = self._copy_suffix_index(fn)
+            # None means "no suffix" -> treat as 0 and sort first
+            return (idx is not None, idx or 0)
+
+        for fn in sorted(family, key=sort_key):
+            if self.used_files[fn] == 0:
+                self.used_files[canonical_filename] += 1
+                self.used_files[fn] += 1
+                return (fn, file_catalog[fn])
+
+        return None
+
+    @staticmethod
+    def _common_prefix_len(a: str, b: str) -> int:
+        """Return the length of the common prefix between two strings."""
+        i = 0
+        limit = min(len(a), len(b))
+        while i < limit and a[i] == b[i]:
+            i += 1
+        return i
 
     def find_media_file(
         self, export_name: str, file_catalog: Dict[str, Path]
@@ -419,144 +578,148 @@ class GoogleChatPreprocessor:
                 )
                 return (best_match, file_catalog[best_match])
 
+            # Try common-prefix matching for long "File-..." names where only the tail differs.
+            # This catches cases where the export_name includes additional tail tokens
+            # (e.g., "...15_n.jpg") but the filesystem name differs slightly or includes "(1)".
+            if len(base_name) >= 40:
+                best_match = None
+                best_score = 0
+
+                for filename in file_catalog.keys():
+                    if not filename.lower().endswith(f".{ext_lower}"):
+                        continue
+
+                    candidate = self._strip_copy_suffix(filename)
+                    candidate_base = (
+                        candidate.rsplit(".", 1)[0] if "." in candidate else candidate
+                    )
+
+                    common = self._common_prefix_len(
+                        base_name.lower(), candidate_base.lower()
+                    )
+                    shorter = min(len(base_name), len(candidate_base))
+
+                    # Require a very strong match to avoid false positives:
+                    # - at least 40 chars in common
+                    # - at least 90% of the shorter base name matches
+                    if common >= 40 and common >= int(shorter * 0.90):
+                        if common > best_score:
+                            best_score = common
+                            best_match = filename
+
+                if best_match and self.used_files[best_match] == 0:
+                    canonical = self._strip_copy_suffix(best_match)
+                    allocated = self._allocate_copy_variant(canonical, file_catalog)
+                    if not allocated:
+                        return None
+                    self.stats["fuzzy_matches"] += 1
+                    self.log_message(
+                        "COMMON_PREFIX_MATCH",
+                        f"Matched by common prefix: {export_name} -> {allocated[0]}",
+                    )
+                    return allocated
+
         return None
 
     def scan_conversations(self) -> List[Tuple[str, str, Path]]:
         """
-        Scan Groups directory for all conversation folders
-        Returns list of (conversation_type, conversation_id, folder_path) tuples
+        Scan Groups directory for all conversation folders.
+
+        Returns list of (conversation_type, conversation_id, folder_path) tuples.
         """
         conversations = []
 
-        try:
-            import os
-            with os.scandir(self.groups_dir) as entries:
-                for entry in sorted(entries, key=lambda e: e.name):
-                    if not entry.is_dir():
-                        continue
+        for conv_dir in iter_subdirs(
+            self.groups_dir,
+            banned_filter=self.banned_filter,
+            skip_hidden=True,
+            sorted_=True,
+        ):
+            # Parse folder name: "DM xxxxx" or "Space xxxxx"
+            folder_name = conv_dir.name
+            parts = folder_name.split(" ", 1)
 
-                    conv_dir = Path(entry.path)
+            if len(parts) != 2:
+                self.log_message(
+                    "FOLDER_NAME_ERROR",
+                    f"Unexpected folder name format: {folder_name}",
+                )
+                continue
 
-                    # Parse folder name: "DM xxxxx" or "Space xxxxx"
-                    folder_name = entry.name
-                    parts = folder_name.split(" ", 1)
+            conversation_type, conversation_id = parts
 
-                    if len(parts) != 2:
-                        self.log_message(
-                            "FOLDER_NAME_ERROR",
-                            f"Unexpected folder name format: {folder_name}",
-                        )
-                        continue
+            if conversation_type not in ["DM", "Space"]:
+                self.log_message(
+                    "FOLDER_TYPE_ERROR",
+                    f"Unknown conversation type: {conversation_type}",
+                )
+                continue
 
-                    conversation_type, conversation_id = parts
+            group_info_path = conv_dir / "group_info.json"
+            messages_path = conv_dir / "messages.json"
 
-                    if conversation_type not in ["DM", "Space"]:
-                        self.log_message(
-                            "FOLDER_TYPE_ERROR",
-                            f"Unknown conversation type: {conversation_type}",
-                        )
-                        continue
+            if not group_info_path.exists():
+                self.log_message(
+                    "MISSING_GROUP_INFO",
+                    f"No group_info.json found in {folder_name}",
+                )
+                continue
 
-                    group_info_path = conv_dir / "group_info.json"
-                    messages_path = conv_dir / "messages.json"
+            if not messages_path.exists():
+                self.log_message(
+                    "MISSING_MESSAGES",
+                    f"No messages.json found in {folder_name}",
+                )
+                continue
 
-                    if not group_info_path.exists():
-                        self.log_message(
-                            "MISSING_GROUP_INFO",
-                            f"No group_info.json found in {folder_name}",
-                        )
-                        continue
-
-                    if not messages_path.exists():
-                        self.log_message(
-                            "MISSING_MESSAGES",
-                            f"No messages.json found in {folder_name}",
-                        )
-                        continue
-
-                    conversations.append((conversation_type, conversation_id, conv_dir))
-
-        except Exception as e:
-            self.log_message(
-                "SCAN_ERROR",
-                "Failed to scan conversation folders",
-                str(e),
-            )
-            logger.error(f"Failed to scan conversations: {e}")
+            conversations.append((conversation_type, conversation_id, conv_dir))
 
         return conversations
 
     def build_conversation_catalog(self, conv_folder: Path) -> Dict[str, Path]:
         """
-        Build file catalog for a specific conversation folder
+        Build file catalog for a specific conversation folder.
+
         Returns: Dict[filename, source_path]
+
+        Uses shared iter_files utility for consistent file scanning
+        with automatic hidden file and banned pattern filtering.
         """
         catalog = {}
 
-        # Media extensions to look for
-        media_extensions = ALL_MEDIA_EXTENSIONS
-
-        # Look for media files directly in the conversation folder
-        import os
-        with os.scandir(conv_folder) as entries:
-            for entry in entries:
-                if entry.is_file():
-                    file_path = Path(entry.path)
-                    filename = entry.name
-
-                    # Skip banned files
-                    if self.banned_filter.is_banned(file_path):
-                        with self.stats_lock:
-                            self.stats["banned_files_skipped"] += 1
-                        continue
-
-                    # Skip JSON files
-                    if filename.endswith(".json"):
-                        continue
-
-                    # Skip system files
-                    if filename.startswith(".") or filename.startswith("_"):
-                        continue
-
-                    # Check if it's a media file
-                    if file_path.suffix.lower() in media_extensions:
-                        catalog[filename] = file_path
+        # Use shared scanner for consistent filtering
+        for file_path in iter_files(
+            conv_folder,
+            banned_filter=self.banned_filter,
+            extensions=ALL_MEDIA_EXTENSIONS,
+            skip_hidden=True,
+        ):
+            catalog[file_path.name] = file_path
 
         return catalog
 
     def count_total_media_files(self) -> int:
         """
-        Count total media files across all conversation folders
+        Count total media files across all conversation folders.
+
+        Uses shared scanner utilities for consistent filtering.
         """
         total = 0
 
-        # Media extensions to look for
-        media_extensions = ALL_MEDIA_EXTENSIONS
-
         # Scan all conversation folders
-        import os
-        with os.scandir(self.groups_dir) as conv_entries:
-            for conv_entry in conv_entries:
-                if not conv_entry.is_dir():
-                    continue
-
-                with os.scandir(conv_entry.path) as file_entries:
-                    for file_entry in file_entries:
-                        if file_entry.is_file():
-                            file_path = Path(file_entry.path)
-                            filename = file_entry.name
-
-                            # Skip banned files
-                            if self.banned_filter.is_banned(file_path):
-                                continue
-
-                            if (
-                                not filename.endswith(".json")
-                                and not filename.startswith(".")
-                                and not filename.startswith("_")
-                                and file_path.suffix.lower() in media_extensions
-                            ):
-                                total += 1
+        for conv_dir in iter_subdirs(
+            self.groups_dir,
+            banned_filter=self.banned_filter,
+            skip_hidden=True,
+        ):
+            # Count media files in each conversation
+            for _ in iter_files(
+                conv_dir,
+                banned_filter=self.banned_filter,
+                extensions=ALL_MEDIA_EXTENSIONS,
+                skip_hidden=True,
+            ):
+                total += 1
 
         return total
 
@@ -612,22 +775,24 @@ class GoogleChatPreprocessor:
                 f"Failed to parse {messages_path.name}",
                 str(e),
             )
-            print(f"ERROR: Failed to parse {messages_path}: {e}")
+            logger.error("Failed to parse %s: %s", messages_path, e)
 
         return messages
 
-    def _process_single_conversation(self, conversation_tuple: Tuple[str, str, Path]) -> Optional[Dict]:
+    def _process_single_conversation(
+        self, conversation_tuple: Tuple[str, str, Path]
+    ) -> Optional[Dict]:
         """
         Process a single conversation (used by multithreaded processing)
-        
+
         Args:
             conversation_tuple: Tuple of (conversation_type, conversation_id, conv_dir)
-            
+
         Returns:
             Conversation data dict or None if conversation has no media messages
         """
         conversation_type, conversation_id, conv_dir = conversation_tuple
-        
+
         # Read group info
         group_info_path = conv_dir / "group_info.json"
         try:
@@ -654,7 +819,7 @@ class GoogleChatPreprocessor:
         if messages:
             with self.stats_lock:
                 self.stats["total_messages_with_media"] += len(messages)
-            
+
             conversation_data = {
                 "conversation_id": conversation_id,
                 "conversation_type": conversation_type,
@@ -662,7 +827,7 @@ class GoogleChatPreprocessor:
                 "messages": messages,
             }
             return conversation_data
-        
+
         return None
 
     def create_metadata(self) -> List[Dict]:
@@ -672,58 +837,67 @@ class GoogleChatPreprocessor:
         """
         all_conversations = []
 
-        print("\nProcessing conversation files...")
+        logger.info("Processing conversation files...")
 
         # Scan all conversation folders
         conversation_list = self.scan_conversations()
-        logger.info(f"   Found {len(conversation_list)} conversations")
+        logger.info("   Found %d conversations", len(conversation_list))
 
-        print(f"Processing {len(conversation_list)} conversations (using {self.workers} workers)...")
+        logger.info(
+            "Processing %d conversations (using %d threads)...",
+            len(conversation_list),
+            self.threads,
+        )
+
+        def on_conversation_error(tid: Any, e: Exception) -> None:
+            self.log_message(
+                "CONVERSATION_PROCESSING_ERROR",
+                f"Failed to process conversation {tid}",
+                str(e),
+            )
+            logger.error("Failed to process conversation %s: %s", tid, e)
 
         # Process conversations in parallel
-        with ThreadPoolExecutor(max_workers=self.workers) as executor:
-            # Submit all conversation processing tasks
-            future_to_conversation = {
-                executor.submit(self._process_single_conversation, conv_tuple): conv_tuple[1]
-                for conv_tuple in conversation_list
-            }
-            
-            # Collect results as they complete
-            for future in futures_progress(future_to_conversation, PHASE_PREPROCESS, "Parsing conversations", unit="conv"):
-                conversation_id = future_to_conversation[future]
-                try:
-                    conversation_data = future.result()
-                    if conversation_data:
-                        all_conversations.append(conversation_data)
-                except Exception as e:
-                    self.log_message(
-                        "CONVERSATION_PROCESSING_ERROR",
-                        f"Failed to process conversation {conversation_id}",
-                        str(e),
-                    )
-                    logger.error(f"Failed to process conversation {conversation_id}: {e}")
+        all_conversations = process_parallel_threaded(
+            tasks=conversation_list,
+            worker_fn=self._process_single_conversation,
+            threads=self.threads,
+            phase=PHASE_PREPROCESS,
+            description="Parsing conversations",
+            task_id_fn=lambda t: t[1],  # conversation_id
+            on_error=on_conversation_error,
+        )
+
+        # Filter out conversations that did not contain any media messages
+        all_conversations = [c for c in all_conversations if c is not None]
 
         with self.stats_lock:
             self.stats["total_conversations"] = len(all_conversations)
 
-        print(
-            f"   Processed {self.stats['total_conversations']} conversations with media"
+        logger.info(
+            "   Processed %d conversations with media",
+            self.stats["total_conversations"],
         )
-        logger.info(f"   Found {self.stats['total_messages_with_media']} messages with media")
+        logger.info(
+            "   Found %d messages with media",
+            self.stats["total_messages_with_media"],
+        )
 
         return all_conversations
 
     def copy_media_files(self, conversations: List[Dict]) -> None:
-        """Copy media files referenced in metadata to output directory using conversation-scoped matching"""
-        # Create output media directory
-        self.media_output_dir.mkdir(parents=True, exist_ok=True)
+        """Hash media files and build metadata with source_path using hash_with_dedup."""
 
-        print("\nCopying media files...")
+        logger.info("Collecting media files for copy...")
 
-        # Track destination filenames to avoid collisions
-        destination_files = {}  # maps destination_filename -> source_path
+        # Phase 1: Collect all files to copy, resolving fuzzy matches
+        # Map from (source_path, export_name) -> CopyTask
+        copy_tasks: List[CopyTask] = []
+        # Source paths found for each message, one per attachment. This is a list
+        # because attachments in one message can share the same export_name.
+        message_file_map: Dict[Tuple[int, int], List[Path]] = {}
 
-        for conversation in conversations:
+        for conv_idx, conversation in enumerate(conversations):
             conv_id = conversation["conversation_id"]
             conv_type = conversation["conversation_type"]
             conv_folder = self.groups_dir / f"{conv_type} {conv_id}"
@@ -734,9 +908,10 @@ class GoogleChatPreprocessor:
             # Reset used_files tracker for this conversation
             self.used_files.clear()
 
-            for message in conversation["messages"]:
+            for msg_idx, message in enumerate(conversation["messages"]):
                 export_names = message.get("export_names", [])
-                copied_files = []
+                msg_key = (conv_idx, msg_idx)
+                message_file_map[msg_key] = []
 
                 for export_name in export_names:
                     # Find the file using fuzzy matching in this conversation's catalog
@@ -744,76 +919,35 @@ class GoogleChatPreprocessor:
 
                     if result:
                         matched_filename, source_path = result
+                        message_file_map[msg_key].append(source_path)
 
-                        # Detect actual file type and correct extension if needed using shared utility
-                        correct_ext = detect_and_correct_extension(
-                            source_path,
-                            matched_filename,
-                            log_callback=lambda msg, details: self.log_message("EXTENSION_CORRECTED", msg, details),
+                        # Build context for this file (include _source_path for tracking)
+                        context = {
+                            "_source_path": str(source_path),
+                            "conversation_id": conv_id,
+                            "conversation_type": conv_type,
+                            "conversation_name": conversation["conversation_name"],
+                            "sender": message.get("sender"),
+                            "timestamp": message.get("timestamp"),
+                            "export_name": export_name,
+                        }
+
+                        copy_tasks.append(
+                            CopyTask(
+                                source_path=source_path,
+                                dest_filename=matched_filename,
+                                context=context,
+                            )
                         )
-                        original_ext = Path(matched_filename).suffix.lower()
-
-                        if correct_ext != original_ext:
-                            # Extension mismatch detected, correct it
-                            base_name = Path(matched_filename).stem
-                            corrected_filename = base_name + correct_ext
-
-                            self.log_message(
-                                "EXTENSION_CORRECTED",
-                                f"Fixed extension: {matched_filename} -> {corrected_filename}",
-                                f"Actual format: {correct_ext}",
-                            )
-                            self.stats["extensions_corrected"] += 1
-                            matched_filename = corrected_filename
-
-                        # Create destination filename, handling duplicates from other conversations
-                        dest_filename = matched_filename
-                        dest_path = self.media_output_dir / dest_filename
-
-                        # If this exact file already exists at destination, use it
-                        if dest_filename in destination_files:
-                            if destination_files[dest_filename] == source_path:
-                                # Same source file already copied, just reference it
-                                copied_files.append(dest_filename)
-                                continue
-                            else:
-                                # Different source file with same name, create unique name
-                                base, ext = (
-                                    matched_filename.rsplit(".", 1)
-                                    if "." in matched_filename
-                                    else (matched_filename, "")
-                                )
-                                counter = 1
-                                while dest_filename in destination_files:
-                                    dest_filename = (
-                                        f"{base}_c{counter}.{ext}"
-                                        if ext
-                                        else f"{base}_c{counter}"
-                                    )
-                                    counter += 1
-                                dest_path = self.media_output_dir / dest_filename
-
-                        try:
-                            shutil.copy2(source_path, dest_path)
-                            copied_files.append(dest_filename)
-                            destination_files[dest_filename] = source_path
-                            self.stats["media_copied"] += 1
-                            # Track that this file was copied
-                            self.copied_media_paths.add(str(source_path))
-                        except Exception as e:
-                            self.log_message(
-                                "COPY_ERROR",
-                                f"Failed to copy {matched_filename}",
-                                str(e),
-                            )
-                            print(f"ERROR: Failed to copy {matched_filename}: {e}")
+                        # Track that this file was referenced
+                        self.copied_media_paths.add(str(source_path))
                     else:
                         self.log_message(
                             "MISSING_FILE",
                             f"File not found in conversation {conv_id}: {export_name}",
                         )
                         self.stats["missing_files"] += 1
-                        
+
                         # Track orphaned metadata
                         self.failure_tracker.add_orphaned_metadata(
                             metadata_entry={
@@ -830,18 +964,65 @@ class GoogleChatPreprocessor:
                             },
                         )
 
-                # Update message with matched filenames
-                message["media_files"] = copied_files
-                # Remove export_names as it's no longer needed
-                del message["export_names"]
+        # Phase 2: Hash files with deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        logger.info("Hashing %d media files with deduplication...", len(copy_tasks))
+        results = self.hash_with_dedup(copy_tasks)
 
-        logger.info(f"   Copied {self.stats['media_copied']} files")
-        print(f"   Fuzzy matches: {self.stats['fuzzy_matches']}")
-        print(f"   Missing files: {self.stats['missing_files']}")
-        
+        # Build a map from source_path to (dest_filename, source_path) for updating messages
+        source_to_result: Dict[str, Tuple[str, str]] = {}
+        duplicate_count = 0
+
+        for source_path, result in results.items():
+            # The result contains the dest_filename and whether it's a duplicate
+            source_path_str = str(source_path)
+
+            if result.is_duplicate:
+                duplicate_count += 1
+            else:
+                self.stats["media_copied"] += 1
+
+            # Map this source path to the resulting (dest_filename, source_path)
+            if source_path_str and result.dest_filename:
+                source_to_result[source_path_str] = (
+                    result.dest_filename,
+                    str(result.source_path),
+                )
+
+        # Phase 3: Update messages with resulting filenames and source paths
+        for conv_idx, conversation in enumerate(conversations):
+            for msg_idx, message in enumerate(conversation["messages"]):
+                media_entries = []
+                msg_key = (conv_idx, msg_idx)
+
+                for source_path in message_file_map.get(msg_key, []):
+                    result_info = source_to_result.get(str(source_path))
+                    if result_info:
+                        dest_filename, src_path = result_info
+                        media_entries.append(
+                            {
+                                "filename": dest_filename,
+                                "source_path": src_path,
+                            }
+                        )
+
+                # Update message with matched files (new format with source_path)
+                message["media_files"] = [e["filename"] for e in media_entries]
+                message["source_paths"] = {
+                    e["filename"]: e["source_path"] for e in media_entries
+                }
+                # Remove export_names as it's no longer needed
+                if "export_names" in message:
+                    del message["export_names"]
+
+        logger.info("   Copied %d unique files", self.stats["media_copied"])
+        logger.info("   Deduplicated %d duplicate files", duplicate_count)
+        logger.info("   Fuzzy matches: %d", self.stats["fuzzy_matches"])
+        logger.info("   Missing files: %d", self.stats["missing_files"])
+
         # Track orphaned media (files in filesystem that were never copied)
-        print("\nScanning for orphaned media files...")
-        all_media_paths = set()
+        logger.info("Scanning for orphaned media files...")
+        all_media_paths: set[str] = set()
         for conversation in conversations:
             conv_id = conversation["conversation_id"]
             conv_type = conversation["conversation_type"]
@@ -849,7 +1030,7 @@ class GoogleChatPreprocessor:
             conv_catalog = self.build_conversation_catalog(conv_folder)
             for file_path in conv_catalog.values():
                 all_media_paths.add(str(file_path))
-        
+
         orphaned_media = all_media_paths - self.copied_media_paths
         for orphaned_path in orphaned_media:
             orphaned_path_obj = Path(orphaned_path)
@@ -860,80 +1041,64 @@ class GoogleChatPreprocessor:
                     "original_location": str(orphaned_path),
                 },
             )
-        
+
         if orphaned_media:
-            logger.info(f"   Found {len(orphaned_media)} orphaned media files")
+            logger.info("   Found %d orphaned media files", len(orphaned_media))
 
-    def save_metadata(self, conversations: List[Dict]) -> None:
-        """Save cleaned metadata to metadata.json"""
-        try:
-            # Add export info
-            output = {
-                "export_info": {
-                    "export_path": str(self.export_path),
-                    "export_name": self.export_path.name,
-                    "export_username": self.export_username,
-                    "processed_date": datetime.now().isoformat(),
-                    "total_conversations": self.stats["total_conversations"],
-                    "total_messages_with_media": self.stats[
-                        "total_messages_with_media"
-                    ],
-                    "total_media_files": self.stats["media_copied"],
-                },
-                "conversations": conversations,
-            }
+    def get_content_key(self) -> str:
+        """Return the content key for Google Chat metadata."""
+        return "conversations"
 
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(output, f, indent=2, ensure_ascii=False)
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Google Chat."""
+        return "Google"
 
-            print(f"\nSUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+    @staticmethod
+    def get_service() -> str:
+        """Return the service identifier for Google Chat."""
+        return "chat"
 
     def print_statistics(self) -> None:
-        """Print processing statistics"""
-        print("\n" + "=" * 70)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 70)
-        print(
-            f"Total conversations processed:    {self.stats['total_conversations']:>6}"
-        )
-        print(
-            f"Total messages with media:        {self.stats['total_messages_with_media']:>6}"
-        )
-        print(f"Total media files found:          {self.stats['total_media_files']:>6}")
-        print(f"Media files copied:               {self.stats['media_copied']:>6}")
-        print(f"Fuzzy matches applied:            {self.stats['fuzzy_matches']:>6}")
-        print(
-            f"Extensions corrected:             {self.stats['extensions_corrected']:>6}"
-        )
-        print(
-            f"Banned files skipped:             {self.stats['banned_files_skipped']:>6}"
-        )
-        print(f"Missing files:                    {self.stats['missing_files']:>6}")
-        print("=" * 70)
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Conversations": self.stats["total_conversations"],
+            "Messages with media": self.stats["total_messages_with_media"],
+            "Media files found": self.stats["total_media_files"],
+            "Files copied": self.stats["media_copied"],
+            "Fuzzy matches": self.stats["fuzzy_matches"],
+            "Missing files": self.stats["missing_files"],
+            "Banned skipped": self.stats["banned_files_skipped"],
+        }
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-    def process(self) -> None:
-        """Main processing pipeline"""
-        logger.info("Starting Google Chat Messages Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
+        Processes all conversations, matching media files to messages
+        and performing deduplication.
 
-        # Detect export username
-        print("\nDetecting export username...")
-        if not self.detect_export_username():
-            print("ERROR: Could not detect export username")
-            sys.exit(1)
+        Returns:
+            True if processing succeeded, False otherwise
+        """
+        # Use cached detection result from run() pipeline
+        detection = self.ensure_detection_result()
+        if not detection.username:
+            self.log_message(
+                "USERNAME_DETECTION_ERROR",
+                "All username detection methods failed",
+            )
+            logger.error("Could not detect export username")
+            return False
+        self.export_username = detection.username
+
+        # Detect export identity (email + display name) for DM partner identification
+        self.export_email, self.export_display_name = self.detect_export_identity()
 
         # Count total media files for statistics
-        print("\nScanning media directories...")
+        logger.info("Scanning media directories...")
         self.stats["total_media_files"] = self.count_total_media_files()
-        logger.info(f"   Found {self.stats['total_media_files']} media files")
+        logger.info("   Found %d media files", self.stats["total_media_files"])
 
         # Create metadata by parsing JSON files
         conversations = self.create_metadata()
@@ -942,68 +1107,13 @@ class GoogleChatPreprocessor:
         self.copy_media_files(conversations)
 
         # Save metadata
-        self.save_metadata(conversations)
+        self.save_metadata(
+            conversations,
+            extra_export_info={
+                "total_conversations": self.stats["total_conversations"],
+                "total_messages_with_media": self.stats["total_messages_with_media"],
+                "total_media_files": self.stats["media_copied"],
+            },
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures (copy orphaned files, generate report)
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point"""
-    parser = argparse.ArgumentParser(
-        description="Preprocess Google Chat messages export: organize media and create cleaned metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ and metadata.json in export directory)
-  python modules/preprocess_files.py google-username-2025-10-07
-
-  # Process to a separate output directory
-  python modules/preprocess_files.py google-username-2025-10-07 -o processed/
-  
-  # Process with custom number of workers
-  python modules/preprocess_files.py google-username-2025-10-07 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Google Chat export directory (contains Google Chat/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = GoogleChatPreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
+        return True

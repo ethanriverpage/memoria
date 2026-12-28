@@ -8,7 +8,7 @@ This guide covers processing Snapchat exports including Memories and Messages.
 2. [Preparing Your Snapchat Export](#preparing-your-snapchat-export)
 3. [Snapchat Memories](#snapchat-memories)
 4. [Snapchat Messages](#snapchat-messages)
-5. [Orphaned Media](#orphaned-media)
+5. [Unmatched and Orphaned Media](#unmatched-and-orphaned-media)
 6. [Ambiguous Overlay Matching](#ambiguous-overlay-matching)
 7. [Overlay Embedding](#overlay-embedding)
 8. [Processing Your Export](#processing-your-export)
@@ -47,11 +47,11 @@ After downloading your Snapchat data export from "My Data":
 
 `snapchat-username-YYYYMMDD/`
 
-3. Inside this directory, create subdirectories based on what you exported:
+1. Inside this directory, create subdirectories based on what you exported:
    - Create `memories/` if you exported Memories
    - Create `messages/` if you exported Chat History
 
-4. Move the contents of your extracted export into the appropriate subdirectory so the structure matches what the processor expects (see Export Structure sections below)
+2. Move the contents of your extracted export into the appropriate subdirectory so the structure matches what the processor expects (see Export Structure sections below)
 
 **Note**: Use your actual Snapchat username and the date you downloaded the export.
 
@@ -210,6 +210,20 @@ The raw Snapchat export's `chat_history.json` contains message entries in a dict
 
 **Note**: Memoria automatically preprocesses the raw export to organize files and create a cleaned metadata structure for processing. The raw chat_history.json format is complex and varies - the preprocessor handles all these variations automatically.
 
+### Owner identity (`"me"`) and sender attribution
+
+Snapchat’s raw export includes enough information to consistently identify when a message was authored by the export owner:
+
+- `IsSender`: `true` when **you** (the export owner) sent the message
+- `From`: sender username string (often the Snapchat username)
+
+Memoria’s desired behavior is to normalize export-owner messages to `"me"` for consistent cross-processor attribution. When implemented, this should follow:
+
+- If `IsSender` is `true`, treat sender as `"me"`
+- Otherwise, treat sender as the `From` value
+
+See: `docs/bugs/snapchat-messages-me-attribution.md`.
+
 ### Embedded Metadata
 
 Memoria embeds rich contextual metadata into all processed Snapchat Messages files:
@@ -265,13 +279,13 @@ This rich metadata makes it easy to search for and identify photos based on who 
 
 **Deleted users**: Messages from users who have deleted their accounts may show placeholder usernames in the metadata.
 
-**Ambiguous overlay matching**: See the [Ambiguous Overlay Matching](#ambiguous-overlay-matching) section below for details on the `needs_matching/` directory.
+**Ambiguous overlay matching**: See the [Ambiguous Overlay Matching](#ambiguous-overlay-matching) section below for details on the `issues/needs_matching/` directory.
 
-**Orphaned media**: See the [Orphaned Media](#orphaned-media) section below for details on the `orphaned_media/` and `issues/` directories.
+**Unmatched / orphaned failures**: See the [Unmatched and Orphaned Media](#unmatched-and-orphaned-media) section below for how Memoria handles media/metadata mismatches.
 
-## Orphaned Media
+## Unmatched and Orphaned Media
 
-**The Problem**: Snapchat's export sometimes contains media files in `chat_media/` that have no corresponding entry in `chat_history.json`, or vice versa - metadata references that point to missing files. This mismatch occurs when:
+**The Problem**: Snapchat's export sometimes contains media files in `chat_media/` that have no corresponding entry in `chat_history.json`, or vice versa (metadata references that point to missing files). This mismatch occurs when:
 
 - Files were deleted from Snapchat after being sent but before export
 - Media files use UUID/hash naming that couldn't be matched by timestamp
@@ -280,38 +294,29 @@ This rich metadata makes it easy to search for and identify photos based on who 
 
 ### How Memoria Handles This
 
-**Orphaned Media Files** (files without metadata):
+Memoria distinguishes these related concepts:
 
-- Processed and organized into `orphaned_media/` directory in the output
-- Timestamped using file modification time (best guess)
-- If exactly 1 overlay matches the timestamp, it's automatically applied
-- Still searchable and viewable, just without conversation context
-
-**Orphaned Metadata** (missing files):
-
-- References to non-existent files are tracked in the failure report
-- Saved as JSON entries in `issues/failed-matching/metadata/`
-- Helps identify what content may be missing from your export
+- **Unmatched media**: media is still processable (it has a `source_path` and a derived timestamp) but is missing full conversation context. Memoria still produces an output file, but with a minimal description (no sender/conversation attribution).
+- **Orphaned media**: media exists on disk but has no matching metadata entry. This is a matching failure and is tracked via `issues/failed-matching/media/`.
+- **Orphaned metadata**: metadata references a missing file. This is tracked via `issues/failed-matching/metadata/`.
 
 ### Output Structure
 
 ```
 Snapchat Messages/
 └── username/
-    ├── conversation_1/
-    ├── orphaned_media/           # Media files without matching messages
-    │   ├── photo_unknown_001.jpg
-    │   └── video_unknown_002.mp4
-    └── issues/
+    └── messages/
+        ├── ...processed files...
+        └── issues/
         ├── failure-report.json   # Comprehensive failure tracking
         └── failed-matching/
             ├── media/            # Copy of orphaned media files
             └── metadata/         # References to missing files
 ```
 
-The `failure-report.json` includes detailed statistics and context for each orphaned file, helping you understand what couldn't be matched and why.
+The `failure-report.json` includes detailed statistics and context for each orphaned media file and orphaned metadata entry, helping you understand what couldn't be matched and why.
 
-**Note**: Orphaned files are still fully accessible and can be manually organized based on their timestamps or content.
+**Note**: Unmatched media is still processed (but with incomplete context). Orphaned matching failures are recorded under `issues/` for review.
 
 ## Ambiguous Overlay Matching
 
@@ -339,7 +344,7 @@ Snapchat exports provide media files and overlay files (PNG images) separately, 
 - Videos without overlays
 - Images (never have overlays in Snapchat)
 
-**Requires Manual Review** (saved to `needs_matching/`):
+**Requires Manual Review** (saved to `issues/needs_matching/`):
 
 - 2+ videos with 2+ overlays at same timestamp
 - Multiple overlays even with 1 video
@@ -348,10 +353,10 @@ Snapchat exports provide media files and overlay files (PNG images) separately, 
 
 ### Output Structure
 
-Each ambiguous case gets a timestamped folder:
+Each ambiguous case gets a timestamped folder under the processed output:
 
 ```
-needs_matching/
+Snapchat Messages/username/messages/issues/needs_matching/
 └── 2023-01-15_10-30-45_UTC/
     ├── media/              # Videos from this message
     ├── overlays/           # Potential overlay matches
@@ -377,11 +382,23 @@ The `match_info.json` file includes:
 
 ### Process for Snapchat Memories
 
-1. Read `metadata.json` which explicitly links media files to overlay files
-2. Base media file is loaded
-3. Corresponding overlay is identified from metadata
-4. Overlay is composited onto the media
-5. Result is saved with original quality
+Snapchat Memories uses a two-phase architecture:
+
+**Phase 1: Preprocessing**
+
+1. Load Snapchat's raw `metadata.json` (list of memory objects)
+2. Scan `media/` and `overlays/` directories
+3. Hash media files for within-export deduplication
+4. Build standardized `metadata.json` with `source_path` entries
+5. Store overlay associations from raw metadata (explicit links, unlike Messages)
+
+**Phase 2: Processing**
+
+1. Load preprocessed `metadata.json` with `source_path` references
+2. For each media file, check if overlay is associated
+3. Composite overlay onto media (images via PIL, videos via FFmpeg)
+4. Embed EXIF metadata and update filesystem timestamps
+5. Save result with original quality
 
 ### Process for Snapchat Messages
 
@@ -407,7 +424,7 @@ Memoria's preprocessor reads all timestamps BEFORE any file operations to preven
 
 **Technical Details**:
 
-- Overlays are PNG or WebP files with transparency
+- Overlays are PNG or WebP files with transparency (some may be wrapped in SCOF containers - see below)
 - Composite operation preserves original media resolution
 - Photos: Overlays are composited onto the image using PIL/Pillow
 - Videos: Converted to multi-track MKV format with dual video tracks:
@@ -460,7 +477,7 @@ Videos with embedded overlays are saved as multi-track MKV files. This format al
 Memoria will automatically:
 
 1. Detect whether your export contains memories, messages, or both
-2. For messages: Preprocess the raw export to organize files and match media to conversations
+2. Preprocess raw exports to organize files, hash for deduplication, and build standardized metadata
 3. Process all media with overlay embedding and metadata writing
 4. Organize output files by conversation or memory type
 
@@ -479,24 +496,23 @@ The processing is fully automatic - just point Memoria at your export directory.
 │           └── ...
 └── Snapchat Messages/
     └── username/
-        ├── conversation_1/
-        │   ├── photo_001.jpg
-        │   ├── video_002.mkv    # Video with overlay
-        │   └── ...
-        ├── conversation_2/
-        │   └── ...
-        ├── orphaned_media/       # Media not matched to any conversation
-        │   └── ...
-        ├── needs_matching/       # Ambiguous overlay-video matching cases
-        │   └── 2023-01-15_10-30-45_UTC/
-        │       ├── media/
-        │       ├── overlays/
-        │       └── match_info.json
-        └── issues/               # Detailed failure tracking
-            ├── failure-report.json
-            └── failed-matching/
-                ├── media/
-                └── metadata/
+        └── messages/
+            ├── conversation_1/
+            │   ├── photo_001.jpg
+            │   ├── video_002.mkv    # Video with overlay
+            │   └── ...
+            ├── conversation_2/
+            │   └── ...
+            └── issues/               # All issue artifacts
+                ├── failure-report.json
+                ├── failed-matching/
+                │   ├── media/
+                │   └── metadata/
+                └── needs_matching/   # Ambiguous overlay-video matching cases
+                    └── 2023-01-15_10-30-45_UTC/
+                        ├── media/
+                        ├── overlays/
+                        └── match_info.json
 ```
 
 **Note**: Videos with overlays are converted to MKV format with dual video tracks. Videos without overlays retain their original format.
@@ -526,11 +542,11 @@ See [Immich Upload](Immich-Upload) for configuration options.
 
 ## Processing Performance
 
-Use `--workers` to control parallelism:
+Use `--threads` to control parallelism:
 
 ```bash
-# Process with 8 parallel workers
-./memoria.py /path/to/snapchat-export -o /path/to/output --workers 8
+# Process with 8 parallel threads
+./memoria.py /path/to/snapchat-export -o /path/to/output --threads 8
 ```
 
 For details on overlay embedding performance, see the [Overlay Embedding](#overlay-embedding) section.
@@ -544,7 +560,7 @@ For details on overlay embedding performance, see the [Overlay Embedding](#overl
 3. **Processing Time**:
    - Photos process quickly (< 1 second each)
    - Videos with overlays require multi-pass encoding and take significantly longer
-   - Use `--workers` to parallelize processing across multiple CPU cores
+   - Use `--threads` to parallelize processing across multiple CPU cores
    - Hardware acceleration (if available) speeds up video processing considerably
 
 4. **Temporary Files**: Video overlay embedding creates temporary files during processing - these are automatically cleaned up after successful processing.
@@ -552,8 +568,8 @@ For details on overlay embedding performance, see the [Overlay Embedding](#overl
 5. **Messages Preprocessing**: For message exports, Memoria automatically:
    - Matches media files to conversations based on Media IDs, UUIDs, or timestamps
    - Handles duplicate media (same file shared in multiple conversations)
-   - Creates an `orphaned_media/` folder for files that couldn't be matched
-   - Creates a `needs_matching/` folder for ambiguous overlay-to-video matching cases
+   - Records **unmatched media** (processable but missing conversation context) and still emits output files with minimal context
+   - Creates an `issues/needs_matching/` folder for ambiguous overlay-to-video matching cases
    - Generates a preprocessing log with details about any matching issues
 
 6. **Multiple Exports**: If you request multiple Snapchat exports over time, each will be processed independently. Deduplication across exports is not currently implemented.
@@ -584,11 +600,10 @@ Memoria automatically falls back to copying the original video file if overlay e
 
 ### Messages: Media files not matching to conversations
 
-If you see files in the `orphaned_media/` or `issues/` folders:
+If you see many files without conversation attribution, you’re typically looking at **unmatched media** (processable, but missing conversation context).
 
-- **`orphaned_media/`**: Media files successfully processed but without conversation context
-- **`issues/failed-matching/media/`**: Additional copy of orphaned files for review
-- **`issues/failure-report.json`**: Detailed report explaining why files couldn't be matched
+- **`issues/failed-matching/media/`**: Orphaned media (matching failure: media exists on disk but no metadata match)
+- **`issues/failure-report.json`**: Detailed report explaining why items couldn't be matched
 
 Check the failure report for specific reasons:
 
@@ -596,11 +611,11 @@ Check the failure report for specific reasons:
 - Media IDs in `chat_history.json` don't match actual filenames  
 - Export glitches or incomplete data
 
-See the [Orphaned Media](#orphaned-media) section for detailed information.
+See the [Unmatched and Orphaned Media](#unmatched-and-orphaned-media) section for detailed information.
 
 ### Messages: Ambiguous overlay matching
 
-If you see a `needs_matching/` folder in your output:
+If you see an `issues/needs_matching/` folder in your output:
 
 - This contains cases where multiple videos have multiple overlays at the same timestamp
 - Review the `match_info.json` file in each timestamped subfolder
@@ -630,3 +645,133 @@ If you see messages about rebuilding EXIF structures:
 - [Getting Started](Getting-Started) - Initial setup guide
 - [Usage](Usage) - Detailed usage options
 - [Immich Upload](Immich-Upload) - Immich upload configuration
+
+---
+
+## Technical Reference: Messages Schema
+
+This section describes the message data schema for Snapchat Messages exports.
+
+### Messages Location
+
+```text
+snapchat-username-YYYYMMDD/
+└── messages/
+    ├── json/
+    │   ├── chat_history.json
+    │   └── snap_history.json
+    ├── chat_media/
+    │   ├── 2019-02-12_b~EiQSFTM0SEdmSTFNRzBDdkhlelFQS1hLUhoAGgAyAXxIAlAEYAE.jpg
+    │   ├── 2019-02-13_media~zip-38FDD84B-5891-4975-84BD-08763E785D32.mp4
+    │   ├── 2019-02-13_overlay~zip-31FBA148-B00D-4E1D-A802-25249ADDF1A8.png
+    │   └── ...
+    ├── html/
+    │   ├── chat_history.html
+    │   └── snap_history.html
+    └── index.html
+```
+
+### Schema: chat_history.json
+
+The `chat_history.json` file is structured as a dictionary where **keys are conversation IDs** and **values are arrays of message objects**.
+
+```json
+{
+  "conversation_id_1": [ ...messages... ],
+  "conversation_id_2": [ ...messages... ]
+}
+```
+
+### Message Object Fields
+
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `From` | string | Username of the message sender | `"friend_username"` |
+| `Media Type` | string | Type of message content | `"TEXT"`, `"MEDIA"`, `"STICKER"` |
+| `Created` | string | Timestamp when message was sent (UTC) | `"2024-04-20 01:29:22 UTC"` |
+| `Conversation Title` | string or null | Name of the conversation (null for DMs) | `"Group Chat Name"` |
+| `IsSender` | boolean | Whether the export user sent this message | `true` or `false` |
+| `Content` | string or null | Text content of the message | `"Check this out!"` |
+| `Media IDs` | string | References to media files (pipe-separated for multiple) | `"b~abc... \| b~def..."` |
+
+### Media Type Values
+
+| Type | Description |
+|------|-------------|
+| `TEXT` | Text-only message |
+| `MEDIA` | Generic media attachment (most common for photos/videos) |
+| `STICKER` | Sticker message |
+| `SHARE` | Shared content |
+| `STATUSERASEDMESSAGE` | System message indicating message was erased |
+| `STATUSPARTICIPANTREMOVED` | System message for participant removal |
+
+### Media File Naming Patterns
+
+All media files have a `YYYY-MM-DD_` date prefix:
+
+1. **Media IDs**: `2019-02-12_b~EiQSFTM0SEdmSTFNRzBD...jpg`
+2. **Media from zip**: `2019-02-13_media~zip-UUID.mp4`
+3. **Overlays**: `2019-02-13_overlay~zip-UUID.png`
+4. **Thumbnails**: `2019-02-18_thumbnail~zip-UUID.jpg`
+
+### Schema: snap_history.json
+
+Has the same top-level structure but simpler message objects:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `From` | string | Username of the sender |
+| `Media Type` | string | `"IMAGE"` or `"VIDEO"` |
+| `Created` | string | Timestamp (UTC) |
+| `Conversation Title` | string or null | Conversation name |
+| `IsSender` | boolean | Whether you sent this snap |
+
+**Key differences from chat_history.json:**
+
+- No `Media IDs` field
+- No `Content` field
+- Uses `IMAGE`/`VIDEO` instead of `MEDIA`
+
+### Overlay Matching
+
+Overlay files (PNG images with text/drawings/stickers) are stored separately with no explicit links to media files in the JSON. Memoria matches them using **file modification timestamps**.
+
+**Critical:** Timestamps must be preserved from the original export for overlay matching to work correctly.
+
+### SCOF Container Format
+
+Some overlay files from Snapchat exports are wrapped in a proprietary binary container format called **SCOF** (Snapchat Overlay Format). These files have a `.png` or `.webp` extension but are not directly decodable as images because they start with a binary header instead of the expected image signature.
+
+**How to identify SCOF files:**
+
+- The file starts with bytes `14 00 00 00 53 43 4F 46` (where `53 43 4F 46` = ASCII "SCOF")
+- Standard image decoders (PIL, ImageMagick) will fail with "cannot identify image file"
+- The actual image payload (always PNG in observed samples) is embedded at **byte offset 136**
+
+**SCOF header structure (136 bytes):**
+
+| Offset | Size | Description |
+|--------|------|-------------|
+| 0x00 | 4 | Header size indicator (always `0x14` = 20) |
+| 0x04 | 4 | Magic bytes: `SCOF` |
+| 0x08 | 4 | Version/flags (observed: `0x00000A00`) |
+| 0x0C-0x4F | varies | Container metadata (section table, offsets) |
+| 0x50 | 4 | Image width (little-endian u32) |
+| 0x54 | 4 | Image height (little-endian u32) |
+| 0x58-0x87 | varies | Additional flags/padding |
+| 0x88 (136) | - | **Start of embedded PNG payload** |
+
+**What Memoria does:**
+
+Memoria automatically detects SCOF-wrapped overlays and extracts the embedded PNG payload before compositing. No manual intervention is required.
+
+**Prevalence:**
+
+SCOF containers are relatively rare (observed in ~0.2% of overlay files in test exports). Most overlays are standard PNG or WebP files.
+
+### Platform-Specific Notes
+
+- **Multiple Media IDs**: A single message can reference multiple media files separated by ` | `
+- **Overlay Matching**: Based on file modification timestamps (no explicit JSON links)
+- **System Messages**: Messages with `Media Type` starting with `STATUS` are system-generated
+- **Timestamp Format**: Already standardized as `YYYY-MM-DD HH:MM:SS UTC`

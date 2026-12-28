@@ -11,24 +11,28 @@ Organizes Google Voice message export files and creates cleaned metadata:
 import json
 import logging
 import re
-import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from datetime import datetime
-import sys
-import argparse
 from collections import defaultdict
 from html.parser import HTMLParser
-from threading import Lock
-import multiprocessing
 
-from common.file_utils import detect_and_correct_extension
-from common.utils import ALL_MEDIA_EXTENSIONS
-from common.filter_banned_files import BannedFilesFilter
-from common.failure_tracker import FailureTracker
+from common.detection import (
+    DetectionResult,
+    detect_from_dirname,
+    find_google_path,
+    resolve_username,
+)
+from common.files.scanner import iter_files
+from common.files.types import ALL_MEDIA_EXTENSIONS
+from common.output.logging import get_processor_logger
+from common.output.summary import print_preprocessing_stats
+from common.text.parse import normalize_timestamp
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
 class VoiceHTMLParser(HTMLParser):
@@ -136,203 +140,242 @@ class VoiceHTMLParser(HTMLParser):
                 self.current_message["sender"] = data
 
 
-class GoogleVoicePreprocessor:
+class GoogleVoicePreprocessor(PreprocessorBase):
     """Preprocesses Google Voice message export by organizing files and cleaning metadata"""
 
     def __init__(
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
     ):
-        self.export_path = Path(export_path)
-        self.voice_dir = self.export_path / "Voice" / "Calls"
+        super().__init__(
+            processor_name="Google Voice",
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
 
-        # Output directories
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_output_dir = output_base / "media"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
-
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = Path(final_output_dir) if final_output_dir else output_base
+        # Support both raw and Takeout layouts
+        self.voice_dir = self._resolve_voice_calls_dir(self.export_path)
 
         # Export username (detected from directory name)
         self.export_username = None
 
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="Google Voice",
-            export_directory=str(export_path),
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_conversations": 0,
+                "total_messages_with_media": 0,
+                "total_media_files": 0,
+                "media_copied": 0,
+                "missing_files": 0,
+                "fuzzy_matches": 0,
+                "banned_files_skipped": 0,
+            }
         )
-
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-        
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
-        self.destination_lock = Lock()
-
-        # Statistics
-        self.stats = {
-            "total_conversations": 0,
-            "total_messages_with_media": 0,
-            "total_media_files": 0,
-            "media_copied": 0,
-            "missing_files": 0,
-            "fuzzy_matches": 0,
-            "extensions_corrected": 0,
-            "banned_files_skipped": 0,
-        }
-
-        # Log entries
-        self.log_entries = []
 
         # Track used files for duplicate handling
         self.used_files = defaultdict(int)
 
+        # Cached index to resolve filesystem copy suffixes like "(1)" efficiently.
+        # Built from the current media catalog passed into find_media_file().
+        self._stripped_catalog_cache_id: Optional[int] = None
+        self._stripped_to_original: Dict[str, List[str]] = {}
+
         # Track which media files were copied (for orphaned media detection)
         self.copied_media_paths = set()
 
-    def log_message(self, category: str, message: str, details: str = "") -> None:
-        """Add a log entry (thread-safe)"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {message}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
+    @staticmethod
+    def _resolve_voice_calls_dir(export_path: Path) -> Path:
+        """Resolve the Voice/Calls directory for both raw and Takeout exports."""
+        raw = export_path / "Voice" / "Calls"
+        if raw.exists() and raw.is_dir():
+            return raw
+        takeout = export_path / "Takeout" / "Voice" / "Calls"
+        if takeout.exists() and takeout.is_dir():
+            return takeout
+        return raw
 
-    def save_log(self) -> None:
-        """Save log entries to log file"""
-        if not self.log_entries:
+    @staticmethod
+    def _strip_copy_suffix(filename: str) -> str:
+        """
+        Strip filesystem copy suffixes like "(1)" right before the extension.
+
+        Example:
+            "image-1(1).jpg" -> "image-1.jpg"
+        """
+        try:
+            p = Path(filename)
+            stem = p.stem
+            suffix = p.suffix
+            match = re.search(r"\(\d+\)$", stem)
+            if not match:
+                return filename
+            return stem[: match.start()] + suffix
+        except Exception:
+            return filename
+
+    @staticmethod
+    def _copy_suffix_index(filename: str) -> Optional[int]:
+        """
+        Return copy-suffix index if filename ends with "(N)" before extension.
+
+        Examples:
+            "a.jpg" -> None
+            "a(1).jpg" -> 1
+        """
+        try:
+            stem = Path(filename).stem
+            match = re.search(r"\((\d+)\)$", stem)
+            if not match:
+                return None
+            return int(match.group(1))
+        except Exception:
+            return None
+
+    def _ensure_stripped_index(self, file_catalog: Dict[str, Path]) -> None:
+        """Build (or reuse) an index of stripped-copy filenames -> originals."""
+        current_id = id(file_catalog)
+        if self._stripped_catalog_cache_id == current_id:
             return
 
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Google Voice Messages Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
+        stripped_to_original: Dict[str, List[str]] = defaultdict(list)
+        for filename in file_catalog.keys():
+            stripped = self._strip_copy_suffix(filename)
+            stripped_to_original[stripped].append(filename)
 
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
+        self._stripped_catalog_cache_id = current_id
+        self._stripped_to_original = dict(stripped_to_original)
 
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
+    def _try_match_candidate(
+        self, candidate: str, file_catalog: Dict[str, Path]
+    ) -> Optional[Tuple[str, Path]]:
+        """
+        Try to match a candidate filename against the catalog, including resolving copy
+        suffix variants like "(1)" if the exact candidate isn't present.
+        """
+        # Exact match
+        if candidate in file_catalog and self.used_files[candidate] == 0:
+            self.used_files[candidate] += 1
+            return (candidate, file_catalog[candidate])
 
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
+        # Copy-suffix variants: candidate may exist as "candidate(1).ext", etc.
+        originals = self._stripped_to_original.get(candidate, [])
+        if originals:
+            # Prefer the cleanest filename: no "(n)" suffix if it exists
+            def sort_key(n: str) -> tuple:
+                idx = self._copy_suffix_index(n)
+                # None means no suffix, sort first
+                return (idx is not None, idx or 0, len(n))
+
+            preferred = sorted(originals, key=sort_key)
+            for filename in preferred:
+                if self.used_files[filename] == 0:
+                    self.used_files[filename] += 1
+                    return (filename, file_catalog[filename])
+
+        return None
 
     def validate_export(self) -> bool:
-        """Validate that export directory has required structure"""
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        """Validate that export directory has required structure."""
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.voice_dir.exists():
-            print(f"ERROR: Voice/Calls directory not found: {self.voice_dir}")
+        # Re-resolve in case export_path was populated after init (tests/generators)
+        self.voice_dir = self._resolve_voice_calls_dir(self.export_path)
+
+        if not self.require_exists(self.voice_dir, label="Voice/Calls directory"):
             return False
 
         # Check if at least one HTML file exists
-        html_files = list(self.voice_dir.glob("*.html"))
-        if not html_files:
-            print(f"ERROR: No HTML files found in {self.voice_dir}")
+        if not self.require_any_files(self.voice_dir, "*.html", label="HTML"):
             return False
 
         return True
 
-    def detect_export_username(self) -> bool:
-        """
-        Detect export username using common extractor
-        Supports patterns like:
-        - google-{username}-YYYYMMDD
-        - google-{username}-YYYY-MM-DD
-        Returns True if successful, False otherwise
-        """
-        try:
-            from common.utils import extract_username_from_export_dir
+    def detect_username(self) -> DetectionResult:
+        """Detect export username using available sources.
 
-            username = extract_username_from_export_dir(str(self.export_path), "google")
-            if username and username != "unknown":
-                self.export_username = username
-                print(f"   Detected export user: {self.export_username}")
-                return True
-        except Exception as e:
-            self.log_message(
-                "USERNAME_DETECTION_ERROR",
-                "Failed to extract username using common utils",
-                str(e),
-            )
+        Priority:
+        1. Profile/Profile.json - Google account profile
+        2. Google Chat user_info.json - if Chat is in same export
+        3. Directory name pattern (google-username-YYYYMMDD)
 
-        self.log_message(
-            "USERNAME_DETECTION_ERROR",
-            f"Could not parse username from directory name: {self.export_path.name}",
+        Returns:
+            DetectionResult with username and source
+        """
+
+        def detect_from_profile_json(path: Path) -> Optional[str]:
+            """Extract username from Profile/Profile.json."""
+            profile_path = find_google_path(path, "Profile", "Profile.json")
+            if not profile_path.exists():
+                return None
+            try:
+                with open(profile_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                # Get first email and strip @gmail.com
+                emails = data.get("emails", [])
+                if emails:
+                    email = emails[0].get("value", "")
+                    if "@gmail.com" in email:
+                        return email.replace("@gmail.com", "")
+                    # For non-gmail, use the part before @
+                    if "@" in email:
+                        return email.split("@")[0]
+                return None
+            except Exception:
+                return None
+
+        def detect_from_google_chat_user_info(path: Path) -> Optional[str]:
+            """Extract username from Google Chat user_info.json if present."""
+            users_dir = find_google_path(path, "Google Chat", "Users")
+            if not users_dir.exists():
+                return None
+            try:
+                user_dirs = [d for d in users_dir.iterdir() if d.is_dir()]
+                if not user_dirs:
+                    return None
+                user_info_path = user_dirs[0] / "user_info.json"
+                if not user_info_path.exists():
+                    return None
+                with open(user_info_path, "r", encoding="utf-8") as f:
+                    user_data = json.load(f)
+                email = user_data.get("user", {}).get("email")
+                if email:
+                    return email.replace("@gmail.com", "")
+                return None
+            except Exception:
+                return None
+
+        def detect_from_dirname_google(path: Path) -> Optional[str]:
+            """Extract username from directory name."""
+            return detect_from_dirname(path, "google")
+
+        return resolve_username(
+            self.export_path,
+            [
+                ("Profile.json", detect_from_profile_json),
+                ("Google Chat user_info.json", detect_from_google_chat_user_info),
+                ("dirname", detect_from_dirname_google),
+            ],
         )
-        return False
-
-    def sanitize_name(self, name: str) -> str:
-        """
-        Sanitize a name for use in filenames
-        Replaces spaces and special characters with underscores
-        """
-        # Replace spaces with underscores
-        sanitized = name.replace(" ", "_")
-        # Remove or replace other problematic characters
-        sanitized = re.sub(r'[<>:"/\\|?*]', "_", sanitized)
-        # Remove quotes, parentheses, commas, and other punctuation
-        sanitized = re.sub(r'["\',()[\]{}!@#$%^&*+=;~`]', "", sanitized)
-        # Clean up multiple underscores
-        sanitized = re.sub(r"_+", "_", sanitized)
-        # Strip leading/trailing underscores
-        sanitized = sanitized.strip("_")
-        return sanitized
 
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
-        Convert timestamp string to ISO format
+        Convert timestamp string to canonical ISO 8601 format (UTC).
         Input format: "2016-05-18T11:00:23.648-04:00"
-        Output format: "2016-05-18 11:00:23"
+        Output format: "2016-05-18T15:00:23Z"
         """
-        try:
-            # Parse ISO 8601 format
-            # Handle timezone offset
-            if "T" in timestamp_str:
-                dt_part = (
-                    timestamp_str.split(".")[0]
-                    if "." in timestamp_str
-                    else timestamp_str.split("+")[0].split("-")[0:-1]
-                )
-                if "." in timestamp_str:
-                    dt_part = timestamp_str.split(".")[0]
-                else:
-                    # Handle +/- timezone
-                    match = re.match(r"([^+-]+)[+-]\d{2}:\d{2}", timestamp_str)
-                    if match:
-                        dt_part = match.group(1)
-                    else:
-                        dt_part = timestamp_str
-
-                dt = datetime.fromisoformat(dt_part.replace("Z", "+00:00"))
-                return dt.strftime("%Y-%m-%d %H:%M:%S")
-        except (ValueError, AttributeError) as e:
+        timestamp = normalize_timestamp(timestamp_str)
+        if timestamp is None:
             self.log_message(
                 "TIMESTAMP_PARSE_ERROR",
                 f"Failed to parse timestamp: {timestamp_str}",
-                str(e),
             )
-            return None
+        return timestamp
 
     def is_text_conversation(self, html_file: Path) -> bool:
         """Check if HTML file is a text conversation (not voicemail or call)"""
@@ -450,33 +493,17 @@ class GoogleVoicePreprocessor:
         """
         catalog = {}
 
-        # Media extensions to look for
+        # Media extensions to look for (including audio)
         media_extensions = ALL_MEDIA_EXTENSIONS | {".mp3", ".wav", ".m4a"}
 
-        # Scan Voice/Calls directory for media files
-        import os
-        with os.scandir(self.voice_dir) as entries:
-            for entry in entries:
-                if entry.is_file():
-                    file_path = Path(entry.path)
-                    filename = entry.name
-
-                    # Skip HTML files
-                    if filename.endswith(".html"):
-                        continue
-
-                    # Skip banned files (system files, thumbnails, etc.)
-                    if self.banned_filter.is_banned(file_path):
-                        self.stats["banned_files_skipped"] += 1
-                        self.log_message(
-                            "BANNED_FILE_SKIPPED",
-                            f"Skipped banned file: {filename}",
-                        )
-                        continue
-
-                    # Check if it's a media file
-                    if file_path.suffix.lower() in media_extensions:
-                        catalog[filename] = file_path
+        # Use shared scanner for consistent filtering of hidden and banned files
+        for file_path in iter_files(
+            self.voice_dir,
+            banned_filter=self.banned_filter,
+            extensions=media_extensions,
+            skip_hidden=True,
+        ):
+            catalog[file_path.name] = file_path
 
         return catalog
 
@@ -488,12 +515,15 @@ class GoogleVoicePreprocessor:
         HTML src might not have extension, so we need to match
         Returns (matched_filename, source_path) or None
         """
+        self._ensure_stripped_index(file_catalog)
+
+        # HTML often stores src as a relative path; match based on the basename
+        media_src_key = Path(media_src).name if "/" in media_src else media_src
+
         # Try exact match first
-        if media_src in file_catalog:
-            use_count = self.used_files[media_src]
-            if use_count == 0:
-                self.used_files[media_src] += 1
-                return (media_src, file_catalog[media_src])
+        direct = self._try_match_candidate(media_src_key, file_catalog)
+        if direct:
+            return direct
 
         # Try with common extensions
         extensions = [
@@ -509,46 +539,68 @@ class GoogleVoicePreprocessor:
         ]
 
         for ext in extensions:
-            test_name = media_src if media_src.endswith(ext) else media_src + ext
-            if test_name in file_catalog:
-                use_count = self.used_files[test_name]
-                if use_count == 0:
-                    self.used_files[test_name] += 1
-                    if test_name != media_src:
-                        self.stats["fuzzy_matches"] += 1
-                    return (test_name, file_catalog[test_name])
+            test_name = (
+                media_src_key if media_src_key.endswith(ext) else media_src_key + ext
+            )
+            matched = self._try_match_candidate(test_name, file_catalog)
+            if matched:
+                if test_name != media_src_key:
+                    self.stats["fuzzy_matches"] += 1
+                return matched
 
         # Try stripping trailing "-1" (attachment index) if present
         # Some exports have -1 in HTML but not in actual filenames
-        if media_src.endswith("-1"):
-            alt_src = media_src[:-2]  # Remove the "-1"
+        if media_src_key.endswith("-1"):
+            alt_src = media_src_key[:-2]  # Remove the "-1"
 
             # Try exact match without -1
-            if alt_src in file_catalog:
-                use_count = self.used_files[alt_src]
-                if use_count == 0:
-                    self.used_files[alt_src] += 1
-                    self.stats["fuzzy_matches"] += 1
-                    return (alt_src, file_catalog[alt_src])
+            matched = self._try_match_candidate(alt_src, file_catalog)
+            if matched:
+                self.stats["fuzzy_matches"] += 1
+                return matched
 
             # Try with extensions without -1
             for ext in extensions:
                 test_name = alt_src if alt_src.endswith(ext) else alt_src + ext
-                if test_name in file_catalog:
-                    use_count = self.used_files[test_name]
-                    if use_count == 0:
-                        self.used_files[test_name] += 1
+                matched = self._try_match_candidate(test_name, file_catalog)
+                if matched:
+                    self.stats["fuzzy_matches"] += 1
+                    return matched
+
+        # Handle suffix patterns like "-10-1" where the first number is an attachment group
+        # but files on disk only include the final index (e.g. "-1(1).jpg").
+        #
+        # Example:
+        #   HTML src: "Name - Text - 2016...Z-10-1"
+        #   Disk:     "Name - Text - 2016...Z-1(1).jpg"
+        src_base = media_src_key
+        src_ext = ""
+        if "." in media_src_key:
+            src_base = Path(media_src_key).stem
+            src_ext = Path(media_src_key).suffix
+
+        m = re.match(r"^(.*)-(\d+)-(\d+)$", src_base)
+        if m:
+            alt_base = f"{m.group(1)}-{m.group(3)}"
+            # If src had an extension, preserve it; otherwise try common extensions.
+            if src_ext:
+                matched = self._try_match_candidate(alt_base + src_ext, file_catalog)
+                if matched:
+                    self.stats["fuzzy_matches"] += 1
+                    return matched
+            else:
+                for ext in extensions:
+                    matched = self._try_match_candidate(alt_base + ext, file_catalog)
+                    if matched:
                         self.stats["fuzzy_matches"] += 1
-                        return (test_name, file_catalog[test_name])
+                        return matched
 
         # Try prefix matching (for files with multiple attachments)
         for filename, path in file_catalog.items():
-            if filename.startswith(media_src):
-                use_count = self.used_files[filename]
-                if use_count == 0:
-                    self.used_files[filename] += 1
-                    self.stats["fuzzy_matches"] += 1
-                    return (filename, path)
+            if filename.startswith(media_src_key) and self.used_files[filename] == 0:
+                self.used_files[filename] += 1
+                self.stats["fuzzy_matches"] += 1
+                return (filename, path)
 
         return None
 
@@ -560,13 +612,13 @@ class GoogleVoicePreprocessor:
         """
         conversations_dict = {}  # Key: conversation_name, Value: conversation data
 
-        print("\nScanning text conversation files...")
+        logger.info("Scanning text conversation files...")
 
         # Find all HTML files
         html_files = sorted(self.voice_dir.glob("*.html"))
         text_files = [f for f in html_files if self.is_text_conversation(f)]
 
-        logger.info(f"   Found {len(text_files)} text conversation files")
+        logger.info("   Found %d text conversation files", len(text_files))
 
         for html_file in text_files:
             conv_info = self.extract_conversation_info(html_file)
@@ -595,33 +647,39 @@ class GoogleVoicePreprocessor:
 
         self.stats["total_conversations"] = len(conversations)
 
-        print(f"   Processed {self.stats['total_conversations']} unique conversations")
-        logger.info(f"   Found {self.stats['total_messages_with_media']} messages with media")
+        logger.info(
+            "   Processed %d unique conversations", self.stats["total_conversations"]
+        )
+        logger.info(
+            "   Found %d messages with media", self.stats["total_messages_with_media"]
+        )
 
         return conversations
 
     def copy_media_files(self, conversations: List[Dict]) -> None:
-        """Copy media files referenced in conversations to output directory"""
-        # Create output media directory
-        self.media_output_dir.mkdir(parents=True, exist_ok=True)
+        """Hash media files and build metadata with source_path using hash_with_dedup."""
 
-        print("\nCopying media files...")
+        logger.info("Collecting media files for copy...")
 
         # Build media catalog
         media_catalog = self.build_media_catalog()
         self.stats["total_media_files"] = len(media_catalog)
-        logger.info(f"   Found {self.stats['total_media_files']} media files")
-
-        # Track destination filenames to avoid collisions
-        destination_files = {}  # maps destination_filename -> source_path
+        logger.info("   Found %d media files", self.stats["total_media_files"])
 
         # Reset used files tracker
         self.used_files.clear()
 
-        for conversation in conversations:
-            for message in conversation["messages"]:
+        # Phase 1: Collect all files to copy, resolving fuzzy matches
+        copy_tasks: List[CopyTask] = []
+        # Source paths found for each message, one per attachment. This is a list
+        # because attachments in one message can share the same media_src.
+        message_file_map: Dict[Tuple[int, int], List[Path]] = {}
+
+        for conv_idx, conversation in enumerate(conversations):
+            for msg_idx, message in enumerate(conversation["messages"]):
                 media_src_list = message.get("media_src", [])
-                copied_files = []
+                msg_key = (conv_idx, msg_idx)
+                message_file_map[msg_key] = []
 
                 for media_src in media_src_list:
                     # Find the file using fuzzy matching
@@ -629,76 +687,34 @@ class GoogleVoicePreprocessor:
 
                     if result:
                         matched_filename, source_path = result
+                        message_file_map[msg_key].append(source_path)
 
-                        # Detect actual file type and correct extension if needed using shared utility
-                        correct_ext = detect_and_correct_extension(
-                            source_path,
-                            matched_filename,
-                            log_callback=lambda msg, details: self.log_message("EXTENSION_CORRECTED", msg, details),
+                        # Build context for this file
+                        context = {
+                            "_source_path": str(source_path),
+                            "conversation_name": conversation["conversation_name"],
+                            "conversation_type": conversation["conversation_type"],
+                            "sender": message.get("sender"),
+                            "timestamp": message.get("timestamp"),
+                            "media_src": media_src,
+                        }
+
+                        copy_tasks.append(
+                            CopyTask(
+                                source_path=source_path,
+                                dest_filename=matched_filename,
+                                context=context,
+                            )
                         )
-                        original_ext = Path(matched_filename).suffix.lower()
-
-                        if correct_ext != original_ext:
-                            # Extension mismatch detected, correct it
-                            base_name = Path(matched_filename).stem
-                            corrected_filename = base_name + correct_ext
-
-                            self.log_message(
-                                "EXTENSION_CORRECTED",
-                                f"Fixed extension: {matched_filename} -> {corrected_filename}",
-                                f"Actual format: {correct_ext}",
-                            )
-                            self.stats["extensions_corrected"] += 1
-                            matched_filename = corrected_filename
-
-                        # Create destination filename, handling duplicates
-                        dest_filename = matched_filename
-                        dest_path = self.media_output_dir / dest_filename
-
-                        # If this exact file already exists at destination, use it
-                        if dest_filename in destination_files:
-                            if destination_files[dest_filename] == source_path:
-                                # Same source file already copied, just reference it
-                                copied_files.append(dest_filename)
-                                continue
-                            else:
-                                # Different source file with same name, create unique name
-                                base, ext = (
-                                    matched_filename.rsplit(".", 1)
-                                    if "." in matched_filename
-                                    else (matched_filename, "")
-                                )
-                                counter = 1
-                                while dest_filename in destination_files:
-                                    dest_filename = (
-                                        f"{base}_dup{counter}.{ext}"
-                                        if ext
-                                        else f"{base}_dup{counter}"
-                                    )
-                                    counter += 1
-                                dest_path = self.media_output_dir / dest_filename
-
-                        try:
-                            shutil.copy2(source_path, dest_path)
-                            copied_files.append(dest_filename)
-                            destination_files[dest_filename] = source_path
-                            self.stats["media_copied"] += 1
-                            # Track that this file was copied
-                            self.copied_media_paths.add(str(source_path))
-                        except Exception as e:
-                            self.log_message(
-                                "COPY_ERROR",
-                                f"Failed to copy {matched_filename}",
-                                str(e),
-                            )
-                            print(f"ERROR: Failed to copy {matched_filename}: {e}")
+                        # Track that this file was referenced
+                        self.copied_media_paths.add(str(source_path))
                     else:
                         self.log_message(
                             "MISSING_FILE",
                             f"File not found: {media_src}",
                         )
                         self.stats["missing_files"] += 1
-                        
+
                         # Track orphaned metadata
                         self.failure_tracker.add_orphaned_metadata(
                             metadata_entry={
@@ -713,20 +729,66 @@ class GoogleVoicePreprocessor:
                             },
                         )
 
-                # Update message with matched filenames
-                message["media_files"] = copied_files
-                # Remove media_src as it's no longer needed
-                del message["media_src"]
+        # Phase 2: Hash files with deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        logger.info("Hashing %d media files with deduplication...", len(copy_tasks))
+        results = self.hash_with_dedup(copy_tasks)
 
-        logger.info(f"   Copied {self.stats['media_copied']} files")
-        print(f"   Fuzzy matches: {self.stats['fuzzy_matches']}")
-        print(f"   Missing files: {self.stats['missing_files']}")
-        
+        # Build a map from source_path to (dest_filename, source_path) for updating messages
+        source_to_result: Dict[str, Tuple[str, str]] = {}
+        duplicate_count = 0
+
+        for source_path, result in results.items():
+            source_path_str = str(source_path)
+
+            if result.is_duplicate:
+                duplicate_count += 1
+            else:
+                self.stats["media_copied"] += 1
+
+            # Map this source path to the resulting (dest_filename, source_path)
+            if source_path_str and result.dest_filename:
+                source_to_result[source_path_str] = (
+                    result.dest_filename,
+                    str(result.source_path),
+                )
+
+        # Phase 3: Update messages with resulting filenames and source paths
+        for conv_idx, conversation in enumerate(conversations):
+            for msg_idx, message in enumerate(conversation["messages"]):
+                media_entries = []
+                msg_key = (conv_idx, msg_idx)
+
+                for source_path in message_file_map.get(msg_key, []):
+                    result_info = source_to_result.get(str(source_path))
+                    if result_info:
+                        dest_filename, src_path = result_info
+                        media_entries.append(
+                            {
+                                "filename": dest_filename,
+                                "source_path": src_path,
+                            }
+                        )
+
+                # Update message with matched files (new format with source_path)
+                message["media_files"] = [e["filename"] for e in media_entries]
+                message["source_paths"] = {
+                    e["filename"]: e["source_path"] for e in media_entries
+                }
+                # Remove media_src as it's no longer needed
+                if "media_src" in message:
+                    del message["media_src"]
+
+        logger.info("   Copied %d unique files", self.stats["media_copied"])
+        logger.info("   Deduplicated %d duplicate files", duplicate_count)
+        logger.info("   Fuzzy matches: %d", self.stats["fuzzy_matches"])
+        logger.info("   Missing files: %d", self.stats["missing_files"])
+
         # Track orphaned media (files in filesystem that were never copied)
-        print("\nScanning for orphaned media files...")
+        logger.info("Scanning for orphaned media files...")
         all_media_paths = set(str(path) for path in media_catalog.values())
         orphaned_media = all_media_paths - self.copied_media_paths
-        
+
         for orphaned_path in orphaned_media:
             orphaned_path_obj = Path(orphaned_path)
             self.failure_tracker.add_orphaned_media(
@@ -736,76 +798,56 @@ class GoogleVoicePreprocessor:
                     "original_location": str(orphaned_path),
                 },
             )
-        
+
         if orphaned_media:
-            logger.info(f"   Found {len(orphaned_media)} orphaned media files")
+            logger.info("   Found %d orphaned media files", len(orphaned_media))
 
-    def save_metadata(self, conversations: List[Dict]) -> None:
-        """Save cleaned metadata to metadata.json"""
+    def get_content_key(self) -> str:
+        """Return the content key for Google Voice metadata."""
+        return "conversations"
 
-        try:
-            # Add export info
-            output = {
-                "export_info": {
-                    "export_path": str(self.export_path),
-                    "export_name": self.export_path.name,
-                    "export_username": self.export_username,
-                    "processed_date": datetime.now().isoformat(),
-                    "total_conversations": self.stats["total_conversations"],
-                    "total_messages_with_media": self.stats[
-                        "total_messages_with_media"
-                    ],
-                    "total_media_files": self.stats["media_copied"],
-                },
-                "conversations": conversations,
-            }
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Google Voice."""
+        return "Google"
 
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(output, f, indent=2, ensure_ascii=False)
-
-            print(f"\nSUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+    @staticmethod
+    def get_service() -> str:
+        """Return the service identifier for Google Voice."""
+        return "voice"
 
     def print_statistics(self) -> None:
-        """Print processing statistics"""
-        print("\n" + "=" * 70)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 70)
-        print(
-            f"Total conversations processed:    {self.stats['total_conversations']:>6}"
-        )
-        print(
-            f"Total messages with media:        {self.stats['total_messages_with_media']:>6}"
-        )
-        print(f"Total media files found:          {self.stats['total_media_files']:>6}")
-        print(f"Media files copied:               {self.stats['media_copied']:>6}")
-        print(f"Fuzzy matches applied:            {self.stats['fuzzy_matches']:>6}")
-        print(
-            f"Extensions corrected:             {self.stats['extensions_corrected']:>6}"
-        )
-        print(
-            f"Banned files skipped:             {self.stats['banned_files_skipped']:>6}"
-        )
-        print(f"Missing files:                    {self.stats['missing_files']:>6}")
-        print("=" * 70)
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Conversations": self.stats["total_conversations"],
+            "Messages with media": self.stats["total_messages_with_media"],
+            "Media files found": self.stats["total_media_files"],
+            "Files copied": self.stats["media_copied"],
+            "Fuzzy matches": self.stats["fuzzy_matches"],
+            "Missing files": self.stats["missing_files"],
+            "Banned skipped": self.stats["banned_files_skipped"],
+        }
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-    def process(self) -> None:
-        """Main processing pipeline"""
-        logger.info("Starting Google Voice Messages Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
+        Processes all conversations, matching media files to messages
+        and performing deduplication.
 
-        # Detect export username
-        print("\nDetecting export username...")
-        if not self.detect_export_username():
-            print("ERROR: Could not detect export username")
-            sys.exit(1)
+        Returns:
+            True if processing succeeded, False otherwise
+        """
+        # Use cached detection result from run() pipeline
+        detection = self.ensure_detection_result()
+        if not detection.username:
+            self.log_message(
+                "USERNAME_DETECTION_ERROR",
+                "All username detection methods failed",
+            )
+            logger.error("Could not detect export username")
+            return False
+        self.export_username = detection.username
 
         # Scan and parse conversations
         conversations = self.scan_conversations()
@@ -814,68 +856,13 @@ class GoogleVoicePreprocessor:
         self.copy_media_files(conversations)
 
         # Save metadata
-        self.save_metadata(conversations)
+        self.save_metadata(
+            conversations,
+            extra_export_info={
+                "total_conversations": self.stats["total_conversations"],
+                "total_messages_with_media": self.stats["total_messages_with_media"],
+                "total_media_files": self.stats["media_copied"],
+            },
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures (copy orphaned files, generate report)
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point"""
-    parser = argparse.ArgumentParser(
-        description="Preprocess Google Voice messages export: organize media and create cleaned metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ and metadata.json in export directory)
-  python modules/preprocess_files.py originals/google-hexffedit-2025-09-21
-
-  # Process to a separate output directory
-  python modules/preprocess_files.py originals/google-hexffedit-2025-09-21 -o processed/
-  
-  # Process with custom number of workers
-  python modules/preprocess_files.py originals/google-hexffedit-2025-09-21 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Google Voice export directory (contains Voice/Calls/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = GoogleVoicePreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
+        return True

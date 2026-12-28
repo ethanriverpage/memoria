@@ -4,36 +4,43 @@ Google Voice Messages Media Processor
 This processor is designed to be used through memoria.py.
 It handles renaming Google Voice message media files, embedding metadata, and updating filesystem timestamps.
 """
-import json
+
 import logging
-import multiprocessing
 import os
 import re
-import shutil
-import uuid
-from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from common.progress import PHASE_PROCESS, progress_bar
+from common.dedup.service import (
+    get_canonical_timestamp,
+    save_dedup_metadata,
+)
+from common.dedup.description import (
+    SourceEntry,
+    build_description,
+    PLATFORM_GOOGLE,
+    SERVICE_VOICE,
+)
+from common.failures import FailureTracker
+from common.files.naming import FilenameGenerator
+from common.files.utils import short_path
+from common.media.exiftool import (
+    DescriptionWriteSpec,
+    MetadataWriteRequest,
+    PREAMBLE_WITH_IGNORE_ERRORS,
+    build_datetime_tags,
+)
+from common.output.logging import get_processor_logger
+from common.output.paths import OutputInfo
+from common.output.summary import print_processing_summary
+from common.processing import process_batches_threaded
+from processors.base import MediaCopyTask, ProcessorBase
 from processors.google_voice.preprocess import GoogleVoicePreprocessor
-from processors.base import ProcessorBase
-from common.dependency_checker import check_exiftool, print_exiftool_error
-from common.utils import (
-    is_preprocessed_directory,
-    sanitize_filename,
-    should_cleanup_temp,
-    update_file_timestamps,
-)
-from common.exiftool_batch import (
-    batch_validate_exif,
-    batch_rebuild_exif,
-    batch_read_existing_metadata,
-    batch_write_metadata_google_voice,
-)
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
 # ============================================================================
@@ -41,114 +48,166 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 
-def detect(input_path: Path) -> bool:
-    """Check if this processor can handle the input directory
-
-    Detection criteria for Google Voice:
-    - Directory contains 'Voice/Calls/' subdirectory
-    - Calls directory contains HTML files with pattern: +XXXXXXXXXX - Text - YYYY-MM-DDTHH_MM_SSZ.html
-
-    Args:
-        input_path: Path to the input directory
-
-    Returns:
-        True if this is a Google Voice export, False otherwise
-    """
-    try:
-        voice_dir = input_path / "Voice"
-        calls_dir = voice_dir / "Calls"
-
-        # Check if Voice/Calls structure exists
-        if not voice_dir.exists() or not voice_dir.is_dir():
-            return False
-
-        if not calls_dir.exists() or not calls_dir.is_dir():
-            return False
-
-        # Check for at least one HTML file matching the Voice pattern
-        # Pattern: +XXXXXXXXXX - Text - YYYY-MM-DDTHH_MM_SSZ.html
-        voice_pattern = re.compile(
-            r"^\+\d+ - Text - \d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z\.html$"
-        )
-
-        for file_path in calls_dir.iterdir():
-            if file_path.is_file() and voice_pattern.match(file_path.name):
-                return True
-
-        return False
-
-    except Exception as e:
-        logger.debug(f"Detection failed for Google Voice: {e}")
-        return False
-
-
 class GoogleVoiceProcessor(ProcessorBase):
     """Processor for Google Voice exports"""
 
     @staticmethod
     def detect(input_path: Path) -> bool:
-        """Check if this processor can handle the input"""
-        return detect(input_path)
+        """Check if this processor can handle the input directory.
+
+        Detection criteria for Google Voice:
+        - Directory contains 'Voice/Calls/' subdirectory (raw)
+          OR 'Takeout/Voice/Calls/' (Takeout)
+        - Calls directory contains HTML files with pattern:
+          <number or contact name> - Text - YYYY-MM-DDTHH_MM_SSZ.html
+          Group Conversation - YYYY-MM-DDTHH_MM_SSZ.html
+        """
+        try:
+            voice_dir = input_path / "Voice"
+            calls_dir = voice_dir / "Calls"
+            if not calls_dir.exists() or not calls_dir.is_dir():
+                # Google Takeout structure
+                voice_dir = input_path / "Takeout" / "Voice"
+                calls_dir = voice_dir / "Calls"
+
+            # Check if Voice/Calls structure exists
+            if not voice_dir.exists() or not voice_dir.is_dir():
+                return False
+
+            if not calls_dir.exists() or not calls_dir.is_dir():
+                return False
+
+            # Check for at least one HTML file matching the Voice pattern
+            # Saved contacts appear by name instead of by number
+            voice_pattern = re.compile(
+                r"^(?:.+ - Text|Group Conversation) - \d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z\.html$"
+            )
+
+            for file_path in calls_dir.iterdir():
+                if file_path.is_file() and voice_pattern.match(file_path.name):
+                    return True
+
+            return False
+
+        except Exception as e:
+            log.detection_failed("Google Voice", e)
+            return False
 
     @staticmethod
     def get_name() -> str:
-        """Return processor name"""
         return "Google Voice"
 
     @staticmethod
     def get_priority() -> int:
-        """Return priority (higher = run first)"""
-        return 50  # Medium priority
+        # Fast processor (~seconds) - run early when multiple processors match (e.g., Takeout)
+        return 95
 
     @staticmethod
-    def process(input_dir: str, output_dir: Optional[str] = None, **kwargs) -> bool:
-        """Process Google Voice export
+    def get_output_info() -> OutputInfo:
+        return OutputInfo(
+            platform="Google",
+            service="voice",
+            username_prefix="google",
+        )
 
-        Args:
-            input_dir: Path to input directory
-            output_dir: Optional base output directory
-            **kwargs: Additional arguments (verbose, workers, temp_dir)
+    @staticmethod
+    def supports_dedup() -> bool:
+        return True
 
-        Returns:
-            True if processing succeeded, False otherwise
-        """
-        # Check for required dependencies
-        if not check_exiftool():
-            print_exiftool_error()
+    @staticmethod
+    def needs_preprocessing(input_dir: str) -> bool:
+        """Check if Google Voice export needs preprocessing."""
+        # Check if already preprocessed
+        if GoogleVoiceProcessor.is_preprocessed_export_dir(
+            Path(input_dir), container_key="conversations"
+        ):
             return False
 
-        try:
-            # Choose human-readable subdirectory under provided base output
-            if output_dir:
-                processor_output = str(Path(output_dir) / "Google Voice")
-            else:
-                processor_output = kwargs.get("output", "final_googlevoice")
-
-            # Call processing logic directly
-            process_logic(
-                input_dir=input_dir,
-                output_dir=processor_output,
-                temp_dir=kwargs.get("temp_dir", "../pre"),
-                verbose=kwargs.get("verbose", False),
-                workers=kwargs.get("workers"),
-            )
+        # Check for raw export structure (Voice/Calls/ directory)
+        input_path = Path(input_dir)
+        voice_dir = input_path / "Voice" / "Calls"
+        takeout_voice_dir = input_path / "Takeout" / "Voice" / "Calls"
+        if voice_dir.exists() or takeout_voice_dir.exists():
             return True
 
-        except Exception as e:
-            logger.error(f"Error in GoogleVoiceProcessor: {e}")
-            return False
+        return False
 
+    @staticmethod
+    def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
+        """Run preprocessing on raw Google Voice export."""
+        input_path = Path(input_dir)
+        cache_path = Path(cache_dir)
+        threads = kwargs.get("threads")
 
-def get_processor():
-    """Return processor class for auto-discovery
+        logger.info("Preprocessing Google Voice export to: %s", cache_path)
 
-    This function is called by the unified memoria.py during
-    automatic processor discovery.
+        cache_path.mkdir(parents=True, exist_ok=True)
 
-    Returns:
-        GoogleVoiceProcessor class (not instance, as it uses static methods)
-    """
-    return GoogleVoiceProcessor
+        preprocessor = GoogleVoicePreprocessor(
+            export_path=input_path,
+            output_dir=cache_path,
+            threads=threads,
+        )
+
+        if preprocessor.run():
+            return str(cache_path)
+        return None
+
+    @staticmethod
+    def build_catalog(input_dir: str, **kwargs):
+        """Build catalog of files with hashes and metadata.
+
+        Requires preprocessed directory with metadata.json and source_path fields.
+
+        Args:
+            input_dir: Path to preprocessed input directory
+            **kwargs: Additional arguments (threads)
+
+        Yields:
+            Catalog entries with processor name and file data.
+        """
+        input_path = Path(input_dir)
+        threads = kwargs.get("threads", 4)
+
+        def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
+            """Extract metadata from preprocessed entry."""
+            result: Dict[str, Any] = {}
+            if "conversation_name" in entry:
+                result["conversation"] = entry["conversation_name"]
+            if "sender" in entry:
+                result["sender"] = entry["sender"]
+            if "timestamp" in entry:
+                result["timestamp"] = entry["timestamp"]
+            return result
+
+        catalog_iter = GoogleVoiceProcessor.catalog_from_preprocessed_if_available(
+            processor_name="Google Voice",
+            input_path=input_path,
+            threads=threads,
+            metadata_extractor=extract_preprocessed_metadata,
+            container_key="conversations",
+        )
+        if catalog_iter is not None:
+            yield from catalog_iter
+            return
+
+        logger.warning("Directory not preprocessed, skipping catalog: %s", input_path)
+
+    @classmethod
+    def _process_impl(
+        cls,
+        input_dir: str,
+        output_dir: str,
+        dedup_manifest: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> bool:
+        """Process Google Voice export."""
+        return process_logic(
+            input_dir=input_dir,
+            output_dir=output_dir,
+            threads=kwargs.get("threads"),
+            dedup_manifest=dedup_manifest,
+        )
 
 
 # ============================================================================
@@ -156,322 +215,332 @@ def get_processor():
 # ============================================================================
 
 
-def generate_unique_filename(
-    message_data, conversation_name, export_username, extension, used_filenames
-):
-    """Generate a unique filename for a processed media file
-
-    Format: gvoice-{exportUsername}-{conversationName}-YYYYMMDD.extension
-    Or if duplicate: gvoice-{exportUsername}-{conversationName}-YYYYMMDD_N.extension
+def _build_metadata_requests(
+    file_info: List[Tuple[str, dict, str, str, Optional[str], Optional[str]]],
+) -> List[MetadataWriteRequest]:
+    """Build MetadataWriteRequest objects for Google Voice files.
 
     Args:
-        message_data: Dict containing message metadata
-        conversation_name: Name of the conversation (original with spaces)
-        export_username: Username extracted from metadata
-        extension: File extension (including the dot)
-        used_filenames: Set of already used filenames to check for duplicates
+        file_info: List of (file_path, message_data, conversation_name, export_username,
+                   content_hash, original_filename) tuples
 
     Returns:
-        str: Generated unique filename
+        List of MetadataWriteRequest objects
     """
-    # Sanitize conversation name for use in filename
-    sanitized_name = sanitize_filename(conversation_name)
+    requests: List[MetadataWriteRequest] = []
 
-    # Parse date from message_data
-    # Format: "2016-08-23 16:27:32"
-    date_str = message_data["timestamp"]
+    for (
+        file_path,
+        message_data,
+        conversation_name,
+        export_username,
+        content_hash,
+        original_filename,
+    ) in file_info:
+        # Build datetime tags (ISO format with Z suffix) using canonical timestamp
+        datetime_tags = build_datetime_tags(message_data.get("canonical_timestamp"))
 
-    # Handle None timestamp
-    if date_str is None:
-        # Use a fallback date for messages without timestamps
-        date_key = "00000000"
-    else:
-        date_obj = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S")
-        date_key = date_obj.strftime("%Y%m%d")
+        # Build description using unified format
+        other_party = conversation_name.replace("Group: ", "")
+        entry = SourceEntry(
+            processor=PLATFORM_GOOGLE,
+            username=export_username,
+            service=SERVICE_VOICE,
+            conversation=(
+                f"DM with {other_party}"
+                if "Group:" not in conversation_name
+                else other_party
+            ),
+        )
+        default_description = build_description(entry)
 
-    # First try without sequence number
-    base_filename = f"gvoice-{export_username}-{sanitized_name}-{date_key}{extension}"
+        requests.append(
+            MetadataWriteRequest(
+                file_path=file_path,
+                arg_preamble=PREAMBLE_WITH_IGNORE_ERRORS,
+                datetime_tags=datetime_tags,
+                gps=None,
+                description=DescriptionWriteSpec(
+                    default_description=default_description,
+                ),
+                processor_name="google_voice",
+                content_hash=content_hash,
+                original_filename=original_filename,
+            )
+        )
 
-    # If not used, return it
-    if base_filename not in used_filenames:
-        used_filenames.add(base_filename)
-        return base_filename
-
-    # Otherwise, add sequence number until we find an unused name
-    sequence = 1
-    while True:
-        filename = f"gvoice-{export_username}-{sanitized_name}-{date_key}_{sequence}{extension}"
-        if filename not in used_filenames:
-            used_filenames.add(filename)
-            return filename
-        sequence += 1
-
-
-def process_media_batch(batch_args):
-    """Process a batch of media files (worker function for multiprocessing)
-    
-    Args:
-        batch_args: List of tuples, each containing (media_file, message_data, 
-                    conversation_name, output_filename, media_dir, output_dir, export_username)
-    
-    Returns:
-        List of (success, failed, exif_rebuilt) tuples
-    """
-    # Phase 1: Copy all files
-    file_paths = []
-    file_info = []
-    
-    for args_tuple in batch_args:
-        (
-            media_file,
-            message_data,
-            conversation_name,
-            output_filename,
-            media_dir,
-            output_dir,
-            export_username,
-        ) = args_tuple
-        
-        media_path = os.path.join(media_dir, media_file)
-        output_path = os.path.join(output_dir, output_filename)
-        
-        if not os.path.exists(media_path):
-            logger.warning(f"Media file not found: {media_path}")
-            continue
-        
-        try:
-            shutil.copy2(media_path, output_path)
-            file_paths.append(output_path)
-            file_info.append((output_path, message_data, conversation_name, export_username))
-        except Exception as e:
-            logger.error(f"Failed to copy {media_file}: {e}")
-    
-    if not file_paths:
-        return [(False, True, False)] * len(batch_args)
-    
-    # Phase 2: Batch validate and rebuild
-    corrupted_files = batch_validate_exif(file_paths)
-    if corrupted_files:
-        batch_rebuild_exif(list(corrupted_files))
-    
-    # Phase 3: Batch read metadata, then batch write
-    existing_metadata_map = batch_read_existing_metadata(file_paths)
-    batch_write_metadata_google_voice(file_info, existing_metadata_map)
-    
-    # Phase 4: Update timestamps and compile results
-    results = []
-    for output_path, message_data, _, _ in file_info:
-        update_file_timestamps(output_path, message_data.get("timestamp"))
-        exif_rebuilt = output_path in corrupted_files
-        results.append((True, False, exif_rebuilt))
-    
-    # Add failed results for files that didn't get copied
-    while len(results) < len(batch_args):
-        results.append((False, True, False))
-    
-    return results
+    return requests
 
 
 def process_logic(
     input_dir,
     output_dir="final_googlevoice",
-    temp_dir="../pre",
-    verbose=False,
-    workers=None,
-):
-    """Core processing logic for Google Voice exports
+    threads=None,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Core processing logic for Google Voice exports.
+
+    Expects input_dir to be preprocessed (via memoria.py preprocessing phase
+    or by calling GoogleVoiceProcessor.preprocess() directly).
 
     Args:
-        input_dir: Input directory (raw export or preprocessed)
+        input_dir: Input directory (must be preprocessed)
         output_dir: Output directory for processed files
-        temp_dir: Directory for temporary preprocessing files
-        verbose: Enable verbose logging
-        workers: Number of parallel workers (None = auto-detect)
+        threads: Number of parallel threads (None = auto-detect)
+        dedup_manifest: Optional deduplication manifest for filtering secondary files
+
+    Returns:
+        True if processing succeeded, False otherwise.
     """
-    # Logging is configured by the main process
-    # Verbose mode enables detailed logging to file
-
     # Check for exiftool
-    if not check_exiftool():
-        print_exiftool_error()
-        return
+    if not GoogleVoiceProcessor.check_dependencies():
+        return False
 
-    logger.info("Google Voice Messages Media Processor")
-    logger.info("=" * 50)
+    log.processor_start("Google Voice Messages Media Processor")
 
-    # Determine if input needs preprocessing
-    temp_dir_created = None
+    # Require preprocessed input
+    if not GoogleVoiceProcessor.is_preprocessed_export_dir(
+        input_dir, container_key="conversations"
+    ):
+        logger.error(
+            "Input directory is not preprocessed: %s. "
+            "Call preprocess() first or run via memoria.py.",
+            input_dir,
+        )
+        return False
 
-    try:
-        if is_preprocessed_directory(input_dir):
-            logger.info(f"Input directory is already preprocessed: {input_dir}")
-            working_dir = input_dir
-        else:
-            logger.info(f"Input directory is raw export: {input_dir}")
-            logger.info("Running preprocessing...")
+    logger.info("Processing preprocessed directory: %s", short_path(input_dir))
+    return _process_working_directory(input_dir, output_dir, threads, dedup_manifest)
 
-            # Create temp directory for preprocessing
-            temp_base = Path(temp_dir).resolve()
-            temp_base.mkdir(parents=True, exist_ok=True)
 
-            # Create unique temp subdirectory
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            unique_id = str(uuid.uuid4())[:8]
-            temp_dir_created = temp_base / f"temp_{timestamp}_{unique_id}"
-            temp_dir_created.mkdir(parents=True, exist_ok=True)
+def _process_working_directory(
+    working_dir: str,
+    output_dir: str,
+    threads: Optional[int],
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    # Configuration
+    metadata_file = os.path.join(working_dir, "metadata.json")
 
-            logger.info(f"Preprocessing to: {temp_dir_created}")
+    # Check for metadata file (should exist after preprocessing or if already preprocessed)
+    if not os.path.exists(metadata_file):
+        logger.error("Metadata file not found: %s", short_path(metadata_file))
+        return False
 
-            # Run preprocessing with final output directory for failure tracking
-            # output_dir is already the processor-specific path
-            final_output_path = Path(output_dir)
-            preprocessor = GoogleVoicePreprocessor(
-                export_path=Path(input_dir),
-                output_dir=temp_dir_created,
-                workers=workers,
-                final_output_dir=final_output_path,
-            )
-            preprocessor.process()
+    # Load metadata
+    log.loading_metadata(short_path(metadata_file))
+    metadata_json = GoogleVoiceProcessor.load_metadata(
+        Path(metadata_file),
+        validate=True,
+        require_source_paths=True,
+        processor_name="Google Voice",
+    )
 
-            working_dir = str(temp_dir_created)
-            logger.info(f"Preprocessing complete. Using: {working_dir}")
+    export_info = metadata_json.get("export_info", {})
+    conversations = metadata_json.get("conversations", [])
 
-        # Configuration
-        metadata_file = os.path.join(working_dir, "metadata.json")
-        media_dir = os.path.join(working_dir, "media")
+    # Count total messages with media
+    total_media_files = sum(
+        len(message.get("media_files", []))
+        for conversation in conversations
+        for message in conversation.get("messages", [])
+    )
 
-        # Check for metadata file (should exist after preprocessing or if already preprocessed)
-        if not os.path.exists(metadata_file):
-            logger.error(f"Metadata file not found: {metadata_file}")
-            return
+    log.found_items(len(conversations), "conversations")
+    log.found_files(total_media_files, "media")
 
-        # Check for media directory
-        if not os.path.exists(media_dir):
-            logger.error(f"Media directory not found: {media_dir}")
-            return
+    # Extract export username from export_info (validated in load_metadata)
+    export_username = export_info.get("export_username")
+    log.export_username(export_username)
 
-        # Load metadata
-        logger.info(f"Loading metadata from {metadata_file}...")
-        with open(metadata_file, "r", encoding="utf-8") as f:
-            metadata_json = json.load(f)
+    # Initialize failure tracker for this export
+    failure_tracker = FailureTracker(
+        processor_name="Google Voice",
+        export_directory=str(working_dir),
+    )
 
-        export_info = metadata_json.get("export_info", {})
-        conversations = metadata_json.get("conversations", [])
-
-        # Count total messages with media
-        total_media_files = sum(
-            len(message.get("media_files", []))
-            for conversation in conversations
-            for message in conversation.get("messages", [])
+    # Check for no media files (export-level soft-fail)
+    if total_media_files == 0:
+        return GoogleVoiceProcessor.finish_without_media(
+            "Google Voice",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
         )
 
-        logger.info(f"Found {len(conversations)} conversations")
-        logger.info(f"Found {total_media_files} media files to process")
+    # Create output directory (including parents)
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
 
-        # Extract export username from export_info
-        export_username = export_info.get("export_username", "unknown")
-        logger.info(f"Export username: {export_username}")
+    # Determine number of threads
+    from common.config.runtime import default_thread_count
 
-        # Create output directory (including parents)
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
+    num_threads = threads if threads is not None else default_thread_count()
+    log.using_threads(num_threads)
 
-        # Determine number of workers
-        from common.utils import default_worker_count
+    # Pre-generate all output filenames to avoid race conditions
+    log.generating_filenames()
+    # Enable content hash suffix for cross-process uniqueness when in dedup mode
+    filename_gen = FilenameGenerator(
+        "google",
+        export_username,
+        service="voice",
+        include_content_hash=(dedup_manifest is not None),
+    )
+    processing_tasks = []
 
-        num_workers = workers if workers is not None else default_worker_count()
-        logger.debug(f"Using {num_workers} parallel workers")
+    skipped_dedup = 0
+    skipped_secondary_files: list[str] = []
+    missing_source_path = 0
+    missing_examples: list[str] = []
+    # Get file_hashes lookup table for dedup optimization
+    file_hashes = metadata_json.get("file_hashes", {})
 
-        # Pre-generate all output filenames to avoid race conditions
-        logger.debug("Pre-generating filenames...")
-        used_filenames = set()
-        processing_tasks = []
+    for conversation in conversations:
+        conversation_name = conversation.get("conversation_name", "unknown")
+        messages = conversation.get("messages", [])
 
-        for conversation in conversations:
-            conversation_name = conversation.get("conversation_name", "unknown")
-            messages = conversation.get("messages", [])
+        for message in messages:
+            media_files = message.get("media_files", [])
 
-            for message in messages:
-                media_files = message.get("media_files", [])
+            for media_file in media_files:
+                # Skip secondary files based on dedup manifest (using hash-based lookup)
+                # Use cached file_hashes from preprocessing when available
+                content_hash = file_hashes.get(media_file)
 
-                for media_file in media_files:
-                    # Get file extension
-                    file_ext = os.path.splitext(media_file)[1].lower()
+                # Get source path from metadata
+                source_paths = message.get("source_paths", {})
+                full_source_path = source_paths.get(media_file)
+                if not full_source_path:
+                    missing_source_path += 1
+                    if len(missing_examples) < 5:
+                        missing_examples.append(media_file)
+                    continue
 
-                    # Generate output filename
-                    output_filename = generate_unique_filename(
-                        message,
-                        conversation_name,
-                        export_username,
-                        file_ext,
-                        used_filenames,
-                    )
+                source_file_name = os.path.basename(full_source_path)
 
-                    # Create task tuple for worker
-                    processing_tasks.append(
-                        (
-                            media_file,
-                            message,
-                            conversation_name,
-                            output_filename,
-                            media_dir,
-                            output_dir,
-                            export_username,
-                        )
-                    )
+                if GoogleVoiceProcessor.should_skip_for_dedup(
+                    dedup_manifest, content_hash, "Google Voice", full_source_path
+                ):
+                    skipped_dedup += 1
+                    skipped_secondary_files.append(full_source_path)
+                    continue
 
-        # Process media files in parallel
-        print(f"\nProcessing media files to {output_dir}/")
-        logger.info("=" * 50)
+                # Get file extension
+                file_ext = os.path.splitext(media_file)[1].lower()
 
-        success_count = 0
-        failed_count = 0
-        exif_rebuilt_count = 0
-
-        # Group tasks into batches of 100 files each
-        batch_size = 100
-        batched_tasks = []
-        for i in range(0, len(processing_tasks), batch_size):
-            batched_tasks.append(processing_tasks[i:i + batch_size])
-
-        # Process batches in parallel
-        with multiprocessing.Pool(processes=num_workers) as pool:
-            batch_results = list(
-                progress_bar(
-                    pool.imap(process_media_batch, batched_tasks),
-                    PHASE_PROCESS,
-                    "Creating files",
-                    total=len(batched_tasks),
+                canonical_ts = get_canonical_timestamp(
+                    dedup_manifest, content_hash, message.get("timestamp")
                 )
-            )
+                if GoogleVoiceProcessor.track_missing_timestamp(
+                    failure_tracker, full_source_path, canonical_ts
+                ):
+                    continue
+                # Attachments of one message can have different dates: don't share the dict
+                dated_message = {**message, "canonical_timestamp": canonical_ts}
 
-        # Flatten results
-        results = []
-        for batch_result in batch_results:
-            results.extend(batch_result)
+                # Generate output filename using shared FilenameGenerator
+                output_filename = filename_gen.generate(
+                    canonical_ts,
+                    file_ext,
+                    content_hash=content_hash,
+                )
 
-        # Aggregate results
-        for success, failed, exif_rebuilt in results:
-            if success:
-                success_count += 1
-            if failed:
-                failed_count += 1
-            if exif_rebuilt:
-                exif_rebuilt_count += 1
+                # Get original filename for XMP:PreservedFileName embedding
+                original_filename = source_file_name
 
-        # Summary
-        print("\n" + "=" * 50)
-        print("Processing complete!")
-        print(f"  Successfully processed: {success_count}")
-        print(f"  Failed: {failed_count}")
-        print(f"  EXIF structures rebuilt: {exif_rebuilt_count}")
-        print(f"  Total: {len(processing_tasks)}")
-        print(f"\nFinal files saved to: {os.path.abspath(output_dir)}")
+                # Create task for shared worker (include content_hash and original_filename)
+                processing_tasks.append(
+                    MediaCopyTask(
+                        source_path=full_source_path,
+                        dest_path=os.path.join(output_dir, output_filename),
+                        info_rest=(
+                            dated_message,
+                            conversation_name,
+                            export_username,
+                            content_hash,
+                            original_filename,
+                        ),
+                        timestamp_str=message.get("timestamp"),
+                    )
+                )
 
-    finally:
-        # Clean up temp directory if it was created
-        if temp_dir_created and temp_dir_created.exists():
-            if should_cleanup_temp():
-                logger.debug(f"Cleaning up temporary directory: {temp_dir_created}")
-                shutil.rmtree(temp_dir_created)
-            else:
-                logger.info(f"Temp cleanup disabled. Temporary directory preserved at: {temp_dir_created}")
+    if skipped_dedup > 0:
+        log.skipped_secondary(skipped_dedup)
+    if missing_source_path > 0:
+        logger.info(
+            "Missing source_path for %d files (e.g. %s)",
+            missing_source_path,
+            ", ".join(missing_examples),
+        )
+
+    if not processing_tasks:
+        return GoogleVoiceProcessor.finish_without_media(
+            "Google Voice",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
+        )
+
+    # Process media files in parallel
+    log.processing_start(output_dir)
+
+    # Use shared batch processing utility (copy files only)
+    results = process_batches_threaded(
+        tasks=processing_tasks,
+        worker_fn=ProcessorBase.process_media_copy_batch,
+        num_threads=num_threads,
+        batch_size=100,
+        description="Copying files",
+    )
+
+    # Collect successful files for EXIF processing
+    collected = GoogleVoiceProcessor.collect_processing_results(results)
+
+    log.copied_files(collected.success_count, collected.failed_count)
+
+    # Correct file extensions and batch process EXIF metadata
+    exif_rebuilt_count = 0
+    if collected.file_paths:
+        log.exif_batch_start()
+
+        # Build metadata lookup for failure tracking
+        file_info_map = {info[0]: info for info in collected.file_info}
+
+        def metadata_for_file(file_path: str) -> Optional[dict]:
+            info = file_info_map.get(file_path)
+            return info[1] if info else None  # info[1] is message
+
+        _, _, exif_rebuilt_count = GoogleVoiceProcessor.finalize_files(
+            collected.file_paths,
+            collected.file_info,
+            _build_metadata_requests,
+            dedup_manifest,
+            path_index=0,
+            failure_tracker=failure_tracker,
+            metadata_for_file=metadata_for_file,
+        )
+
+        log.exif_written(len(collected.file_info))
+
+    # Handle failures - move failed outputs and generate report
+    failure_tracker.handle_failures(Path(output_dir))
+
+    # Save dedup references for skipped secondary files
+    if dedup_manifest and skipped_secondary_files:
+        save_dedup_metadata(
+            manifest=dedup_manifest,
+            skipped_files=skipped_secondary_files,
+            processor_name="Google Voice",
+            output_dir=Path(output_dir),
+        )
+
+    # Print summary using shared utility
+    print_processing_summary(
+        success=collected.success_count,
+        failed=collected.failed_count,
+        total=len(processing_tasks),
+        output_dir=output_dir,
+        extra_stats={"EXIF structures rebuilt": exif_rebuilt_count},
+    )
+    return True

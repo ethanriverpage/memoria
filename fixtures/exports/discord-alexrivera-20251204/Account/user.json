@@ -1,0 +1,18 @@
+{
+  "id": "574384766978543351",
+  "username": "alexrivera",
+  "discriminator": 0,
+  "global_name": "Alex Rivera",
+  "email": "alexrivera@example.com",
+  "verified": true,
+  "avatar_hash": "67811d37cb57eaa80d923b99e8295370",
+  "settings": {
+    "settings": {
+      "appearance": {
+        "theme": "DARK"
+      }
+    }
+  },
+  "connections": [],
+  "relationships": []
+}

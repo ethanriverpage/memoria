@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0043.JPG",
+  "description": "",
+  "imageViews": "5",
+  "creationTime": {
+    "timestamp": "1720592090",
+    "formatted": "Jul 10, 2024, 6:14:50 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1720584890",
+    "formatted": "Jul 10, 2024, 4:14:50 AM UTC"
+  },
+  "geoData": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipaKMeAMr47XfXkyGZS9P-ybX059y6G-HXZYeR_yLQ0YGA38W5b8dZ6HUrq42H",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

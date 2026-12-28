@@ -1,0 +1,33 @@
+{
+  "title": "IMG_0002.HEIC",
+  "description": "",
+  "imageViews": "27",
+  "creationTime": {
+    "timestamp": "1585010489",
+    "formatted": "Mar 24, 2020, 12:41:29 AM UTC"
+  },
+  "photoTakenTime": {
+    "timestamp": "1585003289",
+    "formatted": "Mar 23, 2020, 10:41:29 PM UTC"
+  },
+  "geoData": {
+    "latitude": 41.8826,
+    "longitude": -87.6226,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "geoDataExif": {
+    "latitude": 41.8826,
+    "longitude": -87.6226,
+    "altitude": 0.0,
+    "latitudeSpan": 0.0,
+    "longitudeSpan": 0.0
+  },
+  "url": "https://photos.google.com/photo/AF1QipYMpjk8Xty-zMm-NPTReSvxnw38dPegw_4TJCPFEtk8YSfdwN03CD1HJ87eGJ",
+  "googlePhotosOrigin": {
+    "mobileUpload": {
+      "deviceType": "IOS_PHONE"
+    }
+  }
+}

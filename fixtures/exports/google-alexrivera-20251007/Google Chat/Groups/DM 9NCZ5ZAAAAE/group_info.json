@@ -1,0 +1,14 @@
+{
+  "members": [
+    {
+      "name": "Alex Rivera",
+      "email": "alexrivera@example.com",
+      "user_type": "Human"
+    },
+    {
+      "name": "Jordan Blake",
+      "email": "jordan_blake@example.com",
+      "user_type": "Human"
+    }
+  ]
+}

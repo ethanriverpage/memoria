@@ -5,37 +5,43 @@ This processor is designed to be used through memoria.py.
 It handles renaming Google Chat message media files, embedding metadata, and updating filesystem timestamps.
 """
 
-import json
 import logging
 import os
-import shutil
-from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from common.dependency_checker import check_exiftool, print_exiftool_error
-from common.exiftool_batch import (
-    batch_validate_exif,
-    batch_rebuild_exif,
-    batch_read_existing_metadata,
-    batch_write_metadata_google_chat,
+from common.config.runtime import default_thread_count
+from common.dedup.description import (
+    SourceEntry,
+    build_description,
+    PLATFORM_GOOGLE,
+    SERVICE_CHAT,
 )
-from common.processing import (
-    process_batches_parallel,
-    print_processing_summary,
-    temp_processing_directory,
+from common.dedup.service import (
+    get_canonical_timestamp,
+    save_dedup_metadata,
 )
-from common.utils import (
-    default_worker_count,
-    is_preprocessed_directory,
-    sanitize_filename,
-    update_file_timestamps,
+from common.detection import find_google_path
+from common.failures import FailureTracker
+from common.files.naming import FilenameGenerator
+from common.files.utils import short_path
+from common.media.exiftool import (
+    DescriptionWriteSpec,
+    MetadataWriteRequest,
+    PREAMBLE_WITH_IGNORE_ERRORS,
+    build_datetime_tags,
 )
-from processors.base import ProcessorBase
+from common.output.logging import get_processor_logger
+from common.output.paths import OutputInfo
+from common.output.summary import print_processing_summary
+from common.processing import process_batches_threaded
+from processors.base import MediaCopyTask, ProcessorBase
 from processors.google_chat.preprocess import GoogleChatPreprocessor
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
 # ============================================================================
@@ -43,120 +49,166 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 
-def detect(input_path: Path) -> bool:
-    """Check if this processor can handle the input directory
-
-    Detection criteria for Google Chat:
-    - Directory contains 'Google Chat/Groups/' subdirectory
-    - Directory contains 'Google Chat/Users/' subdirectory
-    - At least one Group folder with group_info.json and messages.json
-
-    Args:
-        input_path: Path to the input directory
-
-    Returns:
-        True if this is a Google Chat export, False otherwise
-    """
-    try:
-        chat_dir = input_path / "Google Chat"
-        groups_dir = chat_dir / "Groups"
-        users_dir = chat_dir / "Users"
-
-        # Check if Google Chat structure exists
-        if not chat_dir.exists() or not chat_dir.is_dir():
-            return False
-
-        if not groups_dir.exists() or not groups_dir.is_dir():
-            return False
-
-        if not users_dir.exists() or not users_dir.is_dir():
-            return False
-
-        # Check for at least one valid group with required files
-        for group_folder in groups_dir.iterdir():
-            if not group_folder.is_dir():
-                continue
-
-            group_info = group_folder / "group_info.json"
-            messages = group_folder / "messages.json"
-
-            if group_info.exists() and messages.exists():
-                return True
-
-        return False
-
-    except Exception as e:
-        logger.debug(f"Detection failed for Google Chat: {e}")
-        return False
-
-
 class GoogleChatProcessor(ProcessorBase):
     """Processor for Google Chat exports"""
 
     @staticmethod
     def detect(input_path: Path) -> bool:
-        """Check if this processor can handle the input"""
-        return detect(input_path)
+        """Check if this processor can handle the input directory.
+
+        Detection criteria for Google Chat:
+        - Paths may also be inside a 'Takeout/' folder
+        - Directory contains 'Google Chat/Groups/' subdirectory
+        - Directory contains 'Google Chat/Users/' subdirectory
+        - At least one Group folder with group_info.json and messages.json
+        """
+        try:
+            chat_dir = find_google_path(input_path, "Google Chat")
+            groups_dir = chat_dir / "Groups"
+            users_dir = chat_dir / "Users"
+
+            # Check if Google Chat structure exists
+            if not chat_dir.exists() or not chat_dir.is_dir():
+                return False
+
+            if not groups_dir.exists() or not groups_dir.is_dir():
+                return False
+
+            if not users_dir.exists() or not users_dir.is_dir():
+                return False
+
+            # Check for at least one valid group with required files
+            for group_folder in groups_dir.iterdir():
+                if not group_folder.is_dir():
+                    continue
+
+                group_info = group_folder / "group_info.json"
+                messages = group_folder / "messages.json"
+
+                if group_info.exists() and messages.exists():
+                    return True
+
+            return False
+
+        except Exception as e:
+            log.detection_failed("Google Chat", e)
+            return False
 
     @staticmethod
     def get_name() -> str:
-        """Return processor name"""
         return "Google Chat"
 
     @staticmethod
     def get_priority() -> int:
-        """Return priority (higher = run first)"""
-        return 50  # Medium priority
+        # Fast processor (~minutes) - run early when multiple processors match (e.g., Takeout)
+        return 86
 
     @staticmethod
-    def process(input_dir: str, output_dir: Optional[str] = None, **kwargs) -> bool:
-        """Process Google Chat export
+    def get_output_info() -> OutputInfo:
+        return OutputInfo(
+            platform="Google",
+            service="chat",
+            username_prefix="google",
+        )
 
-        Args:
-            input_dir: Path to input directory
-            output_dir: Optional base output directory
-            **kwargs: Additional arguments (verbose, workers, temp_dir)
+    @staticmethod
+    def supports_dedup() -> bool:
+        return True
 
-        Returns:
-            True if processing succeeded, False otherwise
-        """
-        # Check for required dependencies
-        if not check_exiftool():
-            print_exiftool_error()
+    @staticmethod
+    def needs_preprocessing(input_dir: str) -> bool:
+        """Check if Google Chat export needs preprocessing."""
+        input_path = Path(input_dir)
+
+        # Check if already preprocessed (validated metadata schema)
+        if GoogleChatProcessor.is_preprocessed_export_dir(
+            input_path, container_key="conversations"
+        ):
             return False
 
-        try:
-            # Choose content-type subdirectory under provided base output
-            if output_dir:
-                processor_output = str(Path(output_dir) / "chat")
-            else:
-                processor_output = kwargs.get("output", "final_googlechat/chat")
-
-            # Call processing logic directly
-            process_logic(
-                input_dir=input_dir,
-                output_dir=processor_output,
-                temp_dir=kwargs.get("temp_dir", "../pre"),
-                verbose=kwargs.get("verbose", False),
-                workers=kwargs.get("workers"),
-            )
+        # Check for raw export structure (Google Chat/Groups/ or Users/)
+        chat_dir = find_google_path(input_path, "Google Chat")
+        if chat_dir.exists():
             return True
 
-        except Exception as e:
-            logger.error(f"Error in GoogleChatProcessor: {e}")
-            return False
+        return False
 
+    @staticmethod
+    def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
+        """Run preprocessing on raw Google Chat export."""
+        input_path = Path(input_dir)
+        cache_path = Path(cache_dir)
+        threads = kwargs.get("threads")
 
-def get_processor():
-    """Return processor class for auto-discovery
+        logger.info("Preprocessing Google Chat export to: %s", cache_path)
 
-    This function is called by the unified memoria.py during
-    automatic processor discovery.
+        cache_path.mkdir(parents=True, exist_ok=True)
 
-    Returns:
-        GoogleChatProcessor class (not instance, as it uses static methods)
-    """
-    return GoogleChatProcessor
+        preprocessor = GoogleChatPreprocessor(
+            export_path=input_path,
+            output_dir=cache_path,
+            threads=threads,
+        )
+
+        if preprocessor.run():
+            return str(cache_path)
+        return None
+
+    @staticmethod
+    def build_catalog(input_dir: str, **kwargs):
+        """Build catalog of files with hashes and metadata.
+
+        Requires preprocessed directory with metadata.json and source_path fields.
+
+        Args:
+            input_dir: Path to preprocessed input directory
+            **kwargs: Additional arguments (threads)
+
+        Yields:
+            Catalog entries with processor name and file data.
+        """
+        input_path = Path(input_dir)
+        threads = kwargs.get("threads", 4)
+
+        def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
+            """Extract metadata from preprocessed entry."""
+            result: Dict[str, Any] = {}
+            if "conversation_name" in entry:
+                result["conversation"] = entry["conversation_name"]
+            if "sender" in entry:
+                result["sender"] = entry["sender"]
+            if "timestamp" in entry:
+                result["timestamp"] = entry["timestamp"]
+            return result
+
+        catalog_iter = GoogleChatProcessor.catalog_from_preprocessed_if_available(
+            processor_name="Google Chat",
+            input_path=input_path,
+            threads=threads,
+            metadata_extractor=extract_preprocessed_metadata,
+            container_key="conversations",
+        )
+        if catalog_iter is not None:
+            yield from catalog_iter
+            return
+
+        logger.warning("Directory not preprocessed, skipping catalog: %s", input_path)
+
+    @classmethod
+    def _process_impl(
+        cls,
+        input_dir: str,
+        output_dir: str,
+        dedup_manifest: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> bool:
+        """Process Google Chat export."""
+        return process_logic(
+            input_dir=input_dir,
+            output_dir=output_dir,
+            threads=kwargs.get("threads"),
+            dedup_manifest=dedup_manifest,
+        )
 
 
 # ============================================================================
@@ -164,208 +216,133 @@ def get_processor():
 # ============================================================================
 
 
-def generate_unique_filename(
-    message_data, conversation_name, export_username, extension, used_filenames
-):
-    """Generate a unique filename for a processed media file
-
-    Format: googlechat-{exportUsername}-{conversationName}-YYYYMMDD.extension
-    If duplicate, adds _N suffix: googlechat-{exportUsername}-{conversationName}-YYYYMMDD_N.extension
+def _build_metadata_requests(
+    file_info: List[Tuple[str, dict, str, str, Optional[str], Optional[str]]],
+) -> List[MetadataWriteRequest]:
+    """Build MetadataWriteRequest objects for Google Chat files.
 
     Args:
-        message_data: Dict containing message metadata
-        conversation_name: Name of the conversation (original with spaces)
-        export_username: Username extracted from metadata
-        extension: File extension (including the dot)
-        used_filenames: Set tracking already-used filenames
+        file_info: List of (file_path, message_data, conversation_name, export_username,
+                   content_hash, original_filename) tuples
 
     Returns:
-        str: Generated filename
+        List of MetadataWriteRequest objects
     """
-    # Sanitize conversation name for use in filename
-    sanitized_name = sanitize_filename(conversation_name)
+    requests: List[MetadataWriteRequest] = []
 
-    # Parse date from message_data
-    # Format: "2016-08-23 16:27:32"
-    date_str = message_data["timestamp"]
+    for (
+        file_path,
+        message_data,
+        conversation_name,
+        export_username,
+        content_hash,
+        original_filename,
+    ) in file_info:
+        # Build datetime tags (canonical timestamp already computed)
+        datetime_tags = build_datetime_tags(message_data["canonical_timestamp"])
 
-    # Handle None timestamp
-    if date_str is None:
-        # Use a fallback date for messages without timestamps
-        date_key = "00000000"
-    else:
-        date_obj = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S")
-        date_key = date_obj.strftime("%Y%m%d")
-
-    # Generate base filename without sequence
-    base_filename = f"gchat-{export_username}-{sanitized_name}-{date_key}{extension}"
-
-    # Check if filename is unique
-    if base_filename not in used_filenames:
-        used_filenames.add(base_filename)
-        return base_filename
-
-    # If not unique, try adding sequence numbers
-    sequence = 1
-    while True:
-        filename = (
-            f"gchat-{export_username}-{sanitized_name}-{date_key}_{sequence}{extension}"
+        # Build description using unified format
+        entry = SourceEntry(
+            processor=PLATFORM_GOOGLE,
+            username=export_username,
+            service=SERVICE_CHAT,
+            sender=message_data["sender"],
+            conversation=conversation_name,
         )
-        if filename not in used_filenames:
-            used_filenames.add(filename)
-            return filename
-        sequence += 1
+        default_description = build_description(entry)
 
-
-def process_media_batch(batch_args):
-    """Process a batch of media files (worker function for multiprocessing)
-
-    Args:
-        batch_args: List of tuples, each containing (media_file, message_data,
-                    conversation_name, output_filename, media_dir, output_dir, export_username)
-
-    Returns:
-        List of (success, failed, exif_rebuilt) tuples
-    """
-    # Phase 1: Copy all files
-    file_paths = []
-    file_info = []
-
-    for args_tuple in batch_args:
-        (
-            media_file,
-            message_data,
-            conversation_name,
-            output_filename,
-            media_dir,
-            output_dir,
-            export_username,
-        ) = args_tuple
-
-        media_path = os.path.join(media_dir, media_file)
-        output_path = os.path.join(output_dir, output_filename)
-
-        if not os.path.exists(media_path):
-            logger.warning(f"Media file not found: {media_path}")
-            continue
-
-        try:
-            shutil.copy2(media_path, output_path)
-            file_paths.append(output_path)
-            file_info.append(
-                (output_path, message_data, conversation_name, export_username)
+        requests.append(
+            MetadataWriteRequest(
+                file_path=file_path,
+                arg_preamble=PREAMBLE_WITH_IGNORE_ERRORS,
+                datetime_tags=datetime_tags,
+                gps=None,
+                description=DescriptionWriteSpec(
+                    default_description=default_description,
+                ),
+                processor_name="google_chat",
+                content_hash=content_hash,
+                original_filename=original_filename,
             )
-        except Exception as e:
-            logger.error(f"Failed to copy {media_file}: {e}")
+        )
 
-    if not file_paths:
-        return [(False, True, False)] * len(batch_args)
-
-    # Phase 2: Batch validate and rebuild
-    corrupted_files = batch_validate_exif(file_paths)
-    if corrupted_files:
-        batch_rebuild_exif(list(corrupted_files))
-
-    # Phase 3: Batch read metadata, then batch write
-    existing_metadata_map = batch_read_existing_metadata(file_paths)
-    batch_write_metadata_google_chat(file_info, existing_metadata_map)
-
-    # Phase 4: Update timestamps and compile results
-    results = []
-    for output_path, message_data, _, _ in file_info:
-        # Google Chat uses format: "2016-08-23 16:27:32"
-        timestamp_str = message_data.get("timestamp")
-        if timestamp_str:
-            update_file_timestamps(output_path, timestamp_str, "%Y-%m-%d %H:%M:%S")
-        exif_rebuilt = output_path in corrupted_files
-        results.append((True, False, exif_rebuilt))
-
-    # Add failed results for files that didn't get copied
-    while len(results) < len(batch_args):
-        results.append((False, True, False))
-
-    return results
+    return requests
 
 
 def process_logic(
     input_dir,
     output_dir="final_googlechat",
-    temp_dir="../pre",
-    verbose=False,
-    workers=None,
-):
-    """Core processing logic for Google Chat exports
+    threads=None,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Core processing logic for Google Chat exports.
+
+    Expects input_dir to be preprocessed (via memoria.py preprocessing phase
+    or by calling GoogleChatProcessor.preprocess() directly).
 
     Args:
-        input_dir: Input directory (raw export or preprocessed)
+        input_dir: Input directory (must be preprocessed)
         output_dir: Output directory for processed files
-        temp_dir: Directory for temporary preprocessing files
-        verbose: Enable verbose logging
-        workers: Number of parallel workers (None = auto-detect)
+        threads: Number of parallel threads (None = auto-detect)
+        dedup_manifest: Optional deduplication manifest for filtering secondary files
+
+    Returns:
+        True if processing succeeded, False otherwise.
     """
-    # Logging is configured by the main process
-    # Verbose mode enables detailed logging to file
-
     # Check for exiftool
-    if not check_exiftool():
-        print_exiftool_error()
-        return
+    if not GoogleChatProcessor.check_dependencies():
+        return False
 
-    logger.info("Google Chat Messages Media Processor")
-    logger.info("=" * 50)
+    log.processor_start("Google Chat Messages Media Processor")
 
-    # Check if input is already preprocessed
-    if is_preprocessed_directory(input_dir):
-        logger.info(f"Input directory is already preprocessed: {input_dir}")
-        _process_working_directory(input_dir, output_dir, workers)
-    else:
-        logger.info(f"Input directory is raw export: {input_dir}")
-        logger.info("Running preprocessing...")
+    # Require preprocessed input
+    if not GoogleChatProcessor.is_preprocessed_export_dir(
+        input_dir, container_key="conversations"
+    ):
+        logger.error(
+            "Input directory is not preprocessed: %s. "
+            "Call preprocess() first or run via memoria.py.",
+            input_dir,
+        )
+        return False
 
-        # Use context manager for temp directory with automatic cleanup
-        with temp_processing_directory(temp_dir, "gchat") as temp_dir_path:
-            logger.info(f"Preprocessing to: {temp_dir_path}")
-
-            # Run preprocessing with final output directory for failure tracking
-            final_output_path = Path(output_dir)
-            preprocessor = GoogleChatPreprocessor(
-                export_path=Path(input_dir),
-                output_dir=temp_dir_path,
-                workers=workers,
-                final_output_dir=final_output_path,
-            )
-            preprocessor.process()
-
-            logger.info(f"Preprocessing complete. Using: {temp_dir_path}")
-            _process_working_directory(str(temp_dir_path), output_dir, workers)
+    logger.info("Processing preprocessed directory: %s", short_path(input_dir))
+    return _process_working_directory(input_dir, output_dir, threads, dedup_manifest)
 
 
-def _process_working_directory(working_dir, output_dir, workers):
+def _process_working_directory(
+    working_dir,
+    output_dir,
+    threads,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
     """Process a working directory (preprocessed export)
 
     Args:
-        working_dir: Path to preprocessed directory with metadata.json and media/
+        working_dir: Path to preprocessed directory with metadata.json
         output_dir: Output directory for processed files
-        workers: Number of parallel workers
+        threads: Number of parallel threads
+        dedup_manifest: Optional deduplication manifest for filtering secondary files
+
+    Returns:
+        True if processing succeeded, False otherwise.
     """
     # Configuration
     metadata_file = os.path.join(working_dir, "metadata.json")
-    media_dir = os.path.join(working_dir, "media")
 
     # Check for metadata file (should exist after preprocessing or if already preprocessed)
     if not os.path.exists(metadata_file):
-        logger.error(f"Metadata file not found: {metadata_file}")
-        return
-
-    # Check for media directory
-    if not os.path.exists(media_dir):
-        logger.error(f"Media directory not found: {media_dir}")
-        return
+        logger.error("Metadata file not found: %s", short_path(metadata_file))
+        return False
 
     # Load metadata
-    logger.info(f"Loading metadata from {metadata_file}...")
-    with open(metadata_file, "r", encoding="utf-8") as f:
-        metadata_json = json.load(f)
+    log.loading_metadata(short_path(metadata_file))
+    metadata_json = GoogleChatProcessor.load_metadata(
+        Path(metadata_file),
+        validate=True,
+        require_source_paths=True,
+        processor_name="Google Chat",
+    )
 
     export_info = metadata_json.get("export_info", {})
     conversations = metadata_json.get("conversations", [])
@@ -377,25 +354,53 @@ def _process_working_directory(working_dir, output_dir, workers):
         for message in conversation.get("messages", [])
     )
 
-    logger.info(f"Found {len(conversations)} conversations")
-    logger.info(f"Found {total_media_files} media files to process")
+    log.found_items(len(conversations), "conversations")
+    log.found_files(total_media_files, "media")
 
-    # Extract export username from export_info
-    export_username = export_info.get("export_username", "unknown")
-    logger.info(f"Export username: {export_username}")
+    # Extract export username from export_info (validated in load_metadata)
+    export_username = export_info.get("export_username")
+    log.export_username(export_username)
+
+    # Initialize failure tracker for this export
+    failure_tracker = FailureTracker(
+        processor_name="Google Chat",
+        export_directory=str(working_dir),
+    )
+
+    # Check for no media files (export-level soft-fail)
+    if total_media_files == 0:
+        return GoogleChatProcessor.finish_without_media(
+            "Google Chat",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+        )
 
     # Create output directory (including parents)
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
-    # Determine number of workers
-    num_workers = workers if workers is not None else default_worker_count()
-    logger.debug(f"Using {num_workers} parallel workers")
+    # Determine number of threads
+    num_threads = threads if threads is not None else default_thread_count()
+    log.using_threads(num_threads)
 
     # Pre-generate all output filenames to avoid race conditions
-    logger.debug("Pre-generating filenames...")
-    used_filenames = set()
+    log.generating_filenames()
+    # Enable content hash suffix for cross-process uniqueness when in dedup mode
+    filename_gen = FilenameGenerator(
+        "google",
+        export_username,
+        service="chat",
+        include_content_hash=(dedup_manifest is not None),
+    )
     processing_tasks = []
 
+    # Get file_hashes lookup table for dedup optimization
+    file_hashes = metadata_json.get("file_hashes", {})
+
+    skipped_dedup = 0
+    skipped_secondary_files: list[str] = []
+    missing_source_path = 0
+    missing_examples: list[str] = []
     for conversation in conversations:
         conversation_name = conversation.get("conversation_name", "unknown")
         messages = conversation.get("messages", [])
@@ -404,62 +409,144 @@ def _process_working_directory(working_dir, output_dir, workers):
             media_files = message.get("media_files", [])
 
             for media_file in media_files:
+                # Skip secondary files based on dedup manifest (using hash-based lookup)
+                # Use cached file_hashes from preprocessing when available
+                content_hash = file_hashes.get(media_file)
+
+                # Get source path from metadata
+                source_paths = message.get("source_paths", {})
+                full_source_path = source_paths.get(media_file)
+                if not full_source_path:
+                    missing_source_path += 1
+                    if len(missing_examples) < 5:
+                        missing_examples.append(media_file)
+                    continue
+
+                source_file_name = os.path.basename(full_source_path)
+
+                if GoogleChatProcessor.should_skip_for_dedup(
+                    dedup_manifest, content_hash, "Google Chat", full_source_path
+                ):
+                    skipped_dedup += 1
+                    skipped_secondary_files.append(full_source_path)
+                    continue
+
                 # Get file extension
                 file_ext = os.path.splitext(media_file)[1].lower()
 
-                # Generate output filename
-                output_filename = generate_unique_filename(
-                    message,
-                    conversation_name,
-                    export_username,
-                    file_ext,
-                    used_filenames,
+                # Canonical timestamp (dedup merged earliest preferred)
+                canonical_ts = get_canonical_timestamp(
+                    dedup_manifest, content_hash, message.get("timestamp")
+                )
+                if GoogleChatProcessor.track_missing_timestamp(
+                    failure_tracker, full_source_path, canonical_ts
+                ):
+                    continue
+                # Attachments of one message can have different dates: don't share the dict
+                dated_message = {**message, "canonical_timestamp": canonical_ts}
+
+                # Generate output filename using shared FilenameGenerator
+                output_filename = filename_gen.generate(
+                    canonical_ts, file_ext, content_hash=content_hash
                 )
 
-                # Create task tuple for worker
+                # Get original filename for XMP:PreservedFileName embedding
+                original_filename = source_file_name
+
+                # Create task for shared worker (include content_hash and original_filename)
                 processing_tasks.append(
-                    (
-                        media_file,
-                        message,
-                        conversation_name,
-                        output_filename,
-                        media_dir,
-                        output_dir,
-                        export_username,
+                    MediaCopyTask(
+                        source_path=full_source_path,
+                        dest_path=os.path.join(output_dir, output_filename),
+                        info_rest=(
+                            dated_message,
+                            conversation_name,
+                            export_username,
+                            content_hash,
+                            original_filename,
+                        ),
+                        timestamp_str=message.get("timestamp"),
                     )
                 )
 
-    # Process media files in parallel
-    print(f"\nProcessing media files to {output_dir}/")
-    logger.info("=" * 50)
+    if skipped_dedup > 0:
+        log.skipped_secondary(skipped_dedup)
+    if missing_source_path > 0:
+        logger.info(
+            "Missing source_path for %d files (e.g. %s)",
+            missing_source_path,
+            ", ".join(missing_examples),
+        )
 
-    # Use shared batch processing utility
-    results = process_batches_parallel(
+    if not processing_tasks:
+        return GoogleChatProcessor.finish_without_media(
+            "Google Chat",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
+        )
+
+    # Process media files in parallel
+    log.processing_start(str(output_dir))
+
+    # Use shared batch processing utility (copy files only)
+    results = process_batches_threaded(
         tasks=processing_tasks,
-        worker_fn=process_media_batch,
-        num_workers=num_workers,
+        worker_fn=ProcessorBase.process_media_copy_batch,
+        num_threads=num_threads,
         batch_size=100,
-        description="Creating files",
+        description="Copying files",
     )
 
-    # Aggregate results
-    success_count = 0
-    failed_count = 0
-    exif_rebuilt_count = 0
+    # Collect successful files for EXIF processing
+    collected = GoogleChatProcessor.collect_processing_results(results)
 
-    for success, failed, exif_rebuilt in results:
-        if success:
-            success_count += 1
-        if failed:
-            failed_count += 1
-        if exif_rebuilt:
-            exif_rebuilt_count += 1
+    log.copied_files(collected.success_count, collected.failed_count)
+
+    # Correct file extensions and batch process EXIF metadata
+    exif_rebuilt_count = 0
+    if collected.file_paths:
+        log.exif_batch_start()
+
+        # Build metadata lookup for failure tracking
+        file_info_map = {info[0]: info for info in collected.file_info}
+
+        def metadata_for_file(file_path: str) -> Optional[dict]:
+            info = file_info_map.get(file_path)
+            return info[1] if info else None  # info[1] is message
+
+        _, _, exif_rebuilt_count = GoogleChatProcessor.finalize_files(
+            collected.file_paths,
+            collected.file_info,
+            _build_metadata_requests,
+            dedup_manifest,
+            path_index=0,
+            failure_tracker=failure_tracker,
+            metadata_for_file=metadata_for_file,
+        )
+
+        log.exif_written(len(collected.file_info))
+
+    # Handle failures - move failed outputs and generate report
+    failure_tracker.handle_failures(Path(output_dir))
+
+    # Save dedup references for skipped secondary files
+    if dedup_manifest and skipped_secondary_files:
+        save_dedup_metadata(
+            manifest=dedup_manifest,
+            skipped_files=skipped_secondary_files,
+            processor_name="Google Chat",
+            output_dir=Path(output_dir),
+        )
 
     # Print summary using shared utility
     print_processing_summary(
-        success=success_count,
-        failed=failed_count,
+        success=collected.success_count,
+        failed=collected.failed_count,
         total=len(processing_tasks),
         output_dir=output_dir,
         extra_stats={"EXIF structures rebuilt": exif_rebuilt_count},
     )
+
+    return True

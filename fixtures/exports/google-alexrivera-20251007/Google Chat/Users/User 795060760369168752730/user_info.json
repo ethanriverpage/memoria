@@ -1,0 +1,51 @@
+{
+  "user": {
+    "name": "Alex Rivera",
+    "email": "alexrivera@example.com",
+    "user_type": "Human"
+  },
+  "membership_info": [
+    {
+      "group_id": "DM 9NCZ5ZAAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM 4TiKneAAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM 357V0vAAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM aXs6q1AAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM XFIe70AAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM O7VfWiAAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM K3cSdMAAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_id": "DM sIzU2LAAAAE",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_name": "Project Team",
+      "group_id": "Space AAAAQH0JXGO",
+      "membership_state": "MEMBER_JOINED"
+    },
+    {
+      "group_name": "Group Chat",
+      "group_id": "Space AAAAOrbvqoz",
+      "membership_state": "MEMBER_JOINED"
+    }
+  ]
+}

@@ -20,6 +20,30 @@ This document explains key architectural and UX decisions in Memoria and the rat
 - Modifying metadata later requires specialized tools (exiftool)
 - Slightly increases file size (typically <1% overhead)
 
+## Original Filename Preservation
+
+**Decision:** Original source filenames are embedded in file metadata using `XMP:PreservedFileName`.
+
+**Rationale:**
+
+- Files are renamed during processing (to timestamp-based names)
+- Original filenames may contain context (e.g., `IMG_1234.jpg`, `Screenshot_2023-01-15`)
+- Preserves traceability back to source export
+- Uses dedicated XMP field rather than overloading description/caption fields
+- Standard field used by Adobe Lightroom and other professional tools
+
+**Implementation:**
+
+- **XMP-supported formats** (JPEG, PNG, HEIC, MP4, MOV, etc.): `XMP:PreservedFileName` via exiftool
+- **MKV files** (Snapchat overlays): `ORIGINAL_FILENAME` Matroska tag via FFmpeg
+- **Unsupported formats** (BMP, WebM): Skipped gracefully
+
+**Trade-offs:**
+
+- Adds small amount of metadata overhead
+- Not all viewers display this field (but it's always readable via exiftool)
+- BMP and WebM files cannot store this information
+
 **Alternatives considered:**
 
 - **Sidecar files** (`.json`, `.xmp`): Easy to lose or separate from media
@@ -51,7 +75,7 @@ This document explains key architectural and UX decisions in Memoria and the rat
 - **Symlinks for albums**: Complex to manage, doesn't work across filesystems
 - **Hardlinks for albums**: Confusing to users, risky for modification operations
 
-**Related:** See [Deduplication](Deduplication.md) for implementation details.
+**Related:** See [Deduplication](Deduplication) for implementation details.
 
 ## Directory Naming Convention Required
 
@@ -112,7 +136,7 @@ The entire Google Photos processor architecture assumes deduplication. Making it
 
 The benefits don't justify the complexity.
 
-**Related:** See [Deduplication](Deduplication.md) for technical implementation.
+**Related:** See [Deduplication](Deduplication) for technical implementation.
 
 ## Sequential Uploads in Parallel Mode
 
@@ -143,64 +167,7 @@ Testing showed that parallel uploads to Immich:
 
 Sequential uploads with concurrent processing provides the best balance.
 
-**Related:** See [Upload Queuing](Upload-Queuing.md) for implementation details.
-
-## ExifTool Over Native Libraries
-
-**Decision:** Use ExifTool subprocess calls instead of Python EXIF libraries.
-
-**Rationale:**
-
-- ExifTool is the gold standard for metadata handling (20+ years of development)
-- Supports more formats and tags than any Python library
-- Handles edge cases and malformed files gracefully
-- Widely available, well-maintained, and trusted by professionals
-- Provides consistent behavior across platforms
-- Better error messages and debugging output
-
-**Trade-offs:**
-
-- External dependency (must be installed separately)
-- Subprocess overhead (slower than native library calls)
-- Requires parsing text output in some cases
-
-**Why not Python libraries:**
-Testing of `piexif`, `Pillow.ExifTags`, and others showed:
-
-- Limited tag support (many tags not writable)
-- Format restrictions (JPEG only, no video support)
-- Inconsistent behavior across file types
-- Poor handling of malformed EXIF data
-- Active maintenance concerns
-
-ExifTool is worth the subprocess overhead for reliability and completeness.
-
-## FFmpeg for Video Processing
-
-**Decision:** Use FFmpeg for video re-encoding and overlay embedding.
-
-**Rationale:**
-
-- Industry standard for video processing
-- Supports essentially all video formats and codecs
-- Handles complex operations (overlay compositing, re-encoding) reliably
-- Widely available and well-documented
-- Active development and excellent codec support
-- Provides hardware acceleration when available
-
-**Trade-offs:**
-
-- External dependency
-- Re-encoding videos is slow (CPU/GPU intensive)
-- Increases file size for some source formats
-- Requires careful codec selection for compatibility
-
-**Why re-encode videos with overlays:**
-Unlike images (where overlay is simply composited), video overlays require re-encoding because:
-
-- Video is not a single image but a stream of frames
-- Overlay must be applied to every frame
-- Cannot modify compressed video stream directly
+**Related:** See [Immich Upload](Immich-Upload) for implementation details.
 
 ## Non-Destructive Processing
 
@@ -247,9 +214,56 @@ Each processor:
 - Lives in its own directory under `processors/`
 - Implements `ProcessorBase` abstract class
 - Provides `detect()`, `get_name()`, `get_priority()`, and `process()` methods
-- Exports `get_processor()` function for auto-discovery
+- Is auto-discovered by scanning for `ProcessorBase` subclasses in the module
 
-**Related:** See [Adding Processors](Adding-Processors.md) for development guide.
+Many processors also have a preprocessor that extends `PreprocessorBase`, providing:
+
+- Built-in deduplication via `hash_with_dedup()` (hash-only, no file copying)
+- Context merging for duplicate metadata
+- Hash caching for performance
+- Thread-safe logging and failure tracking
+
+**Related:** See [Adding Processors](Adding-Processors) for development guide.
+
+## Common Module Organization
+
+**Decision:** The `common` package is organized into focused subpackages rather than a flat structure.
+
+**Rationale:**
+
+- Clear separation of concerns (dedup, media, files, output, upload)
+- Easier to navigate and understand codebase
+- Reduces import conflicts and circular dependencies
+- Makes it clear which utilities belong together
+- Easier to test in isolation
+
+**Structure:**
+
+```
+common/
+├── dedup/      # Deduplication (hashing, database, service, catalog)
+├── media/      # Media processing (exiftool, overlay, encoder)
+├── files/      # File operations (scanner, filter, utils)
+├── config/     # Configuration (processor, env)
+├── output/     # Output utilities (console, logging, progress, paths)
+├── upload/     # Upload utilities (immich, targets)
+└── preprocess/ # Preprocessing utilities (context_mergers)
+```
+
+**Trade-offs:**
+
+- Longer import paths (e.g., `from common.dedup.hashing import compute_content_hash`)
+- Need to update imports when reorganizing
+
+**Why subpackages:**
+
+The flat structure became unwieldy with 20+ modules. Grouping by functionality:
+
+- Makes it obvious where to find things
+- Enables `from common.dedup import ...` style imports
+- Supports re-exports from subpackage `__init__.py` for convenience
+
+**Related:** See [Adding Processors](Adding-Processors) for import examples.
 
 ## Priority-Based Processor Ordering
 
@@ -266,34 +280,15 @@ Each processor:
 A Google Takeout export may contain:
 
 - Google Photos (priority 60)
-- Google Chat (priority 50)
-- Google Voice (priority 50)
+- Google Chat (priority 86)
+- Google Voice (priority 95)
 
-All three processors match and should run. Priority ensures they run in a sensible order.
+All three processors match and should run. Priority ensures they run in a sensible order (processors with higher priority run first).
 
 **Trade-offs:**
 
 - Requires developers to choose appropriate priority values
 - Potential for priority conflicts (mitigated by documentation)
-
-## Verbose Logging Optional
-
-**Decision:** Normal operation uses INFO-level console output; `--verbose` enables DEBUG logging and file logs.
-
-**Rationale:**
-
-- Most users don't need detailed logs for successful processing
-- Verbose output can be overwhelming for large exports
-- File logs use disk space and require cleanup
-- DEBUG logs slow processing slightly due to I/O
-- But detailed logs are essential for troubleshooting
-
-**Balance:**
-
-- Default: Clean, minimal output suitable for normal operation
-- Verbose: Comprehensive logging for debugging and progress monitoring
-
-**Related:** See [Logging](Logging.md) for details.
 
 ## Default to Immich Upload
 
@@ -340,7 +335,7 @@ Documentation emphasizes:
 **Why this matters:**
 Platforms affected by this:
 
-- **Instagram Old Format**: Relies on file modification times as fallback when filename parsing fails
+- **Instaloader format**: Uses JSON metadata timestamps when available, falls back to filename parsing (YYYY-MM-DD_HH-MM-SS_UTC pattern)
 - **Google Photos**: Some older items lack JSON metadata and use filesystem times
 - **Snapchat Messages**: Uses file modification timestamps to match overlay files to media files (critical for correct overlay embedding)
 - **Any platform with incomplete metadata**: Filesystem time may be the only available date
@@ -391,7 +386,7 @@ When creating custom processors:
 - Store timestamps in your metadata structures
 - Use stored timestamps for EXIF embedding
 
-**Related:** See [Adding Processors](Adding-Processors.md) for implementation guidelines and [Common Gotchas](Common-Gotchas.md#filesystem-timestamps-can-be-fragile) for user-facing explanation.
+**Related:** See [Adding Processors](Adding-Processors) for implementation guidelines and [Common Gotchas](Common-Gotchas#filesystem-timestamps-can-be-fragile) for user-facing explanation.
 
 ## Conclusion
 
@@ -405,4 +400,4 @@ These design decisions prioritize:
 
 Some decisions limit flexibility, but they create a tool that "just works" for the common case while remaining safe and predictable.
 
-For specific behaviors and gotchas, see [Common Gotchas](Common-Gotchas.md).
+For specific behaviors and gotchas, see [Common Gotchas](Common-Gotchas).

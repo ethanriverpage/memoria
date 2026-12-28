@@ -8,29 +8,35 @@ Organizes Instagram export files and creates cleaned metadata:
 - Creates metadata.json with essential information (captions, GPS, timestamps)
 """
 
-import json
 import logging
-import shutil
+import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
-from datetime import datetime
-import sys
-import argparse
+from typing import Any, Dict, List, Optional, Set, Tuple
+from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
-import multiprocessing
-from common.filter_banned_files import BannedFilesFilter
-from common.progress import PHASE_PREPROCESS, futures_progress
-from common.failure_tracker import FailureTracker
 
-# Set up logging
+from common.detection import resolve_username, detect_from_dirname, DetectionResult
+from common.files.scanner import iter_media_files
+from common.output.logging import get_processor_logger
+from common.output.progress import PHASE_PREPROCESS
+from common.output.summary import print_preprocessing_stats
+from common.processing import process_parallel_threaded
+from common.text.normalize import normalize_text
+from processors.preprocess_base import CopyTask, PreprocessorBase
+
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
-
-class InstagramPreprocessor:
+class InstagramPreprocessor(PreprocessorBase):
     """Preprocesses Instagram export by organizing files and cleaning metadata"""
+
+    # Instagram official export (HTML) timestamps are timezone-less strings, but empirically
+    # behave like a fixed UTC−08:00 offset (not DST-aware). We interpret them as UTC−08:00
+    # and convert to canonical UTC '...Z' for consistent downstream processing.
+    _OFFICIAL_EXPORT_TZ = timezone(timedelta(hours=-8))
 
     # Media type mapping: HTML filename (without extension) -> output media_type
     MEDIA_TYPES = {
@@ -47,10 +53,17 @@ class InstagramPreprocessor:
         self,
         export_path: Path,
         output_dir: Optional[Path] = None,
-        workers: Optional[int] = None,
+        threads: Optional[int] = None,
         final_output_dir: Optional[Path] = None,
     ):
-        self.export_path = Path(export_path)
+        super().__init__(
+            processor_name="Instagram Public Media",
+            export_path=export_path,
+            output_dir=output_dir,
+            threads=threads,
+            final_output_dir=final_output_dir,
+        )
+
         self.media_source_dir = self.export_path / "media"
 
         # Detect export format: new (2025+) vs legacy (2022)
@@ -68,129 +81,133 @@ class InstagramPreprocessor:
             self.html_dir = new_format_html_dir
             self.is_legacy_format = False
 
-        # Output directories
-        output_base = Path(output_dir) if output_dir else self.export_path
-        self.output_dir = output_base
-        self.media_output_dir = output_base / "media"
-        self.metadata_file = output_base / "metadata.json"
-        self.log_file = output_base / "preprocessing.log"
+        # Every media file on disk, including names that repeat across folders
+        self._media_paths: Set[Path] = set()
 
-        # Final output directory for processor (for failure tracking)
-        self.final_output_dir = Path(final_output_dir) if final_output_dir else output_base
-
-        # Initialize banned files filter
-        self.banned_filter = BannedFilesFilter()
-
-        # Initialize failure tracker
-        self.failure_tracker = FailureTracker(
-            processor_name="Instagram Public Media",
-            export_directory=str(export_path),
+        # Statistics specific to this preprocessor (preserves shared keys from base)
+        self.stats.update(
+            {
+                "total_posts": 0,
+                "total_media_files": 0,
+                "media_copied": 0,
+                "duplicate_files": 0,
+                # Media present on disk but not referenced by any metadata entry.
+                "orphaned_media_files": 0,
+                "missing_files": 0,
+                "banned_files_skipped": 0,
+                "by_type": {},
+            }
         )
 
-        # Threading configuration
-        if workers is None:
-            # Default to CPU count - 1, minimum 1
-            self.workers = max(1, multiprocessing.cpu_count() - 1)
-        else:
-            self.workers = max(1, workers)
-        
-        # Thread-safe locks for shared data structures
-        self.stats_lock = Lock()
-        self.log_lock = Lock()
-        self.destination_lock = Lock()
-
-        # Statistics
-        self.stats = {
-            "total_posts": 0,
-            "total_media_files": 0,
-            "media_copied": 0,
-            "orphaned_files": 0,
-            "missing_files": 0,
-            "banned_files_skipped": 0,
-            "by_type": {},
-        }
-
-        # Log entries
-        self.log_entries = []
-
-    def log_message(self, category: str, message: str, details: str = "") -> None:
-        """Add a log entry (thread-safe)"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {category}: {message}"
-        if details:
-            entry += f" ({details})"
-        with self.log_lock:
-            self.log_entries.append(entry)
-
-    def save_log(self) -> None:
-        """Save log entries to log file"""
-        if not self.log_entries:
-            return
-
-        try:
-            with open(self.log_file, "w", encoding="utf-8") as f:
-                f.write("Instagram Export Preprocessing Log\n")
-                f.write("=" * 80 + "\n")
-                f.write(f"Export: {self.export_path}\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write("=" * 80 + "\n\n")
-
-                for entry in self.log_entries:
-                    f.write(entry + "\n")
-
-                f.write(f"\nTotal logged issues: {len(self.log_entries)}\n")
-
-            print(f"SUCCESS: Saved preprocessing log to {self.log_file}")
-        except Exception as e:
-            print(f"WARNING: Failed to save log file: {e}")
-
     def validate_export(self) -> bool:
-        """Validate that export directory has required structure"""
-        if not self.export_path.exists():
-            print(f"ERROR: Export path does not exist: {self.export_path}")
+        """Validate that export directory has required structure."""
+        if not self.require_exists(self.export_path, label="Export path"):
             return False
 
-        if not self.media_source_dir.exists():
-            print(f"ERROR: media directory not found: {self.media_source_dir}")
+        if not self.require_exists(self.media_source_dir, label="Media directory"):
             return False
 
-        if not self.html_dir.exists():
-            new_path = self.export_path / "your_instagram_activity" / "media"
-            legacy_path = self.export_path / "content"
-            print("ERROR: HTML metadata directory not found.")
-            print(f"  Checked: {new_path}")
-            print(f"  Checked: {legacy_path}")
+        if not self.require_exists(self.html_dir, label="HTML metadata directory"):
             return False
 
         # Check if at least one HTML file exists
-        html_files = list(self.html_dir.glob("*.html"))
-        if not html_files:
-            print(f"ERROR: No HTML files found in {self.html_dir}")
+        if not self.require_any_files(self.html_dir, "*.html", label="HTML"):
             return False
 
         return True
 
+    def detect_username(self) -> DetectionResult:
+        """Detect export username using available sources.
+
+        Priority:
+        1. personal_information.html - contains Instagram username
+        2. Directory name pattern (instagram-username-YYYYMMDD)
+
+        Returns:
+            DetectionResult with username and source
+        """
+
+        def detect_from_personal_info(path: Path) -> Optional[str]:
+            """Extract username from personal_information.html."""
+            # Try new format (2025+): personal_information/personal_information/
+            new_format_path = (
+                path
+                / "personal_information"
+                / "personal_information"
+                / "personal_information.html"
+            )
+            # Legacy format (2022): personal_information/
+            legacy_format_path = (
+                path / "personal_information" / "personal_information.html"
+            )
+
+            html_path = None
+            if new_format_path.exists():
+                html_path = new_format_path
+            elif legacy_format_path.exists():
+                html_path = legacy_format_path
+
+            if not html_path:
+                return None
+
+            try:
+                with open(html_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+
+                # Parse HTML to find Username field
+                soup = BeautifulSoup(content, "html.parser")
+
+                # Find all td elements containing "Username"
+                for td in soup.find_all("td"):
+                    text = td.get_text()
+                    if text.startswith("Username"):
+                        # Extract the username value after "Username"
+                        username = text[len("Username") :].strip()
+                        if username:
+                            return username
+            except Exception:
+                return None
+
+            return None
+
+        def detect_from_dirname_instagram(path: Path) -> Optional[str]:
+            """Extract username from directory name."""
+            return detect_from_dirname(path, "instagram")
+
+        return resolve_username(
+            self.export_path,
+            [
+                ("personal_information.html", detect_from_personal_info),
+                ("dirname", detect_from_dirname_instagram),
+            ],
+        )
+
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
-        Convert timestamp string to ISO format
+        Convert timestamp string to canonical ISO 8601 format.
         Input formats:
           - New (2025+): "Oct 02, 2022 5:58 pm"
           - Legacy (2022): "Oct 02, 2022, 5:58 PM" (extra comma after year)
-        Output format: "2022-10-02 17:58:00"
+        Output format: "2022-10-02T17:58:00Z"
         """
+        from common.text.parse import CANONICAL_TIMESTAMP_FORMAT
+
         # Try both timestamp formats (new format first, then legacy with comma)
         formats = [
-            "%b %d, %Y %I:%M %p",   # New format: "Oct 02, 2022 5:58 pm"
+            "%b %d, %Y %I:%M %p",  # New format: "Oct 02, 2022 5:58 pm"
             "%b %d, %Y, %I:%M %p",  # Legacy format: "Oct 02, 2022, 5:58 PM"
         ]
-        
+
         for fmt in formats:
             try:
-                dt = datetime.strptime(timestamp_str, fmt)
-                return dt.strftime("%Y-%m-%d %H:%M:%S")
+                dt_local = datetime.strptime(timestamp_str, fmt)
+                dt_utc = dt_local.replace(tzinfo=self._OFFICIAL_EXPORT_TZ).astimezone(
+                    timezone.utc
+                )
+                return dt_utc.strftime(CANONICAL_TIMESTAMP_FORMAT)
             except ValueError:
                 continue
-        
+
         # If all formats fail, log the error
         self.log_message(
             "TIMESTAMP_PARSE_ERROR",
@@ -288,14 +305,15 @@ class InstagramPreprocessor:
             links = post_element.find_all("a", href=True)
             for link in links:
                 href = link.get("href", "")
-                if href.startswith("media/"):
+                if href.startswith("media/") and href not in media_paths:
                     media_paths.append(href)
 
             # Find all <video> tags with src containing "media/"
             videos = post_element.find_all("video", src=True)
             for video in videos:
                 src = video.get("src", "")
-                if src.startswith("media/"):
+                # A video is usually listed twice: in the player and as a link
+                if src.startswith("media/") and src not in media_paths:
                     media_paths.append(src)
 
         except Exception as e:
@@ -323,19 +341,18 @@ class InstagramPreprocessor:
                 "div", class_="pam _3-95 _2ph- _a6-g uiBoxWhite noborder"
             )
 
-            print(f"   Found {len(post_containers)} posts in {html_path.name}")
-
             for idx, container in enumerate(post_containers):
-                post_data = {"media_type": media_type}
+                post_data: Dict[str, Any] = {"media_type": media_type}
 
                 # Extract caption (optional)
                 # New format uses <h2>, legacy format uses <div> with same class
                 caption_elem = container.find("h2", class_="_3-95 _2pim _a6-h _a6-i")
                 if not caption_elem:
-                    caption_elem = container.find("div", class_="_3-95 _2pim _a6-h _a6-i")
-                post_data["caption"] = (
-                    caption_elem.get_text(strip=True) if caption_elem else ""
-                )
+                    caption_elem = container.find(
+                        "div", class_="_3-95 _2pim _a6-h _a6-i"
+                    )
+                caption_text = caption_elem.get_text(strip=True) if caption_elem else ""
+                post_data["caption"] = normalize_text(caption_text)
 
                 # Extract timestamp
                 timestamp_elem = container.find("div", class_="_3-94 _a6-o")
@@ -362,17 +379,6 @@ class InstagramPreprocessor:
                     post_data["additional_metadata"] = additional
 
                 # Log constructed metadata
-                logger.debug(f"Constructed metadata for post {idx + 1} in {html_path.name}:")
-                logger.debug(f"  Media type: {post_data['media_type']}")
-                logger.debug(f"  Timestamp: {post_data['timestamp']} (raw: {post_data['timestamp_raw']})")
-                logger.debug(f"  Caption: {post_data['caption'][:100] if post_data['caption'] else '(none)'}...")
-                logger.debug(f"  GPS: lat={latitude}, lon={longitude}")
-                logger.debug(f"  Media files: {len(media_paths)} file(s)")
-                for media_path in media_paths:
-                    logger.debug(f"    - {media_path}")
-                if additional:
-                    logger.debug(f"  Additional metadata: {additional}")
-
                 posts.append(post_data)
 
         except Exception as e:
@@ -381,7 +387,18 @@ class InstagramPreprocessor:
                 f"Failed to parse {html_path.name}",
                 str(e),
             )
-            print(f"ERROR: Failed to parse {html_path.name}: {e}")
+            logger.error("Failed to parse %s: %s", html_path.name, e)
+
+        if posts:
+            missing_ts = sum(1 for p in posts if not p.get("timestamp"))
+            media_refs = sum(len(p.get("media_paths", [])) for p in posts)
+            logger.debug(
+                "Parsed %s: posts=%d media_refs=%d missing_timestamp=%d",
+                html_path.name,
+                len(posts),
+                media_refs,
+                missing_ts,
+            )
 
         return posts
 
@@ -389,85 +406,91 @@ class InstagramPreprocessor:
         """
         Scan media directories and build catalog mapping filename -> full source path
         Returns: Dict[filename, source_path]
+
+        Uses shared iter_media_files utility for consistent file scanning
+        with automatic hidden file and banned pattern filtering.
         """
         catalog = {}
 
         if not self.media_source_dir.exists():
             return catalog
 
-        print("\nScanning media directories...")
+        logger.info("Scanning media directories...")
 
-        # Recursively find all media files
-        for file_path in self.media_source_dir.rglob("*"):
-            # Skip banned directories (check all parts of path)
-            if any(
-                self.banned_filter.is_banned(part_path)
-                for part_path in file_path.parents
-            ):
-                continue
+        # Use shared scanner for recursive media file scanning
+        for file_path in iter_media_files(
+            self.media_source_dir,
+            banned_filter=self.banned_filter,
+            skip_hidden=True,
+            skip_overlays=False,  # Instagram doesn't have overlay concept
+            skip_thumbnails=False,  # Instagram doesn't have thumbnail files
+            recursive=True,
+        ):
+            # Map filename to source path
+            catalog[file_path.name] = file_path
+            self._media_paths.add(file_path)
+            self.stats["total_media_files"] += 1
 
-            if file_path.is_file():
-                # Skip banned files
-                if self.banned_filter.is_banned(file_path):
-                    self.stats["banned_files_skipped"] += 1
-                    self.log_message(
-                        "BANNED_FILE_SKIPPED",
-                        f"Skipped banned file: {file_path.name}",
-                        f"path: {file_path.relative_to(self.media_source_dir)}",
-                    )
-                    continue
-
-                # Map filename to source path
-                catalog[file_path.name] = file_path
-                self.stats["total_media_files"] += 1
-
-        logger.info(f"   Found {len(catalog)} media files")
+        logger.info("   Found %d media files", len(catalog))
 
         return catalog
 
     def copy_media_files(
         self, metadata: List[Dict], file_catalog: Dict[str, Path]
     ) -> None:
-        """Copy media files referenced in metadata to output directory"""
-        # Create output media directory
-        self.media_output_dir.mkdir(parents=True, exist_ok=True)
+        """Hash media files and build metadata with source_path using hash_with_dedup."""
 
-        print("\nCopying media files...")
+        logger.info("Collecting media files for copy...")
 
+        # Phase 1: Collect all files to copy
+        copy_tasks: List[CopyTask] = []
+        # Track which post/media_path pairs map to which source paths
+        post_file_map: Dict[Tuple[int, str], Optional[Path]] = {}
         matched_files = set()
 
-        for post in metadata:
+        for post_idx, post in enumerate(metadata):
             media_paths = post.get("media_paths", [])
-            copied_files = []
 
             for media_path in media_paths:
                 # Extract filename from path
                 filename = Path(media_path).name
 
-                if filename in file_catalog:
-                    source_path = file_catalog[filename]
-                    dest_path = self.media_output_dir / filename
+                # Prefer the exact path: names can repeat in different folders
+                source_path = self.export_path / media_path
+                if source_path not in self._media_paths:
+                    source_path = file_catalog.get(filename)
 
-                    try:
-                        shutil.copy2(source_path, dest_path)
-                        copied_files.append(filename)
-                        matched_files.add(filename)
-                        self.stats["media_copied"] += 1
-                    except Exception as e:
-                        self.log_message(
-                            "COPY_ERROR",
-                            f"Failed to copy {filename}",
-                            str(e),
+                if source_path is not None:
+                    post_file_map[(post_idx, media_path)] = source_path
+                    matched_files.add(source_path)
+
+                    # Build context for this file
+                    context = {
+                        "_source_path": str(source_path),
+                        "media_type": post.get("media_type"),
+                        "caption": post.get("caption", ""),
+                        "timestamp": post.get("timestamp"),
+                        "latitude": post.get("latitude"),
+                        "longitude": post.get("longitude"),
+                        "media_path": media_path,
+                    }
+
+                    copy_tasks.append(
+                        CopyTask(
+                            source_path=source_path,
+                            dest_filename=filename,
+                            context=context,
                         )
-                        print(f"ERROR: Failed to copy {filename}: {e}")
+                    )
                 else:
+                    post_file_map[(post_idx, media_path)] = None
                     self.log_message(
                         "MISSING_FILE",
                         f"File referenced in HTML not found: {filename}",
                         f"from path: {media_path}",
                     )
                     self.stats["missing_files"] += 1
-                    
+
                     # Track orphaned metadata
                     self.failure_tracker.add_orphaned_metadata(
                         metadata_entry={
@@ -482,16 +505,60 @@ class InstagramPreprocessor:
                         },
                     )
 
-            # Update post with just filenames (not full paths)
-            post["media_files"] = copied_files
-            # Remove media_paths as it's no longer needed
-            del post["media_paths"]
+        # Phase 2: Hash files with deduplication (no file copying)
+        # Files will be copied directly from source to final output during processing
+        logger.info("Hashing %d media files with deduplication...", len(copy_tasks))
+        results = self.hash_with_dedup(copy_tasks)
 
-        # Report orphaned files (in filesystem but not referenced in HTML)
-        orphaned = set(file_catalog.keys()) - matched_files
-        self.stats["orphaned_files"] = len(orphaned)
-        for filename in orphaned:
-            source_path = file_catalog[filename]
+        # Build a map from source_path to (dest_filename, source_path) for updating posts
+        source_to_result: Dict[str, Tuple[str, str]] = {}
+
+        for source_path, result in results.items():
+            source_path_str = str(source_path)
+
+            if result.is_duplicate:
+                self.stats["duplicate_files"] += 1
+            else:
+                self.stats["media_copied"] += 1
+
+            # Map this source path to the resulting (dest_filename, source_path)
+            if source_path_str and result.dest_filename:
+                source_to_result[source_path_str] = (
+                    result.dest_filename,
+                    str(result.source_path),
+                )
+
+        # Phase 3: Update posts with resulting filenames and source paths
+        for post_idx, post in enumerate(metadata):
+            media_paths = post.get("media_paths", [])
+            media_entries = []
+
+            for media_path in media_paths:
+                source_path = post_file_map.get((post_idx, media_path))
+                if source_path:
+                    result_info = source_to_result.get(str(source_path))
+                    if result_info:
+                        dest_filename, src_path = result_info
+                        media_entries.append(
+                            {
+                                "filename": dest_filename,
+                                "source_path": src_path,
+                            }
+                        )
+
+            # Update post with filenames and source paths (new format)
+            post["media_files"] = [e["filename"] for e in media_entries]
+            post["source_paths"] = {
+                e["filename"]: e["source_path"] for e in media_entries
+            }
+            # Remove media_paths as it's no longer needed
+            if "media_paths" in post:
+                del post["media_paths"]
+
+        # Report orphaned media files (media on disk but not referenced in HTML metadata)
+        orphaned = (self._media_paths | set(file_catalog.values())) - matched_files
+        self.stats["orphaned_media_files"] = len(orphaned)
+        for source_path in sorted(orphaned):
             self.failure_tracker.add_orphaned_media(
                 media_path=source_path,
                 reason="No matching metadata found",
@@ -499,23 +566,26 @@ class InstagramPreprocessor:
                     "original_location": str(source_path),
                 },
             )
-        for filename in orphaned:
             self.log_message(
-                "ORPHANED_FILE",
-                f"File in filesystem not referenced in any HTML: {filename}",
+                "ORPHANED_MEDIA",
+                "Media file on disk not referenced in any HTML metadata: "
+                f"{source_path.name}",
             )
 
-        logger.info(f"   Copied {self.stats['media_copied']} files")
-        print(f"   Missing files: {self.stats['missing_files']}")
-        print(f"   Orphaned files: {self.stats['orphaned_files']}")
+        logger.info("   Copied %d unique files", self.stats["media_copied"])
+        logger.info("   Deduplicated %d duplicate files", self.stats["duplicate_files"])
+        logger.info("   Missing files: %d", self.stats["missing_files"])
+        logger.info("   Orphaned media files: %d", self.stats["orphaned_media_files"])
 
-    def _process_single_html_file(self, html_tuple: Tuple[str, str]) -> Tuple[str, List[Dict]]:
+    def _process_single_html_file(
+        self, html_tuple: Tuple[str, str]
+    ) -> Tuple[str, List[Dict]]:
         """
         Process a single HTML file (used by multithreaded processing)
-        
+
         Args:
             html_tuple: Tuple of (html_basename, media_type)
-            
+
         Returns:
             Tuple of (media_type, list of posts)
         """
@@ -532,7 +602,7 @@ class InstagramPreprocessor:
             if media_type not in self.stats["by_type"]:
                 self.stats["by_type"][media_type] = {"posts": 0, "media_files": 0}
 
-            self.stats["by_type"][media_type]["posts"] = len(posts)
+            self.stats["by_type"][media_type]["posts"] += len(posts)
             for post in posts:
                 self.stats["by_type"][media_type]["media_files"] += len(
                     post.get("media_paths", [])
@@ -540,98 +610,97 @@ class InstagramPreprocessor:
 
         return (media_type, posts)
 
-    def create_metadata(self, file_catalog: Dict[str, Path]) -> List[Dict]:
+    def create_metadata(self, _file_catalog: Dict[str, Path]) -> List[Dict]:
         """
         Main processing: parse all HTML files and create metadata
         Returns list of all posts with metadata (multithreaded)
+
+        Note: _file_catalog is accepted for API consistency but not used here.
         """
         all_posts = []
 
-        print(f"\nProcessing HTML files (using {self.workers} workers)...")
+        logger.info("Processing HTML files (using %d threads)...", self.threads)
 
-        html_files = list(self.MEDIA_TYPES.items())
+        # Large accounts are split into numbered pages (posts_1.html, posts_2.html)
+        html_files: List[Tuple[str, str]] = []
+        for html_path in sorted(self.html_dir.glob("*.html")):
+            stem = html_path.stem
+            for basename, media_type in self.MEDIA_TYPES.items():
+                name = re.sub(r"_\d+$", "", basename)
+                if re.fullmatch(rf"{re.escape(name)}(_\d+)?", stem):
+                    html_files.append((stem, media_type))
+                    break
+
+        def on_html_error(tid: Any, e: Exception) -> None:
+            self.log_message(
+                "HTML_PROCESSING_ERROR",
+                f"Failed to process {tid}.html",
+                str(e),
+            )
+            logger.error("Failed to process %s.html: %s", tid, e)
 
         # Process HTML files in parallel
-        with ThreadPoolExecutor(max_workers=self.workers) as executor:
-            # Submit all HTML file processing tasks
-            future_to_html = {
-                executor.submit(self._process_single_html_file, html_tuple): html_tuple[0]
-                for html_tuple in html_files
-            }
-            
-            # Collect results as they complete
-            for future in futures_progress(future_to_html, PHASE_PREPROCESS, "Parsing HTML files", unit="file"):
-                html_basename = future_to_html[future]
-                try:
-                    media_type, posts = future.result()
-                    if posts:
-                        print(f"   Processed {html_basename}.html: {len(posts)} posts")
-                        all_posts.extend(posts)
-                except Exception as e:
-                    self.log_message(
-                        "HTML_PROCESSING_ERROR",
-                        f"Failed to process {html_basename}.html",
-                        str(e),
-                    )
-                    logger.error(f"Failed to process {html_basename}.html: {e}")
+        results = process_parallel_threaded(
+            tasks=html_files,
+            worker_fn=self._process_single_html_file,
+            threads=self.threads,
+            phase=PHASE_PREPROCESS,
+            description="Parsing HTML files",
+            task_id_fn=lambda t: t[0],  # html_basename
+            on_error=on_html_error,
+        )
+
+        # Flatten results - each result is (basename, posts_list)
+        for html_basename, posts in results:
+            if posts:
+                logger.debug(
+                    "   Processed %s.html: %d posts", html_basename, len(posts)
+                )
+                all_posts.extend(posts)
 
         with self.stats_lock:
             self.stats["total_posts"] = len(all_posts)
 
         return all_posts
 
-    def save_metadata(self, metadata: List[Dict]) -> None:
-        """Save cleaned metadata to metadata.json"""
-        try:
-            # Add export info
-            output = {
-                "export_info": {
-                    "export_path": str(self.export_path),
-                    "export_name": self.export_path.name,
-                    "processed_date": datetime.now().isoformat(),
-                    "total_posts": self.stats["total_posts"],
-                    "total_media_files": self.stats["media_copied"],
-                },
-                "media": metadata,
-            }
+    def get_content_key(self) -> str:
+        """Return the content key for Instagram Public Media metadata."""
+        return "media"
 
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(output, f, indent=2, ensure_ascii=False)
+    @staticmethod
+    def get_platform() -> str:
+        """Return the platform identifier for Instagram Public Media."""
+        return "Instagram"
 
-            print(f"\nSUCCESS: Saved metadata to {self.metadata_file}")
-        except Exception as e:
-            logger.error(f"Failed to save metadata: {e}")
-            sys.exit(1)
+    @staticmethod
+    def get_service() -> str:
+        """Return the service identifier for Instagram Public Media."""
+        return "public-media"
 
     def print_statistics(self) -> None:
-        """Print processing statistics"""
-        print("\n" + "=" * 70)
-        print("PREPROCESSING STATISTICS")
-        print("=" * 70)
-        print(f"Total posts processed:      {self.stats['total_posts']:>6}")
-        print(f"Total media files found:    {self.stats['total_media_files']:>6}")
-        print(f"Media files copied:         {self.stats['media_copied']:>6}")
-        print(f"Banned files skipped:       {self.stats['banned_files_skipped']:>6}")
-        print(f"Missing files:              {self.stats['missing_files']:>6}")
-        print(f"Orphaned files:             {self.stats['orphaned_files']:>6}")
-        print()
-        print("By Media Type:")
+        """Print processing statistics as a compact table."""
+        stats = {
+            "Posts processed": self.stats["total_posts"],
+            "Media files found": self.stats["total_media_files"],
+            "Files copied": self.stats["media_copied"],
+            "Banned skipped": self.stats["banned_files_skipped"],
+            "Missing files": self.stats["missing_files"],
+            "Orphaned media files": self.stats["orphaned_media_files"],
+        }
+        # Add media type breakdown
         for media_type, type_stats in self.stats["by_type"].items():
-            print(
-                f"  {media_type:20} {type_stats['posts']:>4} posts, {type_stats['media_files']:>4} files"
-            )
-        print("=" * 70)
+            stats[f"{media_type}"] = type_stats["media_files"]
+        print_preprocessing_stats("Preprocessing Stats", stats)
 
-    def process(self) -> None:
-        """Main processing pipeline"""
-        logger.info("Starting Instagram Export Preprocessing")
-        print(f"Export path: {self.export_path}")
-        print(f"Output path: {self.output_dir}\n")
+    def process_export(self) -> bool:
+        """Platform-specific preprocessing logic.
 
-        # Validate export structure
-        if not self.validate_export():
-            sys.exit(1)
+        Processes all posts, matching media files to metadata
+        and performing deduplication.
 
+        Returns:
+            True if preprocessing succeeded, False otherwise
+        """
         # Build file catalog
         file_catalog = self.build_file_catalog()
 
@@ -642,68 +711,12 @@ class InstagramPreprocessor:
         self.copy_media_files(metadata, file_catalog)
 
         # Save metadata
-        self.save_metadata(metadata)
+        self.save_metadata(
+            metadata,
+            extra_export_info={
+                "total_posts": self.stats["total_posts"],
+                "total_media_files": self.stats["media_copied"],
+            },
+        )
 
-        # Save log file
-        self.save_log()
-
-        # Handle failures (copy orphaned files, generate report)
-        self.failure_tracker.handle_failures(self.final_output_dir)
-
-        # Print statistics
-        self.print_statistics()
-
-        logger.info("Preprocessing complete!")
-
-
-def main():
-    """Main entry point"""
-    parser = argparse.ArgumentParser(
-        description="Preprocess Instagram export: organize media and create cleaned metadata",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Process in-place (creates media/ in export directory)
-  python preprocess_files.py instagram-username-2025-10-07
-
-  # Process to a separate output directory
-  python preprocess_files.py instagram-username-2025-10-07 -o processed/
-  
-  # Process with custom number of workers
-  python preprocess_files.py instagram-username-2025-10-07 --workers 8
-        """,
-    )
-
-    parser.add_argument(
-        "export_directory",
-        type=str,
-        help="Path to Instagram export directory (contains media/ and your_instagram_activity/)",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=str,
-        help="Optional output directory (default: creates folders in export directory)",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help="Number of parallel workers (default: CPU count - 1)",
-    )
-
-    args = parser.parse_args()
-
-    export_path = Path(args.export_directory)
-    output_path = Path(args.output) if args.output else None
-
-    preprocessor = InstagramPreprocessor(export_path, output_path, workers=args.workers)
-    preprocessor.process()
-
-
-if __name__ == "__main__":
-    main()
+        return True

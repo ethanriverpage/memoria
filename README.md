@@ -67,7 +67,7 @@ It takes the JSON metadata files, HTML conversation dumps, and scattered media f
 
 - Groups by platform and account
 - Descriptive, sortable filenames
-- Automatic deduplication
+- Automatic within-processor deduplication
 
 </td>
 <td width="50%">
@@ -75,6 +75,7 @@ It takes the JSON metadata files, HTML conversation dumps, and scattered media f
 **Batch Processing & Integration**
 
 - Process multiple platforms at once
+- Cross-processor deduplication (optional)
 - Parallel processing support
 - Optional Immich server upload
 
@@ -152,7 +153,7 @@ Files are renamed with descriptive, sortable names that include platform, userna
 |----------|------------------|
 | Google Chat | `gchat-john.doe-Family Chat-20230115.jpg` |
 | iMessage | `imessage-mac-14045551234-20230115.heic` |
-| Instagram Messages | `instagram-messages-jane_doe-Best Friends-20230220.mp4` |
+| Instagram Messages | `insta-messages-jane_doe-Best Friends-20230220.mp4` |
 | Snapchat Messages | `snap-messages-user123-john-20230310.jpg` |
 | Instagram Posts | `insta-posts-user123-20230405.jpg` |
 | Google Photos | `gphotos-john.doe-IMG_1234.jpg` |
@@ -321,17 +322,15 @@ Before processing, export your data from the platforms:
 </details>
 
 <details>
-<summary><b>Advanced Topics</b></summary>
+<summary><b>Features</b></summary>
 
 <br>
 
-- **[Immich Upload](../../wiki/Immich-Upload)** - Immich upload configuration and ignore patterns
+- **[Immich Upload](../../wiki/Immich-Upload)** - Immich upload configuration, upload-only mode, and upload queuing
 - **[Parallel Processing](../../wiki/Parallel-Processing)** - Process multiple exports in parallel
-- **[Upload Only Mode](../../wiki/Upload-Only-Mode)** - Upload previously processed exports
-- **[Upload Queuing](../../wiki/Upload-Queuing)** - Parallel processing upload queuing
+- **[Deduplication](../../wiki/Deduplication)** - Within-processor and cross-processor deduplication
 - **[Logging](../../wiki/Logging)** - Logging configuration and verbose mode
-- **[Deduplication](../../wiki/Deduplication)** - Google Photos deduplication system
-- **[Standalone Tools](../../wiki/Standalone-Tools)** - Standalone utility scripts for analysis and comparison
+- **[Standalone Tools](standalone/)** - Standalone utility scripts for analysis and comparison
 
 </details>
 
@@ -362,8 +361,9 @@ Before processing, export your data from the platforms:
 | **First Time?** | Start with the [Getting Started Guide](../../wiki/Getting-Started) for setup instructions |
 | **Important Behaviors** | Read [Common Gotchas](../../wiki/Common-Gotchas) to avoid surprises |
 | **Export Setup** | See platform-specific guides for export preparation |
-| **Performance** | Use `--workers N` to control parallelism |
+| **Performance** | Use `--threads N` to control parallelism |
 | **Multiple Exports** | Use `--originals` to batch process everything at once |
+| **Cross-Platform Dedup** | Set `CROSS_PROCESSOR_DEDUP=true` to deduplicate across platforms |
 | **Debugging** | Enable `--verbose` for detailed logs |
 | **Immich Upload** | Configure automatic upload to your Immich server |
 | **Questions?** | Check the [FAQ](../../wiki/FAQ) for common questions |

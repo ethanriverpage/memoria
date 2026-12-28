@@ -16,7 +16,7 @@ Before diving into installation, here's what Memoria does with your data:
 
 **Your original export remains completely untouched.** All operations work on copies.
 
-For the reasoning behind these choices, see [Design Decisions](Design-Decisions.md).
+For the reasoning behind these choices, see [Design Decisions](Design-Decisions).
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ For the reasoning behind these choices, see [Design Decisions](Design-Decisions.
 
 Memoria requires the following to be installed on your system:
 
-- **Python**: 3.7 or higher
+- **Python**: 3.10 or higher
 - **exiftool**: For embedding metadata in media files
 - **ffmpeg**: For video processing and re-encoding
 - **libmagic**: For file type detection
@@ -219,8 +219,7 @@ See [Google Export Guide](Google-Export) for:
 See [Instagram Export Guide](Instagram-Export) for:
 
 - Instagram Messages (DMs, group chats)
-- Instagram Public Media (new format with date folders)
-- Instagram Old Format (legacy timestamped files)
+- Instagram Public Media (new format with date folders + Instaloader format)
 
 ### Snapchat
 
@@ -260,7 +259,7 @@ If you see import errors, try installing in development mode: `pip install -e .`
 
 ### Performance issues
 
-- Reduce `--workers` count if system is overloaded
+- Reduce `--threads` count if system is overloaded
 - Process smaller batches of exports at a time
 - Ensure sufficient disk space for temporary files and output
 

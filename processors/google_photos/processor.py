@@ -1,351 +1,391 @@
-"""
-Google Photos Media Processor
+"""Google Photos Media Processor - handles renaming, metadata embedding, and timestamps."""
 
-This processor is designed to be used through memoria.py.
-It handles renaming Google Photos media files, embedding metadata, and updating filesystem timestamps.
-"""
-
-import json
 import logging
 import os
-import shutil
-from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from common.dependency_checker import check_exiftool, print_exiftool_error
-from common.exiftool_batch import (
-    batch_validate_exif,
-    batch_rebuild_exif,
-    batch_read_existing_metadata,
-    batch_write_metadata_google_photos,
+from common.dedup.description import (
+    SourceEntry,
+    build_description,
+    PLATFORM_GOOGLE,
+    SERVICE_PHOTOS,
 )
-from common.processing import (
-    process_batches_parallel,
-    print_processing_summary,
-    temp_processing_directory,
+from common.config.runtime import default_thread_count
+from common.dedup.service import (
+    get_canonical_timestamp,
+    save_dedup_metadata,
 )
-from common.utils import (
-    default_worker_count,
-    extract_username_from_export_dir,
-    is_preprocessed_directory,
-    update_file_timestamps,
+from common.failures import FailureTracker
+from common.files.naming import FilenameGenerator
+from common.files.types import MediaType, get_media_type
+from common.media.exiftool import (
+    DescriptionWriteSpec,
+    GPSData,
+    MetadataWriteRequest,
+    PREAMBLE_WITH_IGNORE_ERRORS,
+    build_datetime_tags,
 )
-from processors.base import ProcessorBase
+from common.output.logging import get_processor_logger
+from common.output.paths import OutputInfo
+from common.output.summary import print_processing_summary
+from common.output.progress import PHASE_PROCESS, progress_bar
+from common.processing import process_batches_threaded
+from processors.base import MediaCopyTask, ProcessorBase
 from processors.google_photos.preprocess import GooglePhotosPreprocessor
 
-# Set up logging
+# Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
-
-
-# ============================================================================
-# Processor Detection and Registration (for unified memoria.py)
-# ============================================================================
-
-
-def detect(input_path: Path) -> bool:
-    """Check if this processor can handle the input directory
-
-    Detection criteria for Google Photos:
-    - Directory contains 'Google Photos/' subdirectory
-    - 'Google Photos/' contains album folders (named directories)
-
-    Args:
-        input_path: Path to the input directory
-
-    Returns:
-        True if this is a Google Photos export, False otherwise
-    """
-    try:
-        photos_dir = input_path / "Google Photos"
-
-        # Check if Google Photos directory exists
-        if not photos_dir.exists() or not photos_dir.is_dir():
-            return False
-
-        # Check for album folders within Google Photos
-        # Need at least one subdirectory (album)
-        albums = [d for d in photos_dir.iterdir() if d.is_dir()]
-
-        return len(albums) > 0
-
-    except Exception as e:
-        logger.debug(f"Detection failed for Google Photos: {e}")
-        return False
+# Standardized processor logger for consistent output
+log = get_processor_logger(__name__)
 
 
 class GooglePhotosProcessor(ProcessorBase):
-    """Processor for Google Photos exports"""
+    """Processor for Google Photos exports."""
 
     @staticmethod
     def detect(input_path: Path) -> bool:
-        """Check if this processor can handle the input"""
-        return detect(input_path)
+        """Check if this is a Google Photos export.
+
+        Supported source layouts:
+        - Raw (non-Takeout): <input>/Google Photos/...
+        - Takeout: <input>/Takeout/Google Photos/...
+        """
+        try:
+            photos_dir = input_path / "Google Photos"
+            if not photos_dir.exists() or not photos_dir.is_dir():
+                # Google Takeout structure
+                photos_dir = input_path / "Takeout" / "Google Photos"
+
+            # Check if Google Photos directory exists
+            if not photos_dir.exists() or not photos_dir.is_dir():
+                return False
+
+            # Check for album folders within Google Photos
+            # Need at least one subdirectory (album)
+            albums = [d for d in photos_dir.iterdir() if d.is_dir()]
+
+            return len(albums) > 0
+
+        except Exception as e:
+            log.detection_failed("Google Photos", e)
+            return False
 
     @staticmethod
     def get_name() -> str:
-        """Return processor name"""
         return "Google Photos"
 
     @staticmethod
     def get_priority() -> int:
-        """Return priority (higher = run first)"""
-        return 50  # Medium priority
+        # Slower processor (~hours) - run later when multiple processors match (e.g., Takeout)
+        return 60
 
     @staticmethod
-    def process(input_dir: str, output_dir: Optional[str] = None, **kwargs) -> bool:
-        """Process Google Photos export
+    def get_output_info() -> OutputInfo:
+        return OutputInfo(
+            platform="Google",
+            service="photos",
+            username_prefix="google",
+        )
 
-        Args:
-            input_dir: Path to input directory
-            output_dir: Optional base output directory
-            **kwargs: Additional arguments (verbose, workers, temp_dir)
+    @staticmethod
+    def supports_dedup() -> bool:
+        return True
 
-        Returns:
-            True if processing succeeded, False otherwise
-        """
-        # Check for required dependencies
-        if not check_exiftool():
-            print_exiftool_error()
+    @staticmethod
+    def get_required_dependencies() -> List[str]:
+        # Requires ffmpeg for large video metadata fallback when ExifTool
+        # cannot rewrite in-place (e.g., "atom is too large for rewriting")
+        return ["exiftool", "ffmpeg"]
+
+    @staticmethod
+    def needs_preprocessing(input_dir: str) -> bool:
+        """Check if Google Photos export needs preprocessing."""
+        # Google Photos can be processed directly from raw exports
+        # (it reads JSON sidecars), but preprocessing is faster for large exports
+        # Check if already preprocessed
+        if GooglePhotosProcessor.is_preprocessed_export_dir(Path(input_dir)):
             return False
 
-        try:
-            # Choose content-type subdirectory under provided base output
-            if output_dir:
-                processor_output = str(Path(output_dir) / "photos")
-            else:
-                processor_output = kwargs.get("output", "final_googlephotos/photos")
-
-            # Call processing logic directly
-            process_logic(
-                input_dir=input_dir,
-                output_dir=processor_output,
-                temp_dir=kwargs.get("temp_dir", "../pre"),
-                verbose=kwargs.get("verbose", False),
-                workers=kwargs.get("workers"),
-            )
+        # Check for raw export structure (Google Photos/ directory)
+        input_path = Path(input_dir)
+        photos_dir = input_path / "Google Photos"
+        takeout_photos_dir = input_path / "Takeout" / "Google Photos"
+        if photos_dir.exists() or takeout_photos_dir.exists():
             return True
 
-        except Exception as e:
-            logger.error(f"Error in GooglePhotosProcessor: {e}")
-            return False
+        return False
 
+    @staticmethod
+    def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
+        """Run preprocessing on raw Google Photos export."""
+        input_path = Path(input_dir)
+        cache_path = Path(cache_dir)
+        threads = kwargs.get("threads")
 
-def get_processor():
-    """Return processor class for auto-discovery
+        log.logger.info("Preprocessing Google Photos export to: %s", cache_path)
 
-    This function is called by the unified memoria.py during
-    automatic processor discovery.
+        cache_path.mkdir(parents=True, exist_ok=True)
 
-    Returns:
-        GooglePhotosProcessor class (not instance, as it uses static methods)
-    """
-    return GooglePhotosProcessor
+        preprocessor = GooglePhotosPreprocessor(
+            export_path=input_path,
+            output_dir=cache_path,
+            threads=threads,
+        )
 
+        if preprocessor.run():
+            return str(cache_path)
+        return None
 
-# ============================================================================
-# Helper Functions
-# ============================================================================
+    @staticmethod
+    def build_catalog(input_dir: str, **kwargs):
+        """Build catalog of files with hashes and metadata.
 
+        Requires preprocessed directory with metadata.json and source_path fields.
 
-def generate_base_filename(media_data, export_username):
-    """Generate base filename without extension or sequence
+        Args:
+            input_dir: Path to preprocessed input directory
+            **kwargs: Additional arguments (threads)
 
-    Format: gphotos-{exportUsername}-YYYYMMDD
+        Yields:
+            Catalog entries with processor name and file data.
+        """
+        input_path = Path(input_dir)
+        threads = kwargs.get("threads", 4)
 
-    Args:
-        media_data: Dict containing media metadata
-        export_username: Username extracted from metadata
+        def extract_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
+            """Extract metadata from preprocessed entry."""
+            result: Dict[str, Any] = {}
+            for key in ("albums", "gps", "people", "capture_timestamp"):
+                if key in entry:
+                    result[key] = entry[key]
+            # Lets the dedup service keep both halves of a Live Photo together
+            pair_keys = get_live_photo_pair_keys(entry)
+            if pair_keys:
+                result["live_photo_pair_keys"] = pair_keys
+            return result
 
-    Returns:
-        str: Base filename without extension or sequence
-    """
-    # Parse date from media_data
-    # Format: "2018-01-10T00:30:37Z" (ISO 8601)
-    timestamp_str = media_data.get("capture_timestamp")
+        catalog_iter = GooglePhotosProcessor.catalog_from_preprocessed_if_available(
+            processor_name="Google Photos",
+            input_path=input_path,
+            threads=threads,
+            metadata_extractor=extract_metadata,
+        )
+        if catalog_iter is not None:
+            yield from catalog_iter
+            return
 
-    # Handle None timestamp
-    if timestamp_str is None:
-        # Use a fallback date for media without timestamps
-        date_key = "00000000"
-    else:
-        # Parse ISO 8601 format
-        date_obj = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
-        date_key = date_obj.strftime("%Y%m%d")
+        logger.warning("Directory not preprocessed, skipping catalog: %s", input_path)
 
-    # Generate base filename (without extension or sequence)
-    base_filename = f"gphotos-{export_username}-{date_key}"
-    return base_filename
+    @classmethod
+    def _process_impl(
+        cls,
+        input_dir: str,
+        output_dir: str,
+        dedup_manifest: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> bool:
+        """Process Google Photos export."""
+        return process_logic(
+            input_dir=input_dir,
+            output_dir=output_dir,
+            threads=kwargs.get("threads"),
+            dedup_manifest=dedup_manifest,
+        )
 
 
 def get_live_photo_group_key(media_data):
-    """Generate a key to identify files that are part of the same live photo
+    """Generate a key to identify files that are part of the same live photo.
 
-    Live photos have the same timestamp and original filename
-
-    Args:
-        media_data: Dict containing media metadata
-
-    Returns:
-        tuple: Key identifying the live photo group (timestamp, original_filename)
+    Both halves share a timestamp and a filename stem. The timestamp alone is not
+    enough: unrelated photos taken in the same second would be grouped together.
     """
     timestamp = media_data.get("capture_timestamp", "")
-    original_filename = media_data.get("original_filename", "")
-    # Use the filename without extension as the group identifier
-    if original_filename:
-        base_name = os.path.splitext(original_filename)[0]
-    else:
-        base_name = ""
-    return (timestamp, base_name)
+    original_filename = media_data.get("original_filename") or os.path.basename(
+        media_data.get("source_path") or media_data.get("filename") or ""
+    )
+    return (timestamp, os.path.splitext(original_filename)[0])
 
 
-def process_media_batch(batch_args):
-    """Process a batch of media files (worker function for multiprocessing)
+def get_live_photo_pair_keys(media_data):
+    """Return every key that may link this file to its Live Photo partner.
+
+    Takeout can truncate the two filenames differently, but both halves are matched
+    to the same JSON, so its title links them even when the stems differ.
+    """
+    timestamp, stem = get_live_photo_group_key(media_data)
+    stems = {stem, os.path.splitext(media_data.get("title") or "")[0]}
+    return sorted(f"{timestamp}|{name}" for name in stems if name)
+
+
+def pair_live_photos(media_files):
+    """Match each Live Photo video with its still.
+
+    Takeout shortens long names differently for the two files, so the names on disk
+    may differ; get_live_photo_pair_keys() also compares the original title. Edited
+    copies share that title, so a still whose name on disk matches is preferred.
 
     Args:
-        batch_args: List of tuples, each containing (media_file, media_data,
-                    album_name, output_filename, media_dir, output_dir, export_username)
+        media_files: Entries from metadata.json
 
     Returns:
-        List of (success, failed, exif_rebuilt) tuples
+        Dict mapping id(entry) -> partner entry, in both directions
     """
-    # Phase 1: Copy all files
-    file_paths = []
-    file_info = []
+    stills_by_key: Dict[str, List[dict]] = {}
+    videos = []
+    for media_data in media_files:
+        media_type = get_media_type(media_data.get("filename") or "")
+        if media_type == MediaType.VIDEO:
+            videos.append(media_data)
+        elif media_type == MediaType.IMAGE:
+            for key in get_live_photo_pair_keys(media_data):
+                stills_by_key.setdefault(key, []).append(media_data)
 
-    for args_tuple in batch_args:
-        (
-            media_file,
-            media_data,
-            album_name,
-            output_filename,
-            media_dir,
-            output_dir,
-            export_username,
-        ) = args_tuple
+    partners: Dict[int, dict] = {}
+    # Exact names first, so that a looser match cannot take another video's still
+    for exact in (True, False):
+        for video in videos:
+            if id(video) in partners:
+                continue
+            group_key = get_live_photo_group_key(video)
+            candidates = [
+                still
+                for key in get_live_photo_pair_keys(video)
+                for still in stills_by_key.get(key, [])
+                if id(still) not in partners
+                and (not exact or get_live_photo_group_key(still) == group_key)
+            ]
+            if candidates:
+                partners[id(video)] = candidates[0]
+                partners[id(candidates[0])] = video
+    return partners
 
-        media_path = os.path.join(media_dir, media_file)
-        output_path = os.path.join(output_dir, output_filename)
 
-        if not os.path.exists(media_path):
-            logger.warning(f"Media file not found: {media_path}")
-            continue
+def _build_metadata_requests(
+    file_info: List[Tuple[str, dict, str, str, Optional[str], Optional[str]]],
+) -> List[MetadataWriteRequest]:
+    """Build MetadataWriteRequest objects for Google Photos files.
 
-        try:
-            shutil.copy2(media_path, output_path)
-            file_paths.append(output_path)
-            file_info.append((output_path, media_data, album_name, export_username))
-        except Exception as e:
-            logger.error(f"Failed to copy {media_file}: {e}")
+    Args:
+        file_info: List of (file_path, media_data, album_name, export_username,
+                   content_hash, original_filename) tuples
 
-    if not file_paths:
-        return [(False, True, False)] * len(batch_args)
+    Returns:
+        List of MetadataWriteRequest objects
+    """
+    requests: List[MetadataWriteRequest] = []
 
-    # Phase 2: Batch validate and rebuild
-    corrupted_files = batch_validate_exif(file_paths)
-    if corrupted_files:
-        batch_rebuild_exif(list(corrupted_files))
+    for (
+        file_path,
+        media_data,
+        _album_name,
+        export_username,
+        content_hash,
+        original_filename,
+    ) in file_info:
+        # Build datetime tags (ISO format) using canonical timestamp
+        datetime_tags = build_datetime_tags(media_data.get("canonical_timestamp"))
 
-    # Phase 3: Batch read metadata, then batch write
-    existing_metadata_map = batch_read_existing_metadata(file_paths)
-    batch_write_metadata_google_photos(file_info, existing_metadata_map)
+        # Build GPS data
+        gps: Optional[GPSData] = None
+        gps_data = media_data.get("gps", {})
+        latitude = gps_data.get("latitude", 0.0)
+        longitude = gps_data.get("longitude", 0.0)
+        altitude = gps_data.get("altitude", 0.0)
 
-    # Phase 4: Update timestamps and compile results
-    results = []
-    for output_path, media_data, _, _ in file_info:
-        # Google Photos uses ISO 8601 format: "2018-01-10T00:30:37Z"
-        timestamp_str = media_data.get("capture_timestamp")
-        if timestamp_str:
-            update_file_timestamps(output_path, timestamp_str, "%Y-%m-%dT%H:%M:%S")
-        exif_rebuilt = output_path in corrupted_files
-        results.append((True, False, exif_rebuilt))
+        if latitude != 0.0 or longitude != 0.0:
+            gps = GPSData(
+                latitude=float(latitude),
+                longitude=float(longitude),
+                altitude=float(altitude) if altitude != 0.0 else None,
+            )
 
-    # Add failed results for files that didn't get copied
-    while len(results) < len(batch_args):
-        results.append((False, True, False))
+        # Build description using unified format
+        entry = SourceEntry(
+            processor=PLATFORM_GOOGLE,
+            username=export_username,
+            service=SERVICE_PHOTOS,
+        )
+        default_description = build_description(entry)
 
-    return results
+        requests.append(
+            MetadataWriteRequest(
+                file_path=file_path,
+                arg_preamble=PREAMBLE_WITH_IGNORE_ERRORS,
+                datetime_tags=datetime_tags,
+                gps=gps,
+                description=DescriptionWriteSpec(
+                    default_description=default_description,
+                ),
+                processor_name="google_photos",
+                content_hash=content_hash,
+                original_filename=original_filename,
+            )
+        )
+
+    return requests
 
 
 def process_logic(
     input_dir,
     output_dir="final_googlephotos",
-    temp_dir="../pre",
-    verbose=False,
-    workers=None,
-):
-    """Core processing logic for Google Photos exports
+    threads=None,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Core processing logic for Google Photos exports.
 
-    Args:
-        input_dir: Input directory (raw export or preprocessed)
-        output_dir: Output directory for processed files
-        temp_dir: Directory for temporary preprocessing files
-        verbose: Enable verbose logging
-        workers: Number of parallel workers (None = auto-detect)
+    Expects input_dir to be preprocessed (via memoria.py preprocessing phase
+    or by calling GooglePhotosProcessor.preprocess() directly).
+
+    Returns:
+        True if processing succeeded, False otherwise.
     """
-    # Logging is configured by the main process
-    # Verbose mode enables detailed logging to file
-
     # Check for exiftool
-    if not check_exiftool():
-        print_exiftool_error()
-        return
+    if not GooglePhotosProcessor.check_dependencies():
+        return False
 
-    logger.info("Google Photos Media Processor")
-    logger.info("=" * 50)
+    log.processor_start("Google Photos Media Processor")
 
-    # Check if input is already preprocessed
-    if is_preprocessed_directory(input_dir):
-        logger.info(f"Input directory is already preprocessed: {input_dir}")
-        _process_working_directory(input_dir, output_dir, workers)
-    else:
-        logger.info(f"Input directory is raw export: {input_dir}")
-        logger.info("Running preprocessing...")
+    # Require preprocessed input
+    # Google Photos uses new format (source_path in metadata), so only check for metadata.json
+    input_path = Path(input_dir)
+    metadata_file = input_path / "metadata.json"
+    if not metadata_file.exists():
+        logger.error(
+            "Input directory is not preprocessed: %s. "
+            "Call preprocess() first or run via memoria.py.",
+            input_dir,
+        )
+        return False
 
-        # Use context manager for temp directory with automatic cleanup
-        with temp_processing_directory(temp_dir, "gphotos") as temp_dir_path:
-            logger.info(f"Preprocessing to: {temp_dir_path}")
-
-            # Run preprocessing with final output directory for failure tracking
-            final_output_path = Path(output_dir)
-            preprocessor = GooglePhotosPreprocessor(
-                export_path=Path(input_dir),
-                output_dir=temp_dir_path,
-                workers=workers,
-                final_output_dir=final_output_path,
-            )
-            preprocessor.process()
-
-            logger.info(f"Preprocessing complete. Using: {temp_dir_path}")
-            _process_working_directory(str(temp_dir_path), output_dir, workers)
+    log.already_preprocessed(input_dir)
+    return _process_working_directory(input_dir, output_dir, threads, dedup_manifest)
 
 
-def _process_working_directory(working_dir, output_dir, workers):
-    """Process a working directory (preprocessed export)
+def _process_working_directory(
+    working_dir,
+    output_dir,
+    threads,
+    dedup_manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Process a working directory (preprocessed export).
 
-    Args:
-        working_dir: Path to preprocessed directory with metadata.json and media/
-        output_dir: Output directory for processed files
-        workers: Number of parallel workers
+    Returns:
+        True if processing succeeded, False otherwise.
     """
     # Configuration
     metadata_file = os.path.join(working_dir, "metadata.json")
-    media_dir = os.path.join(working_dir, "media")
 
     # Check for metadata file (should exist after preprocessing or if already preprocessed)
     if not os.path.exists(metadata_file):
-        logger.error(f"Metadata file not found: {metadata_file}")
-        return
-
-    # Check for media directory
-    if not os.path.exists(media_dir):
-        logger.error(f"Media directory not found: {media_dir}")
-        return
+        log.file_not_found(metadata_file, "Metadata file")
+        return False
 
     # Load metadata
-    logger.info(f"Loading metadata from {metadata_file}...")
-    with open(metadata_file, "r", encoding="utf-8") as f:
-        metadata_json = json.load(f)
+    log.loading_metadata(metadata_file)
+    metadata_json = GooglePhotosProcessor.load_metadata(
+        Path(metadata_file), validate=True, require_source_paths=True
+    )
 
     export_info = metadata_json.get("export_info", {})
     media_files = metadata_json.get("media_files", [])
@@ -353,155 +393,214 @@ def _process_working_directory(working_dir, output_dir, workers):
     # Count total media files
     total_media_files = len(media_files)
 
-    print(f"Found {total_media_files} media files to process")
-    logger.info(f"Found {total_media_files} media files to process")
+    log.found_files(total_media_files, "media")
 
-    # Extract export username from export_name
-    # Pattern: "google-{username}-{date}" (date can be YYYYMMDD or YYYY-MM-DD)
-    export_name = export_info.get("export_name", "")
-    export_username = extract_username_from_export_dir(export_name, "google")
+    # Filter out secondary files based on dedup manifest (using hash-based lookup)
+    skipped_secondary_files = []
+    if dedup_manifest:
+        original_count = len(media_files)
+        filtered_media_files = []
+        for media_data in media_files:
+            media_file = media_data.get("filename")
+            if media_file:
+                source_path = media_data.get("source_path", "")
+                content_hash = media_data.get("content_hash")
+                if GooglePhotosProcessor.should_skip_for_dedup(
+                    dedup_manifest, content_hash, "Google Photos", source_path
+                ):
+                    skipped_secondary_files.append(source_path)
+                else:
+                    filtered_media_files.append(media_data)
+        media_files = filtered_media_files
+        skipped_count = original_count - len(media_files)
+        log.skipped_secondary(skipped_count)
 
-    logger.info(f"Export username: {export_username}")
+    # Extract export username from validated export_info
+    export_username = export_info.get("export_username")
+    log.export_username(export_username)
+
+    # Initialize failure tracker for this export
+    failure_tracker = FailureTracker(
+        processor_name="Google Photos",
+        export_directory=str(working_dir),
+    )
+
+    # Check for no media files (export-level soft-fail)
+    if not media_files:
+        return GooglePhotosProcessor.finish_without_media(
+            "Google Photos",
+            Path(output_dir),
+            failure_tracker,
+            dedup_manifest,
+            skipped_secondary_files,
+        )
 
     # Create output directory
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
-    # Determine number of workers
-    num_workers = workers if workers is not None else default_worker_count()
-    logger.debug(f"Using {num_workers} parallel workers")
+    # Determine number of threads
+    num_threads = threads if threads is not None else default_thread_count()
+    log.using_threads(num_threads)
 
     # Pre-generate all output filenames to avoid race conditions
-    logger.debug("Pre-generating filenames...")
+    log.generating_filenames()
 
-    # First pass: Analyze all files to determine duplicates and group live photos
-    # Map: base_filename -> list of (media_data, file_ext)
-    base_filename_map = {}
-    # Map: live_photo_group_key -> list of (media_data, file_ext, base_filename)
-    live_photo_groups = {}
+    # First pass: find Live Photo pairs, whose still and video share one name
+    live_photo_partners = pair_live_photos(media_files)
 
-    for media_data in media_files:
+    # Second pass: Generate filenames using FilenameGenerator
+    # Enable content hash suffix for cross-process uniqueness when in dedup mode
+    filename_gen = FilenameGenerator(
+        "google",
+        export_username,
+        service="photos",
+        include_content_hash=(dedup_manifest is not None),
+    )
+    live_photo_bases: Dict[int, str] = {}  # id(media_data) -> name from its partner
+
+    processing_tasks = []
+    missing_source_path = 0
+    missing_examples: list[str] = []
+
+    for media_data in progress_bar(
+        media_files,
+        PHASE_PROCESS,
+        "Preparing tasks",
+        total=len(media_files),
+    ):
         media_file = media_data.get("filename")
 
         if not media_file:
             logger.warning("Skipping media file without filename")
             continue
 
-        # Get file extension
         file_ext = os.path.splitext(media_file)[1].lower()
-
-        # Generate base filename
-        base_filename = generate_base_filename(media_data, export_username)
-
-        # Track all files with this base filename
-        if base_filename not in base_filename_map:
-            base_filename_map[base_filename] = []
-        base_filename_map[base_filename].append((media_data, file_ext))
-
-        # Group live photos together
-        live_photo_key = get_live_photo_group_key(media_data)
-        if live_photo_key not in live_photo_groups:
-            live_photo_groups[live_photo_key] = []
-        live_photo_groups[live_photo_key].append((media_data, file_ext, base_filename))
-
-    # Second pass: Generate filenames with sequences only where needed
-    # Map: base_filename -> current sequence number for that base
-    sequence_counters = {}
-    # Track which live photo groups have been assigned sequences
-    live_photo_sequences = {}
-
-    processing_tasks = []
-
-    for media_data in media_files:
-        media_file = media_data.get("filename")
-
-        if not media_file:
+        content_hash = media_data.get("content_hash")
+        canonical_ts = get_canonical_timestamp(
+            dedup_manifest, content_hash, media_data.get("capture_timestamp")
+        )
+        if GooglePhotosProcessor.track_missing_timestamp(
+            failure_tracker, media_data.get("source_path") or media_file, canonical_ts
+        ):
             continue
+        media_data["canonical_timestamp"] = canonical_ts
 
-        # Get file extension
-        file_ext = os.path.splitext(media_file)[1].lower()
-
-        # Generate base filename
-        base_filename = generate_base_filename(media_data, export_username)
-
-        # Check if this file is part of a live photo group
-        live_photo_key = get_live_photo_group_key(media_data)
-
-        # Determine if we need a sequence number
-        files_with_same_base = base_filename_map[base_filename]
-        needs_sequence = len(files_with_same_base) > 1
-
-        # For live photos, all files in the group should get the same sequence
-        if live_photo_key in live_photo_sequences:
-            # This live photo group already has a sequence assigned
-            sequence = live_photo_sequences[live_photo_key]
-        elif needs_sequence:
-            # Initialize or increment sequence for this base filename
-            if base_filename not in sequence_counters:
-                sequence_counters[base_filename] = 0
-            sequence_counters[base_filename] += 1
-            sequence = sequence_counters[base_filename]
-
-            # If this is a live photo, record the sequence for all files in the group
-            live_photo_group = live_photo_groups[live_photo_key]
-            if len(live_photo_group) > 1:
-                live_photo_sequences[live_photo_key] = sequence
-        else:
-            sequence = None
-
-        # Generate final filename
-        if sequence is not None:
-            output_filename = f"{base_filename}_{sequence}{file_ext}"
-        else:
-            output_filename = f"{base_filename}{file_ext}"
+        base = live_photo_bases.get(id(media_data))
+        if base is None:
+            partner = live_photo_partners.get(id(media_data))
+            extensions = [file_ext]
+            if partner is not None:
+                extensions.append(os.path.splitext(partner["filename"])[1].lower())
+            base = filename_gen.generate_base(
+                canonical_ts, extensions, content_hash=content_hash
+            )
+            if partner is not None:
+                live_photo_bases[id(partner)] = base
+        output_filename = f"{base}{file_ext}"
 
         # Get primary album name for metadata (use first album in list)
         albums_list = media_data.get("albums", [])
         album_name = albums_list[0] if albums_list else "unknown"
 
-        # Create task tuple for worker
+        # Get source path from metadata
+        full_source_path = media_data.get("source_path")
+        if not full_source_path:
+            missing_source_path += 1
+            if len(missing_examples) < 5:
+                missing_examples.append(media_file or "unknown")
+            continue
+        source_path = os.path.dirname(full_source_path)
+        source_file = os.path.basename(full_source_path)
+
+        # content_hash already retrieved above for filename generation
+
+        # Get original filename for XMP:PreservedFileName embedding
+        # Prefer original_filename from metadata, fall back to source file basename
+        original_filename = media_data.get("original_filename") or source_file
+
+        # Create task for shared worker (include content_hash and original_filename for EXIF)
         processing_tasks.append(
-            (
-                media_file,
-                media_data,
-                album_name,
-                output_filename,
-                media_dir,
-                output_dir,
-                export_username,
+            MediaCopyTask(
+                source_path=full_source_path,
+                dest_path=os.path.join(output_dir, output_filename),
+                info_rest=(
+                    media_data,
+                    album_name,
+                    export_username,
+                    content_hash,
+                    original_filename,
+                ),
+                timestamp_str=media_data.get("capture_timestamp"),
             )
         )
 
-    # Process media files in parallel
-    print(f"\nProcessing media files to {output_dir}/")
-    logger.info("=" * 50)
+    if missing_source_path > 0:
+        logger.info(
+            "Missing source_path for %d files (e.g. %s)",
+            missing_source_path,
+            ", ".join(missing_examples),
+        )
 
-    # Use shared batch processing utility
-    results = process_batches_parallel(
+    # Process media files in parallel
+    log.processing_start(output_dir)
+
+    # Use shared batch processing utility (copy files only)
+    results = process_batches_threaded(
         tasks=processing_tasks,
-        worker_fn=process_media_batch,
-        num_workers=num_workers,
+        worker_fn=ProcessorBase.process_media_copy_batch,
+        num_threads=num_threads,
         batch_size=100,
-        description="Creating files",
+        description="Copying files",
     )
 
-    # Aggregate results
-    success_count = 0
-    failed_count = 0
-    exif_rebuilt_count = 0
+    # Collect successful files for EXIF processing
+    collected = GooglePhotosProcessor.collect_processing_results(results)
 
-    for success, failed, exif_rebuilt in results:
-        if success:
-            success_count += 1
-        if failed:
-            failed_count += 1
-        if exif_rebuilt:
-            exif_rebuilt_count += 1
+    log.copied_files(collected.success_count, collected.failed_count)
+
+    # Correct file extensions and batch process EXIF metadata
+    exif_rebuilt_count = 0
+    if collected.file_paths:
+        log.exif_batch_start()
+
+        # Build metadata lookup for failure tracking
+        file_info_map = {info[0]: info for info in collected.file_info}
+
+        def metadata_for_file(file_path: str) -> Optional[dict]:
+            info = file_info_map.get(file_path)
+            return info[1] if info else None  # info[1] is media_data
+
+        _, _, exif_rebuilt_count = GooglePhotosProcessor.finalize_files(
+            collected.file_paths,
+            collected.file_info,
+            _build_metadata_requests,
+            dedup_manifest,
+            path_index=0,
+            failure_tracker=failure_tracker,
+            metadata_for_file=metadata_for_file,
+        )
+
+        log.exif_written(len(collected.file_info))
+
+    # Handle failures - move failed outputs and generate report
+    failure_tracker.handle_failures(Path(output_dir))
+
+    # Save dedup references for skipped secondary files
+    if dedup_manifest and skipped_secondary_files:
+        save_dedup_metadata(
+            manifest=dedup_manifest,
+            skipped_files=skipped_secondary_files,
+            processor_name="Google Photos",
+            output_dir=Path(output_dir),
+        )
 
     # Print summary using shared utility
     print_processing_summary(
-        success=success_count,
-        failed=failed_count,
+        success=collected.success_count,
+        failed=collected.failed_count,
         total=len(processing_tasks),
         output_dir=output_dir,
         extra_stats={"EXIF structures rebuilt": exif_rebuilt_count},
     )
+
+    return True

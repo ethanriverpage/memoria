@@ -1,0 +1,11 @@
+# System tools are also required: exiftool, ffmpeg and libmagic (see README.md)
+beautifulsoup4>=4.12
+perception>=0.8
+pillow>=10.0
+pillow-heif>=0.16
+python-dotenv>=1.0
+python-magic>=0.4.27
+requests>=2.31
+rich>=13.0
+tqdm>=4.66
+xxhash>=3.0.0

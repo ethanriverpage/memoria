@@ -40,6 +40,8 @@ wheels/
 htmlcov/
 .tox/
 .ruff_cache/
+.hypothesis/
+AGENTS.md
 
 # Virtual environments
 .venv/
@@ -128,6 +130,9 @@ processed/**/*.csv
 
 # Large data files
 *.txt
+!requirements*.txt
+!tests/fixtures/**/*.txt
+!fixtures/exports/**/*.txt
 
 # Temporary files
 tmp/
@@ -142,3 +147,9 @@ internal/
 github-issues.md
 
 final_*
+
+POTENTIAL_REFACTORS.md
+
+dedup.db
+dedup.db-shm
+dedup.db-wal

@@ -1,0 +1,9 @@
+{
+  "id": "563513131010909186",
+  "type": "GUILD_TEXT",
+  "name": "show-off",
+  "guild": {
+    "id": "596490426780396455",
+    "name": "Homelab Corner"
+  }
+}

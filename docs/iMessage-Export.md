@@ -14,7 +14,8 @@ This guide covers processing iMessage exports from Mac and iPhone backups.
 8. [Embedded Metadata](#embedded-metadata)
 9. [Deduplication](#deduplication)
 10. [Live Photos](#live-photos)
-11. [Troubleshooting](#troubleshooting)
+11. [Placeholder Attachments](#placeholder-attachments)
+12. [Troubleshooting](#troubleshooting)
 
 ## Overview
 
@@ -393,9 +394,20 @@ Live Photos are Apple's format combining a still image (HEIC) with a short video
 
 ### How Memoria Handles Them
 
-1. **Detection**: Looks for `lp_image.HEIC` files with corresponding `lp_image.MOV` sidecars
-2. **Processing**: Both files are processed with linked metadata
-3. **Marking**: Video components are marked with `is_live_photo_video: true`
+1. **Detection**: Looks for `lp_image.*` files (HEIC or JPEG) with corresponding `lp_image.MOV` sidecars
+2. **Pairing**: A stable pairing key (derived from the attachment directory path) links the still image and video component. This key persists through preprocessing and survives cross-export deduplication, ensuring the pair stays linked even when multiple exports are consolidated.
+3. **Processing**: Both files are processed with linked metadata. The video component reuses the still image's generated base filename.
+4. **Marking**: Video components are marked with `is_live_photo_video: true` and both components share `live_photo_pair_keys` for pairing.
+
+### Cross-Export Pairing
+
+When processing multiple iMessage exports, cross-export deduplication may determine that the best quality HEIC is in one export while the MOV is in another. To handle this:
+
+- During preprocessing, the HEIC's content hash is stored as `live_photo_image_hash` in both the HEIC and MOV metadata
+- If the local HEIC is skipped (as a secondary duplicate), the processor looks up the HEIC hash in the dedup manifest to find the canonical timestamp
+- The MOV then generates a matching base filename to pair with the HEIC output from the other export
+
+This ensures Live Photo pairs stay correctly named even when their components are processed by different exports.
 
 ### Output
 
@@ -405,6 +417,58 @@ Both components are copied:
 - `imessage-mac-contact-20231015.mov` (video component)
 
 The EXIF description for the video includes `[Live Photo Video]` marker.
+
+---
+
+## Placeholder Attachments
+
+### What Are Placeholder Attachments?
+
+When iCloud "Optimize Storage" is enabled on a Mac or iPhone, the device may not download the full content of large attachments (especially videos). Instead, it keeps a **placeholder blob** on disk that appears to be a MOV/MP4 file but actually contains:
+
+- Encrypted or incomplete data
+- No valid video container structure (missing `ftyp` and `moov` atoms)
+- High-entropy binary data that cannot be played or processed
+
+These placeholders exist in the iMessage database with valid metadata (timestamp, sender, conversation), but the actual media content was never fully downloaded from iCloud.
+
+### How Memoria Detects Them
+
+Memoria uses a two-stage detection strategy:
+
+1. **Fast header check**: Scan the first 64KB for the `ftyp` atom (a required marker in MOV/MP4 containers). If missing, the file is suspicious.
+
+2. **Authoritative ffprobe check**: For suspicious files, run `ffprobe` to confirm. If ffprobe fails with "moov atom not found" or similar errors, the file is confirmed as a placeholder.
+
+This approach is fast (header check takes <1ms per file) and accurate (ffprobe confirms edge cases).
+
+### How Memoria Handles Them
+
+Placeholder attachments are treated as **orphaned metadata** (database entry exists but media payload is missing):
+
+- The file is **skipped** during preprocessing (not included in `metadata.json`)
+- The metadata is **recorded** in `issues/failed-matching/metadata/` via FailureTracker
+- The reason is logged as "Placeholder attachment (iCloud incomplete download)"
+
+### Recovering Placeholder Content
+
+To recover the actual media content:
+
+1. **On Mac**: Open Messages.app, find the conversation, and click on the attachment to trigger a download from iCloud
+2. **On iPhone**: Open the Messages app and tap on attachments to download them
+3. **Re-export**: After downloading, create a new iMessage export
+
+Alternatively, you can check if the same media exists in other exports (e.g., from the sender's device or a different backup).
+
+### Statistics
+
+When placeholders are detected during preprocessing, you'll see a log message like:
+
+```
+Detected 967 placeholder attachments (iCloud incomplete downloads)
+```
+
+These are also included in the failure report under `issues/failed-matching/metadata/`.
 
 ---
 
@@ -464,6 +528,12 @@ The iMessage database only includes:
 
 Deleted messages and attachments cannot be recovered.
 
+### "moov atom not found" errors in logs
+
+This error indicates placeholder attachments from iCloud "Optimize Storage". The video files exist on disk but contain incomplete/encrypted data instead of actual video content.
+
+**Solution**: See [Placeholder Attachments](#placeholder-attachments) for details. These files are automatically detected and tracked as orphaned metadata. To recover the actual content, open Messages.app and download the attachments from iCloud before re-exporting.
+
 ---
 
 ## Immich Albums
@@ -486,5 +556,156 @@ See [Immich Upload](Immich-Upload) for configuration options.
 - [Getting Started](Getting-Started) - Initial setup guide
 - [Usage](Usage) - Detailed usage options
 - [Immich Upload](Immich-Upload) - Immich upload configuration
-- [iMessage Schema](iMessage-Schema) - Technical database schema details
 - [vCard Schema](vCard-Schema) - Contact file format details
+
+---
+
+## Technical Reference: Database Schema
+
+This section describes the iMessage database schema relevant to media extraction.
+
+### Export Sources
+
+iMessage data can be obtained from two sources:
+
+1. **Mac Export** (`mac-*` prefix): Direct copy of `~/Library/Messages/` from a Mac
+2. **iPhone Export** (`iph*` prefix): Extracted from an iTunes/Finder backup of an iPhone
+
+Both sources use the same SQLite database schema.
+
+### Database Tables Overview
+
+| Table | Description |
+|-------|-------------|
+| `message` | All messages with content, timestamps, and metadata |
+| `chat` | Conversations (both 1:1 and group chats) |
+| `handle` | Contact identifiers (phone numbers, emails, Apple IDs) |
+| `attachment` | Attachment metadata (files stored on disk) |
+| `chat_message_join` | Links messages to conversations |
+| `chat_handle_join` | Links participants to conversations |
+| `message_attachment_join` | Links attachments to messages |
+
+### Schema: message Table
+
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `ROWID` | INTEGER | Primary key | `12345` |
+| `guid` | TEXT | Globally unique identifier | `"A4243054-B1A8-..."` |
+| `text` | TEXT | Plain text content | `"Hello!"` |
+| `attributedBody` | BLOB | Rich text content (NSAttributedString) | `(binary)` |
+| `handle_id` | INTEGER | Foreign key to `handle` table | `42` |
+| `date` | INTEGER | Timestamp in Apple Cocoa format (nanoseconds since 2001-01-01) | `731540048638000000` |
+| `is_from_me` | INTEGER | 1 if sent by device owner, 0 if received | `1` or `0` |
+| `cache_has_attachments` | INTEGER | Whether message has attachments | `1` or `0` |
+
+### Schema: chat Table
+
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `ROWID` | INTEGER | Primary key | `1` |
+| `guid` | TEXT | Globally unique identifier | `"iMessage;+;chat516..."` |
+| `style` | INTEGER | Chat style (43=group, 45=1:1) | `43` or `45` |
+| `chat_identifier` | TEXT | Identifier for the chat | `"+14155551234"` |
+| `display_name` | TEXT | User-set display name | `"Family Chat"` or `NULL` |
+
+### Schema: attachment Table
+
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `ROWID` | INTEGER | Primary key | `1` |
+| `guid` | TEXT | Unique identifier | `"at_0_5D60152C-..."` |
+| `filename` | TEXT | Path to file on disk | `"~/Library/Messages/Attachments/..."` |
+| `uti` | TEXT | Uniform Type Identifier | `"public.heic"`, `"public.jpeg"` |
+| `mime_type` | TEXT | MIME type | `"image/heic"` |
+| `transfer_state` | INTEGER | Download/upload state (5=complete) | `5` |
+| `transfer_name` | TEXT | Original filename | `"IMG_0926.HEIC"` |
+| `total_bytes` | INTEGER | File size in bytes | `148605` |
+
+**Note on `transfer_state`**: A value of 5 indicates the attachment transfer is "complete" according to the database. However, when iCloud "Optimize Storage" is enabled, the file on disk may be a placeholder blob rather than the actual media content. These placeholders pass database checks but fail container validation (see [Placeholder Attachments](#placeholder-attachments)).
+
+### Attachment Path Structure
+
+Attachments are stored in a hashed directory structure:
+
+```text
+~/Library/Messages/Attachments/
+├── 4f/
+│   └── 15/
+│       └── D7CEBAED-9844-4B25-B841-F7748EA3BCAD/
+│           └── IMG_4911.heic
+└── ...
+```
+
+### Common File Types
+
+| UTI | MIME Type | Description |
+|-----|-----------|-------------|
+| `public.heic` | `image/heic` | HEIC photos (default iPhone format) |
+| `public.jpeg` | `image/jpeg` | JPEG photos |
+| `com.apple.quicktime-movie` | `video/quicktime` | MOV videos |
+| `public.mpeg-4` | `video/mp4` | MP4 videos |
+| `com.apple.coreaudio-format` | `audio/x-caf` | Voice messages (CAF) |
+
+### Live Photos
+
+Live Photos are stored as paired files in the same attachment directory:
+
+```text
+~/Library/Messages/Attachments/.../
+├── lp_image.HEIC    # Still image (tracked in database)
+└── lp_image.MOV     # Video component (NOT in database)
+```
+
+**Important:** The MOV video component is **not tracked in the database**. Processors must scan the filesystem for `lp_image.MOV` alongside `lp_image.HEIC` files.
+
+### Timestamp Conversion
+
+iMessage uses Apple Cocoa timestamps (nanoseconds since 2001-01-01 00:00:00 UTC).
+
+```python
+APPLE_EPOCH_OFFSET = 978307200
+
+def convert_timestamp(apple_timestamp: int) -> datetime:
+    """Convert Apple Cocoa timestamp to Python datetime."""
+    unix_timestamp = (apple_timestamp / 1_000_000_000) + APPLE_EPOCH_OFFSET
+    return datetime.fromtimestamp(unix_timestamp)
+```
+
+### Decoding attributedBody
+
+Starting with macOS Ventura (13.0) and iOS 16, message content is often stored in `attributedBody` (NSTypedStream format) rather than the `text` column.
+
+**Impact:**
+
+- Mac exports (macOS Ventura+): ~99% of messages have NULL `text`
+- iPhone exports: ~15-20% may need `attributedBody` extraction
+
+The blob has a `\x04\x0bstreamtyped` header. Text is located after the `\x01+` marker with a length prefix.
+
+### Example Query: Extract Attachments with Metadata
+
+```sql
+SELECT 
+    a.filename,
+    a.mime_type,
+    a.transfer_name as original_filename,
+    datetime(m.date/1000000000.0 + 978307200, 'unixepoch') as message_date,
+    c.display_name as chat_name,
+    h.id as sender_id
+FROM attachment a
+JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
+JOIN message m ON maj.message_id = m.ROWID
+JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
+JOIN chat c ON cmj.chat_id = c.ROWID
+LEFT JOIN handle h ON m.handle_id = h.ROWID
+WHERE a.filename IS NOT NULL
+  AND a.transfer_state = 5
+ORDER BY m.date;
+```
+
+### Platform-Specific Notes
+
+- **Mac export**: Paths reference `~/Library/Messages/Attachments/...`
+- **iPhone export**: Paths reference `~/Library/SMS/Attachments/...`
+- **Group chats**: `chat.style = 43`; Direct messages: `chat.style = 45`
+- **Live Photos**: Video component not in database; must scan filesystem

@@ -11,7 +11,7 @@ This module provides:
 import shutil
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Type
+from typing import Dict, Generator, List, Optional, Type
 
 import pytest
 
@@ -21,11 +21,29 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from processors.base import ProcessorBase  # noqa: E402
 from processors.registry import ProcessorRegistry  # noqa: E402
+from common.output.logging import set_logs_dir  # noqa: E402
 
 
 # ============================================================================
 # Session-scoped fixtures - created once per test session
 # ============================================================================
+
+
+@pytest.fixture(scope="session", autouse=True)
+def redirect_logs_to_temp(tmp_path_factory) -> Generator[Path, None, None]:
+    """Redirect all log file output to a temp directory during tests.
+
+    This prevents pytest from polluting the regular logs folder with
+    test-generated log files. The logs are written to a session-scoped
+    temp directory that is automatically cleaned up after tests complete.
+
+    This fixture runs automatically for all test sessions.
+    """
+    logs_dir = tmp_path_factory.mktemp("test_logs")
+    set_logs_dir(logs_dir)
+    yield logs_dir
+    # Reset to default after tests complete
+    set_logs_dir(None)
 
 
 @pytest.fixture(scope="session")
@@ -48,6 +66,7 @@ def test_exports_dir(tmp_path_factory) -> Path:
 def processor_registry() -> ProcessorRegistry:
     """Create and populate a processor registry with all available processors."""
     from importlib import import_module
+    from processors.base import ProcessorBase
 
     registry = ProcessorRegistry()
     processors_dir = PROJECT_ROOT / "processors"
@@ -58,9 +77,16 @@ def processor_registry() -> ProcessorRegistry:
             module_name = f"processors.{pkg}.processor"
             try:
                 module = import_module(module_name)
-                if hasattr(module, "get_processor"):
-                    processor = module.get_processor()
-                    registry.register(processor)
+                # Find the processor class (subclass of ProcessorBase) in the module
+                for name, obj in vars(module).items():
+                    if (
+                        isinstance(obj, type)
+                        and issubclass(obj, ProcessorBase)
+                        and obj is not ProcessorBase
+                        and not name.startswith("_")
+                    ):
+                        registry.register(obj)
+                        break
             except ImportError:
                 pass  # Skip processors that fail to import
 
@@ -102,78 +128,109 @@ def temp_export_dir(tmp_path) -> Path:
 @pytest.fixture
 def google_photos_export(temp_export_dir) -> Path:
     """Create a minimal Google Photos export."""
-    from tests.fixtures.generators import create_google_photos_export
-    return create_google_photos_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("google_photos", "takeout_basic", temp_export_dir)
 
 
 @pytest.fixture
 def google_chat_export(temp_export_dir) -> Path:
     """Create a minimal Google Chat export."""
-    from tests.fixtures.generators import create_google_chat_export
-    return create_google_chat_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("google_chat", "groups_and_users", temp_export_dir)
 
 
 @pytest.fixture
 def google_voice_export(temp_export_dir) -> Path:
     """Create a minimal Google Voice export."""
-    from tests.fixtures.generators import create_google_voice_export
-    return create_google_voice_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("google_voice", "takeout_calls_basic", temp_export_dir)
 
 
 @pytest.fixture
 def snapchat_memories_export(temp_export_dir) -> Path:
     """Create a minimal Snapchat Memories export."""
-    from tests.fixtures.generators import create_snapchat_memories_export
-    return create_snapchat_memories_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("snapchat_memories", "memories_basic", temp_export_dir)
 
 
 @pytest.fixture
 def snapchat_messages_export(temp_export_dir) -> Path:
     """Create a minimal Snapchat Messages export."""
-    from tests.fixtures.generators import create_snapchat_messages_export
-    return create_snapchat_messages_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture(
+        "snapchat_messages", "raw_conversation_id_map", temp_export_dir
+    )
 
 
 @pytest.fixture
 def instagram_messages_export(temp_export_dir) -> Path:
     """Create a minimal Instagram Messages export."""
-    from tests.fixtures.generators import create_instagram_messages_export
-    return create_instagram_messages_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture(
+        "instagram_messages", "current_format_doc_html", temp_export_dir
+    )
 
 
 @pytest.fixture
 def instagram_public_export(temp_export_dir) -> Path:
     """Create a minimal Instagram Public Media export."""
-    from tests.fixtures.generators import create_instagram_public_export
-    return create_instagram_public_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture(
+        "instagram_public", "posts_and_archived_posts", temp_export_dir
+    )
 
 
 @pytest.fixture
-def instagram_old_export(temp_export_dir) -> Path:
-    """Create a minimal Instagram Old Format export."""
-    from tests.fixtures.generators import create_instagram_old_export
-    return create_instagram_old_export(temp_export_dir)
+def instaloader_export(temp_export_dir) -> Path:
+    """Create a minimal Instaloader scrape data export.
+
+    Note: Instaloader exports are now processed by the unified Instagram Public Media processor.
+    """
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("instaloader", "basic_with_json_xz", temp_export_dir)
 
 
 @pytest.fixture
 def discord_export(temp_export_dir) -> Path:
     """Create a minimal Discord export."""
-    from tests.fixtures.generators import create_discord_export
-    return create_discord_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("discord", "raw_minimal", temp_export_dir)
 
 
 @pytest.fixture
 def imessage_mac_export(temp_export_dir) -> Path:
     """Create a minimal iMessage Mac export."""
-    from tests.fixtures.generators import create_imessage_mac_export
-    return create_imessage_mac_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("imessage", "mac_basic", temp_export_dir)
 
 
 @pytest.fixture
 def imessage_iphone_export(temp_export_dir) -> Path:
     """Create a minimal iMessage iPhone export."""
-    from tests.fixtures.generators import create_imessage_iphone_export
-    return create_imessage_iphone_export(temp_export_dir)
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("imessage", "iphone_basic", temp_export_dir)
+
+
+@pytest.fixture
+def imessage_imazing_export(temp_export_dir) -> Path:
+    """Create a minimal iMazing-format iMessage export.
+
+    Note: iMazing exports are now processed by the unified iMessage processor.
+    """
+    from tests.fixtures.export_tree import copy_export_fixture
+
+    return copy_export_fixture("imessage_imazing", "basic_device_info", temp_export_dir)
 
 
 # ============================================================================
@@ -185,6 +242,7 @@ def imessage_iphone_export(temp_export_dir) -> Path:
 def google_photos_processor() -> Type[ProcessorBase]:
     """Return the Google Photos processor class."""
     from processors.google_photos.processor import GooglePhotosProcessor
+
     return GooglePhotosProcessor
 
 
@@ -192,6 +250,7 @@ def google_photos_processor() -> Type[ProcessorBase]:
 def google_chat_processor() -> Type[ProcessorBase]:
     """Return the Google Chat processor class."""
     from processors.google_chat.processor import GoogleChatProcessor
+
     return GoogleChatProcessor
 
 
@@ -199,6 +258,7 @@ def google_chat_processor() -> Type[ProcessorBase]:
 def google_voice_processor() -> Type[ProcessorBase]:
     """Return the Google Voice processor class."""
     from processors.google_voice.processor import GoogleVoiceProcessor
+
     return GoogleVoiceProcessor
 
 
@@ -206,6 +266,7 @@ def google_voice_processor() -> Type[ProcessorBase]:
 def snapchat_memories_processor() -> Type[ProcessorBase]:
     """Return the Snapchat Memories processor class."""
     from processors.snapchat_memories.processor import SnapchatMemoriesProcessor
+
     return SnapchatMemoriesProcessor
 
 
@@ -213,6 +274,7 @@ def snapchat_memories_processor() -> Type[ProcessorBase]:
 def snapchat_messages_processor() -> Type[ProcessorBase]:
     """Return the Snapchat Messages processor class."""
     from processors.snapchat_messages.processor import SnapchatMessagesProcessor
+
     return SnapchatMessagesProcessor
 
 
@@ -220,27 +282,25 @@ def snapchat_messages_processor() -> Type[ProcessorBase]:
 def instagram_messages_processor() -> Type[ProcessorBase]:
     """Return the Instagram Messages processor class."""
     from processors.instagram_messages.processor import InstagramMessagesProcessor
+
     return InstagramMessagesProcessor
 
 
 @pytest.fixture
 def instagram_public_processor() -> Type[ProcessorBase]:
     """Return the Instagram Public Media processor class."""
-    from processors.instagram_public_media.processor import InstagramPublicMediaProcessor
+    from processors.instagram_public_media.processor import (
+        InstagramPublicMediaProcessor,
+    )
+
     return InstagramPublicMediaProcessor
-
-
-@pytest.fixture
-def instagram_old_processor() -> Type[ProcessorBase]:
-    """Return the Instagram Old Format processor class."""
-    from processors.instagram_old_public_media.processor import OldInstagramPublicMediaProcessor
-    return OldInstagramPublicMediaProcessor
 
 
 @pytest.fixture
 def discord_processor() -> Type[ProcessorBase]:
     """Return the Discord processor class."""
     from processors.discord.processor import DiscordProcessor
+
     return DiscordProcessor
 
 
@@ -248,6 +308,7 @@ def discord_processor() -> Type[ProcessorBase]:
 def imessage_processor() -> Type[ProcessorBase]:
     """Return the iMessage processor class."""
     from processors.imessage.processor import IMessageProcessor
+
     return IMessageProcessor
 
 
@@ -318,14 +379,10 @@ def requires_exiftool():
     """Skip test if exiftool is not available."""
     try:
         import subprocess
-        result = subprocess.run(
-            ["exiftool", "-ver"],
-            capture_output=True,
-            text=True
-        )
+
+        result = subprocess.run(["exiftool", "-ver"], capture_output=True, text=True)
         return pytest.mark.skipif(
-            result.returncode != 0,
-            reason="exiftool not available"
+            result.returncode != 0, reason="exiftool not available"
         )
     except FileNotFoundError:
         return pytest.mark.skip(reason="exiftool not installed")
@@ -335,15 +392,9 @@ def requires_ffmpeg():
     """Skip test if ffmpeg is not available."""
     try:
         import subprocess
-        result = subprocess.run(
-            ["ffmpeg", "-version"],
-            capture_output=True,
-            text=True
-        )
-        return pytest.mark.skipif(
-            result.returncode != 0,
-            reason="ffmpeg not available"
-        )
+
+        result = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
+        return pytest.mark.skipif(result.returncode != 0, reason="ffmpeg not available")
     except FileNotFoundError:
         return pytest.mark.skip(reason="ffmpeg not installed")
 
@@ -383,7 +434,7 @@ def assert_directories_equal(
     dir1: Path,
     dir2: Path,
     compare_contents: bool = False,
-    ignore_patterns: Optional[List[str]] = None
+    ignore_patterns: Optional[List[str]] = None,
 ) -> None:
     """Assert that two directories have the same structure and optionally content.
 
@@ -434,13 +485,15 @@ def assert_directories_equal(
             path1 = files1[rel_path]
             path2 = files2[rel_path]
 
-            hash1 = hashlib.md5(path1.read_bytes()).hexdigest()
-            hash2 = hashlib.md5(path2.read_bytes()).hexdigest()
+            hash1 = hashlib.md5(path1.read_bytes(), usedforsecurity=False).hexdigest()
+            hash2 = hashlib.md5(path2.read_bytes(), usedforsecurity=False).hexdigest()
 
             assert hash1 == hash2, f"Content differs for {rel_path}"
 
 
-def count_files_recursive(directory: Path, extensions: Optional[List[str]] = None) -> int:
+def count_files_recursive(
+    directory: Path, extensions: Optional[List[str]] = None
+) -> int:
     """Count files in directory recursively, optionally filtering by extension.
 
     Args:
@@ -480,19 +533,36 @@ def get_file_sizes(directory: Path) -> Dict[str, int]:
 # ============================================================================
 
 
+def pytest_addoption(parser):
+    """Add custom command line options."""
+    parser.addoption(
+        "--run-full-pipeline",
+        action="store_true",
+        default=False,
+        help="Run full pipeline: sample, process, validate, cleanup",
+    )
+    parser.addoption(
+        "--keep-dataset",
+        action="store_true",
+        default=False,
+        help="Keep generated dataset after tests (only with --run-full-pipeline)",
+    )
+
+
 def pytest_configure(config):
     """Configure pytest with custom markers."""
     config.addinivalue_line(
         "markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')"
     )
     config.addinivalue_line(
-        "markers", "integration: marks tests requiring external tools (exiftool, ffmpeg)"
+        "markers",
+        "integration: marks tests requiring external tools (exiftool, ffmpeg)",
     )
 
 
 def pytest_sessionfinish(session, exitstatus):
     """Clean up test output directories after test session completes.
-    
+
     Removes final_* directories that are created as default output locations
     during processor tests.
     """
@@ -504,4 +574,3 @@ def pytest_sessionfinish(session, exitstatus):
                     shutil.rmtree(path)
                 except Exception:
                     pass  # Ignore errors during cleanup
-

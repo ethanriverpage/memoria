@@ -12,7 +12,7 @@ Yes, but re-processing will recreate all output files from scratch. If you only 
 
 ### Why is processing so slow?
 
-Large exports (10,000+ files) involve copying gigabytes of data and embedding metadata into each file using exiftool. This is inherently I/O and CPU intensive. Use `--workers N` to parallelize processing across multiple CPU cores for better performance.
+Large exports (10,000+ files) involve copying gigabytes of data and embedding metadata into each file using exiftool. This is inherently I/O and CPU intensive. Use `--threads N` to parallelize processing across multiple CPU cores for better performance.
 
 ### How do I know if processing is working?
 
@@ -38,16 +38,18 @@ By design, album folders are flattened into a single directory per username. Alb
 
 This prevents massive duplication - Google Photos exports often contain the same photo in multiple albums, resulting in 30-60% duplicate files.
 
-See: [Common Gotchas](Common-Gotchas.md#album-folders-are-not-preserved)
+See: [Common Gotchas](Common-Gotchas#album-folders-are-not-preserved)
 
 ### Why are some of my photos missing?
 
-They're not missing - they're deduplicated. When the same photo appears in multiple albums, Memoria keeps only one copy. Check the deduplication summary at the end of processing:
+They're not missing - they're deduplicated. When the same photo appears in multiple albums or conversations, Memoria keeps only one copy. Check the deduplication summary at the end of processing:
 
 - "Media files copied" shows unique files processed
 - "Deduplicated files (not copied)" shows duplicate instances skipped
 
-See: [Deduplication](Deduplication.md)
+Within-processor deduplication is built into the `PreprocessorBase` class and happens automatically during preprocessing. All metadata from duplicate occurrences is merged into the primary file.
+
+See: [Deduplication](Deduplication)
 
 ### Can I disable deduplication?
 
@@ -108,7 +110,7 @@ Memoria automatically detects and handles both formats.
 
 Export your contacts as a vCard file (`contacts.vcf`) and place it alongside your message exports. Memoria will parse the vCard and map phone numbers/emails to display names.
 
-See: [iMessage Export Guide](iMessage-Export.md#contacts-file)
+See: [iMessage Export](iMessage-Export#contacts-file)
 
 ### Can I process multiple iMessage exports together?
 
@@ -145,7 +147,7 @@ Discord preprocessing involves downloading attachments from the internet, which 
 - Your internet connection speed
 - Discord CDN response times
 
-Large exports with hundreds of attachments may take 30 minutes to several hours. Use `--workers N` to parallelize downloads and speed up the process.
+Large exports with hundreds of attachments may take 30 minutes to several hours. Use `--threads N` to parallelize downloads and speed up the process.
 
 ### What happens to non-media attachments?
 
@@ -204,7 +206,7 @@ Not yet. Snapchat provides a large HTML file with links to download each memory 
 
 Automation is planned but not yet implemented.
 
-See: [Snapchat Export Guide](Snapchat-Export.md)
+See: [Snapchat Export](Snapchat-Export)
 
 ### Why are overlays embedded instead of kept separate?
 
@@ -230,9 +232,14 @@ Snapchat exports provide media files and overlay files (PNG images with text/dra
 
 **How Memoria handles it**: The preprocessor reads and stores ALL timestamps before any file operations, ensuring accurate matching even after files are copied.
 
-### Why are some Snapchat messages in the "needs_matching" folder?
+### Why are some Snapchat messages in the "issues/needs_matching" folder?
 
-When a message contains multiple videos with multiple overlays all at the same timestamp, Memoria can't automatically determine which overlay belongs to which video. These ambiguous cases are saved to `needs_matching/` for manual review.
+When a message contains multiple videos with multiple overlays all at the same timestamp, Memoria can't automatically determine which overlay belongs to which video. These ambiguous cases are saved to `{output_dir}/issues/needs_matching/` for manual review.
+
+Each case folder contains:
+- `media/` - the video files
+- `overlays/` - the overlay images
+- `match_info.json` - metadata explaining the ambiguity
 
 For example: A message sent at 10:30:45 containing 2 videos and 2 overlays - all timestamped 10:30:45 - creates 4 possible pairings. Only manual review of the content can determine the correct matches.
 
@@ -244,7 +251,8 @@ This is relatively rare - most messages contain only 1 video or don't have overl
 
 No. Memoria automatically creates albums during upload using the naming scheme:
 
-- `Google Photos/{username}`
+- `Google/{username}/photos`
+- `Google/{username}/chat`
 - `iMessage/{device}`
 - `Instagram/{username}/messages`
 - `Snapchat/{username}/memories`
@@ -264,9 +272,34 @@ Yes. Immich has its own deduplication system based on content hashing. If you up
 
 ### Why are uploads so slow in parallel mode?
 
-This is intentional. When processing multiple exports in parallel (`--parallel-exports`), uploads happen sequentially to prevent network saturation and reduce server load. Processing continues in parallel, but uploads queue up one export at a time.
+This is intentional. When processing multiple exports in parallel (`--parallel`), uploads happen sequentially to prevent network saturation and reduce server load. Processing continues in parallel, but uploads queue up one export at a time.
 
-See: [Upload Queuing](Upload-Queuing.md)
+See: [Immich Upload](Immich-Upload)
+
+## Original Filename Tracking
+
+### Can I find the original filename of a processed file?
+
+Yes. The original source filename is embedded in the `XMP:PreservedFileName` metadata field. You can read it with:
+
+```bash
+exiftool -XMP:PreservedFileName your_file.jpg
+```
+
+For MKV files (Snapchat overlays), use:
+
+```bash
+ffprobe -show_entries format_tags=ORIGINAL_FILENAME your_file.mkv
+```
+
+### Why are original filenames preserved?
+
+Files are renamed during processing to timestamp-based names for consistency and organization. However, original filenames often contain useful context (e.g., `IMG_1234.jpg`, `Screenshot_2023-01-15`) that helps trace files back to their source. This information is now embedded in metadata for future reference.
+
+### Which formats support original filename embedding?
+
+- **Supported**: JPEG, PNG, GIF, WebP, HEIC, HEIF, TIFF, DNG, AVIF, MP4, MOV, AVI, M4V, MKV
+- **Not supported**: BMP, WebM (these formats have limited metadata capabilities)
 
 ## Timestamps and Dates
 
@@ -300,32 +333,32 @@ No. Memoria preserves original timestamps exactly as they appear in the export. 
 
 ## Performance
 
-### How many workers should I use?
+### How many threads should I use?
 
 The default is `CPU cores - 1`, which works well for most cases. If you have fast storage (NVMe SSD) and large exports, you can experiment with higher values, but avoid over-subscribing your CPU.
 
-See: [Parallel Processing](Parallel-Processing.md)
+See: [Parallel Processing](Parallel-Processing)
 
 ### Can I process multiple exports faster?
 
-Yes. Use `--originals /path/to/exports --parallel-exports N` to process N exports simultaneously. Balance this with `--workers` to avoid over-subscribing your CPU.
+Yes. Use `--originals /path/to/exports --parallel` to process exports simultaneously. The process count is auto-calculated based on CPU cores and thread count. Override with `MEMORIA_PROCESSES=N` if needed.
 
 Example for 16-core system:
 
-- `--parallel-exports 2 --workers 7` (good)
-- `--parallel-exports 4 --workers 3` (good)
+- `--parallel --threads 4` (auto-sized, good)
+- `MEMORIA_PROCESSES=2 --parallel --threads 7` (good)
 
 ### Processing is using too much RAM. What can I do?
 
 Reduce parallelism:
 
-- Lower `--workers` count
-- Lower `--parallel-exports` count
-- Process one export at a time
+- Lower `--threads` count
+- Lower `MEMORIA_PROCESSES` count
+- Process one export at a time (omit `--parallel`)
 
 ### My disk is slow. Will parallel processing help?
 
-Probably not. Parallel processing is best for fast NVMe SSDs. On HDDs or network storage, parallel I/O can cause thrashing and actually slow things down. Use sequential processing with moderate `--workers`.
+Probably not. Parallel processing is best for fast NVMe SSDs. On HDDs or network storage, parallel I/O can cause thrashing and actually slow things down. Use sequential processing with moderate `--threads`.
 
 ## Troubleshooting
 
@@ -380,7 +413,6 @@ Check:
 ### Immich upload fails with "unauthorized"
 
 - Verify your API key is correct
-- Check that `IMMICH_INSTANCE_URL` includes `/api` at the end
 - Ensure your Immich server is accessible from your machine
 
 ### "Too many open files" error
@@ -395,7 +427,7 @@ This is common when processing very large exports with high parallelism.
 
 ## Related Documentation
 
-- [Common Gotchas](Common-Gotchas.md) - Important behaviors to know
-- [Getting Started](Getting-Started.md) - Installation and setup
-- [Usage](Usage.md) - Complete command-line reference
-- Platform guides: [Google](Google-Export.md), [iMessage](iMessage-Export.md), [Discord](Discord-Export.md), [Instagram](Instagram-Export.md), [Snapchat](Snapchat-Export.md)
+- [Common Gotchas](Common-Gotchas) - Important behaviors to know
+- [Getting Started](Getting-Started) - Installation and setup
+- [Usage](Usage) - Complete command-line reference
+- Platform guides: [Google](Google-Export), [iMessage](iMessage-Export), [Discord](Discord-Export), [Instagram](Instagram-Export), [Snapchat](Snapchat-Export)

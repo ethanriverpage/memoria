@@ -8,7 +8,7 @@ This guide covers processing Instagram exports including messages, posts, and le
 2. [Downloading Your Instagram Data](#downloading-your-instagram-data)
 3. [Instagram Messages](#instagram-messages)
 4. [Instagram Public Media (New Format)](#instagram-public-media-new-format)
-5. [Instagram Old Format](#instagram-old-format)
+5. [Instaloader (Scrape Data)](#instaloader-scrape-data)
 6. [Processing Your Export](#processing-your-export)
 
 ## Overview
@@ -16,10 +16,11 @@ This guide covers processing Instagram exports including messages, posts, and le
 Instagram provides data export through their settings. Memoria can process:
 
 - **Instagram Messages**: Direct messages and group chat media
-- **Instagram Public Media**: Posts and archived posts (new JSON-based format)
-- **Instagram Old Format**: Legacy exports with UTC-timestamped filenames
+- **Instagram Public Media**: Posts and archived posts (official export and Instaloader format)
 
 Instagram has changed their export format over time, so you may encounter different structures depending on when you requested your export.
+
+**Note:** Memoria also supports data scraped using [Instaloader](https://instaloader.github.io/), a third-party tool. Instaloader format is processed by the Instagram Public Media processor and treated as posts.
 
 ### Supported Export Formats
 
@@ -32,7 +33,7 @@ Memoria supports both legacy and current Instagram export structures:
 
 The processor automatically detects which format your export uses and handles it appropriately. No manual configuration is needed.
 
-For detailed technical comparison, see [Instagram Export Format Comparison](Instagram-Export-Format-Comparison.md).
+For detailed technical comparison, see [Technical Reference: Export Format Comparison](#technical-reference-export-format-comparison) at the end of this document.
 
 ---
 
@@ -48,6 +49,14 @@ For detailed technical comparison, see [Instagram Export Format Comparison](Inst
 > - 24-hour stories that weren't saved to archive
 >
 > This is a limitation of Instagram's export system, not Memoria. If you're missing media from conversations, this is likely why.
+>
+> **Timestamps: missing timezone marker (but not local time)**
+>
+> Instagram’s **official export** (Messages + Public Media) stores timestamps as “local-looking” strings like `Oct 02, 2025 2:39 pm` **without any explicit timezone** (`UTC`, `Z`, `+/-HH:MM`).
+>
+> However, spot-checking against Instagram’s in-app UTC timestamps indicates these export timestamps **behave like a fixed UTC−08:00 offset** (i.e., subtracting 8 hours from an in-app `...Z` timestamp yields the export’s wall-clock time), and they **do not appear to follow DST**.
+>
+> Practical implication: treat official-export timestamps as **timezone-less strings** that are *numerically consistent with UTC−08:00*, not necessarily your device’s local time.
 
 ---
 
@@ -117,6 +126,19 @@ instagram-username-YYYYMMDD/
   - Conversation names
   - Participant lists (for groups)
 
+### Owner identity (`"me"`) and display names
+
+Instagram’s HTML export for Messages often uses the **account display name** as the sender string inside `message_*.html`, not the `@username`.
+
+Memoria’s desired behavior is to treat the export owner as `"me"` consistently across processors. To do that robustly for Instagram Messages, we derive **owner aliases** from `personal_information.html`:
+
+- **Username**: the account `@handle` (without `@`)
+- **Name**: the account display name (used as sender in many message exports)
+
+When the parsed sender matches one of these aliases, it should be normalized to `"me"`.
+
+See: `docs/bugs/instagram-messages-me-display-name.md`.
+
 ### Required Elements
 
 - Messages inbox directory (either location):
@@ -132,13 +154,13 @@ Processed messages are placed in a flat structure with conversation names embedd
 
 ```
 output/messages/
-├── instagram-messages-username-conversation1-20230115.jpg
-├── instagram-messages-username-conversation1-20230115_2.mp4
-├── instagram-messages-username-conversation2-20230220.jpg
+├── insta-messages-username-conversation1-20230115.jpg
+├── insta-messages-username-conversation1-20230115_2.mp4
+├── insta-messages-username-conversation2-20230220.jpg
 └── ...
 ```
 
-Files are named: `instagram-messages-{username}-{conversation}-{YYYYMMDD}.{ext}` (with `_N` suffix for duplicates)
+Files are named: `insta-messages-{username}-{conversation}-{YYYYMMDD}.{ext}` (with `_N` suffix for duplicates)
 
 ### Embedded Metadata
 
@@ -147,11 +169,11 @@ For images, the following metadata is embedded:
 ```
 ImageDescription: Source: Instagram/username/messages
 Conversation: "Conversation Name"
-Sender: "Sender Name"
+Sender: "Sender Name"  (or `"me"` when the sender matches the export owner)
 
 IPTC:Caption-Abstract: Source: Instagram/username/messages
 Conversation: "Conversation Name"
-Sender: "Sender Name"
+Sender: "Sender Name"  (or `"me"` when the sender matches the export owner)
 ```
 
 For videos, equivalent metadata is embedded in the `Comment` and `Description` fields.
@@ -162,49 +184,57 @@ For videos, equivalent metadata is embedded in the `Comment` and `Description` f
 
 **Conversation names**: Group chat names may not exactly match what you see in the app if they were changed after messages were sent.
 
-## Instagram Public Media (New Format)
+## Instagram Public Media
 
 ### Export Structure
 
+Instagram Public Media exports have two key components:
+
+1. **Media files** in date-organized folders under `media/`
+2. **HTML metadata files** in `your_instagram_activity/media/` (current format) or `content/` (legacy format)
+
 ```
 instagram-username-YYYYMMDD/
-└── media/
-    ├── posts/
-    │   ├── 202301/        # YYYYMM date folders
-    │   │   ├── photo_123.jpg
-    │   │   ├── photo_123.json
-    │   │   ├── video_456.mp4
-    │   │   └── video_456.json
-    │   ├── 202302/
-    │   │   └── ...
-    │   └── ...
-    ├── archived_posts/
-    │   └── 202212/
-    │       ├── photo_789.jpg
-    │       ├── photo_789.json
-    │       └── ...
-    └── stories/
-        └── 202301/
-            └── ...
+├── media/
+│   ├── posts/
+│   │   ├── 202301/        # YYYYMM date folders
+│   │   │   ├── photo_123.jpg
+│   │   │   └── video_456.mp4
+│   │   ├── 202302/
+│   │   │   └── ...
+│   │   └── ...
+│   ├── archived_posts/
+│   │   └── 202212/
+│   │       └── archived_photo.jpg
+│   └── stories/
+│       └── 202301/
+│           └── ...
+└── your_instagram_activity/
+    └── media/
+        ├── posts_1.html         # Metadata for posts
+        ├── archived_posts.html  # Metadata for archived posts
+        ├── stories.html         # Metadata for stories
+        └── reels.html           # Metadata for reels
 ```
+
+**Legacy format (pre-2023)** uses `content/` instead of `your_instagram_activity/media/` for HTML metadata.
 
 ### What Gets Processed
 
 - Published posts
 - Archived posts
 - Stories (if included in export)
-- Metadata from JSON files including:
+- Reels
+- Metadata from HTML files including:
   - Post timestamp
   - Caption
-  - Location (if added)
-  - Hashtags
-  - Tagged users
+  - GPS coordinates (if available)
 
 ### Required Elements
 
-- `media/posts/` and/or `media/archived_posts/` directories
-- YYYYMM date-organized subfolders
-- JSON metadata files alongside each media file
+- `media/posts/` and/or `media/archived_posts/` directories with YYYYMM subfolders
+- HTML metadata directory: `your_instagram_activity/media/` or `content/`
+- At least one HTML metadata file (e.g., `posts_1.html`)
 
 ### Date Organization
 
@@ -234,12 +264,18 @@ For videos, equivalent metadata is embedded in the `Comment` and `Description` f
 
 **No stories**: Stories are only included if you specifically selected them in the export options, and only stories saved to your archive.
 
-## Instagram Old Format
+## Instaloader (Scrape Data)
+
+**Important**: This section describes data scraped using [Instaloader](https://instaloader.github.io/), a third-party tool. This is NOT an official Instagram export format.
+
+Instaloader is a command-line tool that downloads public (or accessible) Instagram profiles, posts, and stories. If you've used Instaloader to archive content, Memoria can process this data.
+
+**Note:** Instaloader format is handled by the Instagram Public Media processor and all content is treated as posts (regardless of original source). Output goes to the `posts/` subfolder and uploads to the `Instagram/{username}/posts` album.
 
 ### Export Structure
 
 ```
-instagram-username-YYYYMMDD/
+instaloader-username/
 ├── 2023-01-15_10-30-45_UTC.jpg
 ├── 2023-01-15_10-30-45_UTC.txt
 ├── 2023-01-15_10-31-22_UTC_1.jpg
@@ -249,36 +285,17 @@ instagram-username-YYYYMMDD/
 └── ...
 ```
 
-Or, in some exports, JSON metadata may be compressed:
+Or, in some scrapes, JSON metadata may be compressed:
 
 ```
-instagram-username-YYYYMMDD/
+instaloader-username/
 ├── 2023-01-15_10-30-45_UTC.jpg
-├── 2023-01-15_10-30-45_UTC.json.xz    # Compressed JSON metadata
+├── 2023-01-15_10-30-45_UTC.json.xz    # Compressed JSON metadata (automatically handled)
 ├── 2023-01-15_10-30-45_UTC.txt
 └── ...
 ```
 
-### Important: Extracting Compressed JSON Files
-
-If your old Instagram export contains `.json.xz` files, you must extract them before processing:
-
-**Linux/macOS:**
-
-```bash
-cd instagram-username-YYYYMMDD
-xz -d *.json.xz
-```
-
-**Windows:**
-Download and install 7-Zip, then:
-
-```powershell
-cd instagram-username-YYYYMMDD
-7z e *.json.xz
-```
-
-This limitation will be addressed in a future update to automatically extract compressed files during preprocessing.
+Both `.json` and `.json.xz` files are automatically processed during preprocessing.
 
 ### What Gets Processed
 
@@ -287,14 +304,15 @@ This limitation will be addressed in a future update to automatically extract co
   - Post caption
   - Post date
   - Location
-- Metadata from paired `.json` files (if available) including:
+- Metadata from paired `.json` or `.json.xz` files (if available) including:
   - More detailed caption information
   - Precise timestamp
-  - Media type
+
+Note: All Instaloader content is treated as posts regardless of original content type. Location data from Instaloader JSON is not currently extracted during preprocessing.
 
 ### Filename Pattern
 
-Format: `YYYY-MM-DD_HH-MM-SS_UTC[_N].{jpg|mp4|...}`
+Instaloader uses the format: `YYYY-MM-DD_HH-MM-SS_UTC[_N].{jpg|mp4|...}`
 
 Components:
 
@@ -326,7 +344,7 @@ Each media file may have one or both metadata files:
 2023-01-15_10-30-45_UTC.json
 ```
 
-Note: Some exports have `.json.xz` (compressed) which must be extracted first (see above).
+Note: Some Instaloader versions create `.json.xz` (LZMA-compressed) files which are automatically processed.
 
 ### Required Elements
 
@@ -350,9 +368,9 @@ For videos, equivalent metadata is embedded in the `Comment` and `Description` f
 
 ### Common Issues
 
-**Compressed JSON files**: If you see `.json.xz` files, you must extract them first using `xz -d *.json.xz` (Linux/macOS) or 7-Zip (Windows). The processor currently expects uncompressed `.json` files.
+**Compressed JSON files**: Both `.json` and `.json.xz` (LZMA-compressed) metadata files are automatically processed. No manual extraction is required.
 
-**No JSON files**: Old format may use only `.txt` files for captions - this is expected for some exports.
+**No JSON files**: Some Instaloader configurations may use only `.txt` files for captions - this is expected.
 
 **Carousel numbering**: Multi-photo posts have `_1`, `_2`, etc. suffixes. All are processed individually.
 
@@ -398,7 +416,7 @@ Processed Instagram content is organized by type:
 ```
 /path/to/output/
 ├── messages/              # Instagram Messages (flat structure)
-│   ├── instagram-messages-username-conv1-20230115.jpg
+│   ├── insta-messages-username-conv1-20230115.jpg
 │   └── ...
 └── public-media/          # Instagram Public Media (new & old format)
     ├── posts/
@@ -423,7 +441,7 @@ When uploading to Immich, Instagram content is organized as:
 - **Reels**: `Instagram/{username}/reels`
 - **Profile Photos**: `Instagram/{username}/profile`
 
-Note: Old format posts are combined with new format posts in the `Instagram/{username}/posts` album.
+Note: Instaloader posts are combined with new format posts in the `Instagram/{username}/posts` album.
 
 See [Immich Upload](Immich-Upload) for configuration options.
 
@@ -446,3 +464,177 @@ See [Immich Upload](Immich-Upload) for configuration options.
 - [Getting Started](Getting-Started) - Initial setup guide
 - [Usage](Usage) - Detailed usage options
 - [Immich Upload](Immich-Upload) - Immich upload configuration
+
+---
+
+## Technical Reference: Messages Schema
+
+This section describes the message data schema for Instagram Messages exports.
+
+### Export Format Versions
+
+Instagram has changed their export format over time. Memoria supports both versions:
+
+| Version | Era | Messages Path | Key Differences |
+|---------|-----|---------------|-----------------|
+| Current | 2023+ | `your_instagram_activity/messages/inbox/` | Uses `<h2>` for sender, no comma in timestamp |
+| Legacy | Pre-2023 | `messages/inbox/` | Uses `<div>` for sender, comma after year in timestamp |
+
+Both formats use the same CSS classes and overall HTML structure. Memoria automatically detects which format is present.
+
+### Messages Location
+
+**Current Format (2023+):**
+
+```text
+instagram-username-YYYYMMDD/
+└── your_instagram_activity/
+    └── messages/
+        ├── ai_conversations/
+        ├── chats.html
+        ├── secret_conversations.html
+        ├── inbox/
+        │   ├── username1_conversation_id/
+        │   │   ├── message_1.html
+        │   │   ├── photos/
+        │   │   └── videos/
+        │   └── ...
+        └── message_requests/
+```
+
+**Legacy Format (Pre-2023):**
+
+```text
+instagram-username-YYYYMMDD/
+├── messages/
+│   ├── chats.html
+│   ├── inbox/
+│   │   └── ...
+│   └── message_requests/
+└── content/
+```
+
+### HTML Structure
+
+Instagram messages are stored as **HTML files** (not JSON). Each `message_N.html` file contains one or more messages.
+
+**Current Format (2023+) - Uses `<h2>` for sender:**
+
+```html
+<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+  <h2 class="_3-95 _2pim _a6-h _a6-i">Sender Name</h2>
+  <div class="_3-95 _a6-p">
+    <div>Message content...</div>
+  </div>
+  <div class="_3-94 _a6-o">Sep 22, 2017 6:33 am</div>
+</div>
+```
+
+**Legacy Format (Pre-2023) - Uses `<div>` for sender:**
+
+```html
+<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+  <div class="_3-95 _2pim _a6-h _a6-i">Sender Name</div>
+  <div class="_3-95 _a6-p">
+    <div>Message content...</div>
+  </div>
+  <div class="_3-94 _a6-o">Sep 22, 2017, 6:33 AM</div>
+</div>
+```
+
+### Extracted Message Fields
+
+| Field | Extraction Method | Example |
+|-------|------------------|---------|
+| Conversation Title | `<title>` tag | `"John Doe"` or `"Family Group"` |
+| Sender | `<h2>` or `<div>` with class `_3-95 _2pim _a6-h _a6-i` | `"Jane Doe"` (display name) or `"me"` after normalization |
+| Timestamp | `<div>` with class `_3-94 _a6-o` | `"Sep 22, 2017 6:33 am"` |
+| Message Text | `<div>` within `_3-95 _a6-p` container | `"Check this out!"` |
+| Photo Attachments | `<a>` and `<img>` tags with `href`/`src` | `photos/123456789.jpg` |
+| Video Attachments | `<video>` tag with `src` attribute | `videos/123456789.mp4` |
+
+### Timestamp Formats
+
+| Version | Format | Example |
+|---------|--------|---------|
+| Current (2023+) | `Mon DD, YYYY H:MM am/pm` | `Sep 22, 2017 6:33 am` |
+| Legacy (Pre-2023) | `Mon DD, YYYY, H:MM AM/PM` | `Sep 22, 2017, 6:33 AM` |
+
+### Timezone semantics (official export)
+
+- **Missing TZ marker**: the HTML timestamp strings contain no `UTC`, `Z`, or numeric offset.
+- **Empirically UTC−08:00**: comparing exports to in-app ISO timestamps (UTC) suggests the export uses a fixed UTC−08:00 wall-clock time.
+- **Memoria note**: preprocessors interpret these timezone-less strings as UTC−08:00 and convert them to canonical UTC `...Z`. If you have multiple Instagram exports (or compare to other sources), older runs produced different timestamps before this behavior was understood.
+
+### Conversation Types
+
+1. **Direct Messages (DM)**: Folder name `{username}_{conversation_id}/`
+2. **Group Chats**: Folder name `{participant1}{participant2}and{participant3}_{conversation_id}/`
+3. **AI Conversations**: In `ai_conversations/` folder (current format only)
+4. **Deleted Users**: Folder name `instagramuser_{numeric_id}/`
+
+### Platform-Specific Notes
+
+- **HTML Parsing Required**: No JSON format; must parse HTML structure
+- **CSS Class Dependencies**: Extraction relies on Instagram's CSS class names
+- **Message Requests**: Separate `message_requests/` folder for non-followers
+- **Missing Media**: Export excludes ephemeral content (View Once, expired messages)
+- **Multiple HTML Files**: Large conversations may split across `message_1.html`, `message_2.html`, etc.
+
+---
+
+## Technical Reference: Export Format Comparison
+
+Instagram changed their data export format between 2022 and 2025. Key structural changes:
+
+| Aspect | 2022 Export | 2025 Export |
+|--------|-------------|-------------|
+| Entry Point | `index.html` | `start_here.html` |
+| Metadata Location | `content/` | `your_instagram_activity/media/` |
+| Messages Location | `messages/` | `your_instagram_activity/messages/` |
+| Media Location | `media/` | `media/` + `public-media/` |
+
+### Directory Reorganization
+
+| Category | 2022 Location | 2025 Location |
+|----------|---------------|---------------|
+| Ads data | `ads_and_businesses/` | `ads_information/` |
+| Contacts | `contacts/` | `connections/contacts/` |
+| Followers | `followers_and_following/` | `connections/followers_and_following/` |
+| Comments | `comments/` | `your_instagram_activity/comments/` |
+| Likes | `likes/` | `your_instagram_activity/likes/` |
+
+### New Content Types (2025)
+
+- `your_instagram_activity/ai/` - AI-related activity
+- `your_instagram_activity/threads/` - Threads app integration
+- `media/reels/` - Reels content (separate from IGTV)
+- `public-media/` - Organized public media directory
+
+### HTML Metadata Format
+
+Both formats use the same HTML structure for posts metadata with identical CSS classes:
+
+| Class | Purpose |
+|-------|---------|
+| `pam _3-95 _2ph- _a6-g uiBoxWhite noborder` | Post container |
+| `_3-95 _2pim _a6-h _a6-i` | Caption/title |
+| `_3-95 _a6-p` | Media content wrapper |
+| `_3-94 _a6-o` | Timestamp |
+
+### Implications for Processing
+
+Memoria automatically detects which format is present and handles both:
+
+- Detection requires both:
+  - Media structure (`media/posts/` or `media/archived_posts/` with YYYYMM subfolders)
+  - HTML metadata directory (`your_instagram_activity/media/` or `content/`) with at least one `.html` file
+- Preprocessing parses HTML metadata files to extract captions, timestamps, and GPS coordinates
+
+### Timezone semantics (official export)
+
+Instagram’s official export for public media uses the same style of timezone-less timestamp strings as Messages.
+
+- **Missing TZ marker**: the HTML timestamp strings contain no `UTC`, `Z`, or numeric offset.
+- **Empirically UTC−08:00**: comparing exports to in-app ISO timestamps (UTC) suggests the export uses a fixed UTC−08:00 wall-clock time (not DST-aware).
+- **Memoria note**: preprocessors interpret these timezone-less strings as UTC−08:00 and convert them to canonical UTC `...Z`. If you see date differences between Instagram exports and other sources, this may be why.
