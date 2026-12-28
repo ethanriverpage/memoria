@@ -22,7 +22,11 @@ jobs:
       matrix:
         include:
           - name: unit
-            paths: tests --ignore=tests/test_integration --ignore=tests/test_processing
+            paths: >-
+              tests --ignore=tests/test_integration --ignore=tests/test_processing
+              --ignore=tests/viewer
+          - name: viewer
+            paths: tests/viewer
           - name: processing
             paths: tests/test_processing
           - name: integration
@@ -42,7 +46,27 @@ jobs:
           sudo apt-get install -y -qq libimage-exiftool-perl ffmpeg libmagic1
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest hypothesis
+        run: pip install -r requirements.txt -r requirements-viewer.txt pytest hypothesis httpx
 
       - name: Run tests
         run: python -m pytest ${{ matrix.paths }} -o addopts= -q --tb=short
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: viewer/frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: viewer/frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - run: npx eslint src --ext .js,.jsx
+      - run: npm run build
