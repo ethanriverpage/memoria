@@ -5,9 +5,11 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Type
 
 from common.runs.registry import load_all_processors
+from common.upload.targets import possible_albums
+from processors.base import ProcessorBase
 from processors.registry import ProcessorRegistry
 
 logger = logging.getLogger(__name__)
@@ -29,7 +31,7 @@ class ExportFolder:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self._registry: Optional[ProcessorRegistry] = None
-        self._detected: Dict[str, Tuple[float, int, List[str]]] = {}
+        self._detected: Dict[str, Tuple[float, int, List[Type[ProcessorBase]]]] = {}
         self._lock = threading.Lock()
 
     def is_available(self) -> bool:
@@ -78,6 +80,15 @@ class ExportFolder:
 
     def processors(self, name: str) -> List[str]:
         """List the processors that recognize an export."""
+        return [p.get_name() for p in self._detect(name)]
+
+    def albums(self, name: str) -> List[str]:
+        """List the albums that can receive files of an export."""
+        path = str(self.root / name)
+        found = [a for p in self._detect(name) for a in possible_albums(p, path)]
+        return list(dict.fromkeys(found))
+
+    def _detect(self, name: str) -> List[Type[ProcessorBase]]:
         path = self.root / name
         try:
             changed = path.stat().st_mtime_ns
@@ -92,7 +103,7 @@ class ExportFolder:
                 registry = ProcessorRegistry()
                 load_all_processors(registry, quiet=True)
                 self._registry = registry
-            found = [p.get_name() for p in self._registry.detect_all(path)]
+            found = self._registry.detect_all(path)
             self._detected[name] = (now, changed, found)
             return found
 

@@ -23,6 +23,7 @@ const PATHS = {
   file: <path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5l-5-5zm0 0v5h5" />,
   link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />,
   alert: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.75v5M12 16.25h.01" /></>,
+  clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
   play: <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" />,
   pause: <path d="M8.5 6v12M15.5 6v12" strokeWidth="3.5" />,
   split: <path d="M12 20v-6m0 0c0-4-2-6-6.5-8.5M12 14c0-4 2-6 6.5-8.5M5 9.5v-4h4M19 9.5v-4h-4" />,

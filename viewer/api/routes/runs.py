@@ -90,13 +90,17 @@ def status(runs: Annotated[Any, Depends(_runs)]) -> Dict[str, Any]:
 
 @router.get("/exports")
 def list_exports(manager: ManagerWithExports) -> Dict[str, Any]:
-    """List the exports with the processors that recognize them."""
+    """List the exports with the processors that recognize them.
+
+    albums can receive files if the run uploads. Some may get none.
+    """
     last = manager.last_runs()
     return {
         "exports": [
             {
                 "name": name,
                 "processors": manager.exports.processors(name),
+                "albums": manager.exports.albums(name),
                 "last_run": last.get(name),
             }
             for name in manager.exports.names()

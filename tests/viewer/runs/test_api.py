@@ -75,7 +75,9 @@ def test_other_websites_cannot_start_a_run(client, folders):
 def test_a_run_from_start_to_end(client, manager, folders):
     folders.export("a")
     exports = client.get("/api/runs/exports").json()["exports"]
-    assert exports == [{"name": "a", "processors": [], "last_run": None}]
+    assert exports == [
+        {"name": "a", "processors": [], "albums": [], "last_run": None}
+    ]
     response = client.post("/api/runs", json={"exports": ["a"]})
     assert response.status_code == 201
     run = response.json()

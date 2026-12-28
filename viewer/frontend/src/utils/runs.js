@@ -1,0 +1,165 @@
+/**
+ * What to say about runs of memoria.
+ */
+
+import { plural } from './format.js';
+
+export const isActive = (run) => run.state === 'queued' || run.state === 'running';
+
+const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
+
+/** The exports of a run, such as "imessage-mac" or "imessage-mac and 2 more". */
+export function getRunName({ exports: names }) {
+  return names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0];
+}
+
+const STATES = {
+  queued: { label: 'Waiting', icon: 'clock' },
+  running: { label: 'Running', busy: true },
+  succeeded: { label: 'Processed', icon: 'check', tone: 'success' },
+  failed: { label: 'Failed', icon: 'alert', tone: 'danger' },
+  cancelled: { label: 'Cancelled', icon: 'close' },
+  interrupted: { label: 'Interrupted', icon: 'alert', tone: 'danger' },
+};
+
+const UPLOAD_LABELS = {
+  complete: ', uploaded',
+  incomplete: ', upload incomplete',
+  not_attempted: ', not uploaded',
+};
+
+/**
+ * A run in a few words, for lists.
+ *
+ * @returns {{label: string, icon: string, busy: boolean, tone: 'success'|'danger'|undefined}}
+ */
+export function describeStatus(run) {
+  const status = STATES[run.state];
+  if (run.cancelling) return { ...status, label: 'Stopping' };
+  const label = status.label + (UPLOAD_LABELS[run.upload_result] || '');
+  // Files that were processed but not uploaded are not what was asked for
+  if (run.state === 'succeeded' && isUploadProblem(run)) {
+    return { label, icon: 'alert', tone: 'danger' };
+  }
+  return { ...status, label };
+}
+
+const FAILURES = {
+  did_not_start: 'The run could not start',
+  export_unavailable: 'The run could not start because an export is missing',
+  input_not_found: 'The run could not start because an export is missing',
+  input_not_a_folder: 'The run could not start because an export is not a folder',
+  output_not_writable: "The run could not start because the output folder can't be written",
+  not_enough_space: "The run could not start because there isn't enough free space",
+  no_exports_found: 'The run found nothing to process',
+  exports_failed: 'Some of the data could not be processed',
+  stopped_unexpectedly: 'The run stopped unexpectedly',
+  unexpected_error: 'The run stopped because of an unexpected error',
+};
+
+function describeFiles({ succeeded, failed }) {
+  if (failed) return `Processed ${succeeded.toLocaleString()} of ${plural(succeeded + failed, 'file')}`;
+  return succeeded ? `Processed ${plural(succeeded, 'file')}` : 'Found no files to process';
+}
+
+/** How a finished run went, in one sentence that also covers its upload. */
+export function describeOutcome(run) {
+  const { files, uploads } = run.progress;
+  const result = run.upload_result;
+  if (run.state === 'succeeded') {
+    const processed = describeFiles(files);
+    if (result === 'complete') {
+      const albums = new Set(uploads.map(({ album }) => album)).size;
+      return `${processed} and uploaded them to ${plural(albums, 'album')}.`;
+    }
+    if (result === 'incomplete') return `${processed}, but the upload is incomplete.`;
+    if (result === 'not_attempted') {
+      return `${processed}, ${files.succeeded ? 'but' : 'so'} nothing was uploaded.`;
+    }
+    return files.succeeded ? `${processed} without uploading them.` : `${processed}.`;
+  }
+
+  let ended;
+  if (run.state === 'failed') {
+    ended = FAILURES[run.reason] || 'The run failed';
+    if (run.reason === 'exports_failed' && !files.succeeded) {
+      ended = 'The data could not be processed';
+    }
+  } else {
+    const verb = run.state === 'cancelled' ? 'cancelled' : 'interrupted';
+    ended = `The run was ${verb} before it ${run.started_at ? 'finished' : 'started'}`;
+  }
+  if (!run.started_at) return `${ended}.`;
+  if (result === 'incomplete') return `${ended}, and the upload is incomplete.`;
+  if (result === 'not_attempted') return `${ended}, and nothing was uploaded.`;
+  return `${ended}.`;
+}
+
+const NO_FILES = 'There were no files to upload.';
+const SOME_FAILED = 'Files that could not be processed were not uploaded.';
+
+const UPLOAD_REASONS = {
+  immich_not_configured:
+    'The address or key of Immich is missing. Set both where the site runs, then run this export again.',
+  immich_cli_missing:
+    "The Immich command line tool isn't installed where the site runs. Install it, then run this export again.",
+  immich_auth_failed:
+    'Immich refused the connection. Check that it is running and that its address and key are right, then run this export again.',
+  upload_failed:
+    'Immich reported an error. Check that it is running and has free space, then run this export again.',
+  uploads_unfinished: 'The upload took too long and was stopped. Run this export again.',
+  upload_not_attempted: 'Some processed files were not sent to Immich. Run this export again.',
+  processing_failed: SOME_FAILED,
+  export_failed: SOME_FAILED,
+  preprocessing_failed: SOME_FAILED,
+  output_not_writable: NO_FILES,
+  no_processor_matched: NO_FILES,
+  processor_not_in_export: NO_FILES,
+  no_upload_targets: NO_FILES,
+};
+
+/** What else to know about a finished run, and what to do next. */
+export function explainOutcome(run) {
+  const uploadReason = run.started_at && isUploadProblem(run) && UPLOAD_REASONS[run.upload_reason];
+  return [
+    run.message,
+    // Goes without saying if nothing was uploaded at all
+    (uploadReason !== SOME_FAILED || run.upload_result === 'incomplete') && uploadReason,
+    run.output_is_partial
+      && 'The output is only partial. Its folder has what was made until then, so don\'t rely on it as a full copy.',
+  ].filter(Boolean);
+}
+
+/** What a run is doing now: {title, done, total, announcement}. Titles change often. */
+export function describeActivity(run) {
+  if (run.cancelling) return { title: 'Stopping', announcement: 'Stopping the run' };
+  if (run.state === 'queued') return { title: 'Waiting', announcement: 'The run is waiting' };
+  const { current, uploads } = run.progress;
+  if (current) {
+    const { processor, action, done, total } = current;
+    return {
+      title: processor ? `${processor}: ${action}` : action,
+      done,
+      total,
+      announcement: processor ? `Processing ${processor}` : action,
+    };
+  }
+  const upload = uploads.find(({ status }) => status === 'running');
+  if (upload) {
+    const title = `Uploading to ${upload.album}`;
+    return { title, announcement: title };
+  }
+  return { title: 'Preparing', announcement: 'Preparing' };
+}
+
+/** Add up problems with the same reason, most frequent first. */
+export function groupProblems(problems) {
+  const groups = new Map();
+  for (const { reason, count, processors } of problems) {
+    const group = groups.get(reason) || { reason, count: 0, processors: [] };
+    group.count += count;
+    group.processors = [...new Set([...group.processors, ...processors])];
+    groups.set(reason, group);
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count);
+}

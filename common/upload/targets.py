@@ -27,6 +27,16 @@ if TYPE_CHECKING:
 # Processor name that requires special subfolder handling
 _INSTAGRAM_PUBLIC_MEDIA_NAME = "Instagram Public Media"
 
+# Its subfolders. Each becomes its own service
+_IG_PUBLIC_MEDIA_SUBFOLDERS = (
+    "posts",
+    "archived_posts",
+    "profile",
+    "stories",
+    "reels",
+    "other",
+)
+
 
 def _ig_public_media_targets(output_base: Path, username: str) -> List[Tuple[str, str]]:
     """Instagram public media: per-subfolder albums under Instagram/{username}/*
@@ -42,21 +52,29 @@ def _ig_public_media_targets(output_base: Path, username: str) -> List[Tuple[str
         List of (path, album) tuples for each existing subfolder.
     """
     targets: List[Tuple[str, str]] = []
-    # Expected subfolders - each becomes its own service
-    subfolders = [
-        "posts",
-        "archived_posts",
-        "profile",
-        "stories",
-        "reels",
-        "other",
-    ]
-    for sub in subfolders:
+    for sub in _IG_PUBLIC_MEDIA_SUBFOLDERS:
         folder = output_base / sub
         if folder.exists() and folder.is_dir():
             album = f"Instagram/{username}/{sub}"
             targets.append((str(folder), album))
     return targets
+
+
+def possible_albums(processor: "Type[ProcessorBase]", input_dir: str) -> List[str]:
+    """List the albums that can receive files of an export, before it is processed.
+
+    Args:
+        processor: Processor class that recognizes the export.
+        input_dir: Path to the export directory.
+
+    Returns:
+        Album names. Some may get no files.
+    """
+    if processor.get_name() == _INSTAGRAM_PUBLIC_MEDIA_NAME:
+        prefix = processor.get_output_info().username_prefix
+        username = detect_from_dirname(Path(input_dir), prefix) or "unknown"
+        return [f"Instagram/{username}/{sub}" for sub in _IG_PUBLIC_MEDIA_SUBFOLDERS]
+    return [album for _, album in build_upload_targets(processor, input_dir, "")]
 
 
 def build_upload_targets(

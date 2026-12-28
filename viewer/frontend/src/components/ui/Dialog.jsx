@@ -83,10 +83,11 @@ function Dialog({
  * Ask before doing something. Stays open and shows the error if it fails.
  *
  * @param {string} confirmLabel - What the button does, such as "Delete everything"
+ * @param {string} cancelLabel - What the other button does, if "Cancel" could be misread
  * @param {function} onConfirm - Can return a promise
  */
 export function ConfirmDialog({
-  title, confirmLabel, danger = false, onConfirm, onClose, children,
+  title, confirmLabel, cancelLabel = 'Cancel', danger = false, onConfirm, onClose, children,
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -113,7 +114,7 @@ export function ConfirmDialog({
       width={400}
       footer={
         <>
-          <Button onClick={handleClose} disabled={busy}>Cancel</Button>
+          <Button onClick={handleClose} disabled={busy}>{cancelLabel}</Button>
           <Button variant={danger ? 'danger' : 'primary'} onClick={handleConfirm} busy={busy}>
             {confirmLabel}
           </Button>

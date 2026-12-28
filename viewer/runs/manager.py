@@ -45,8 +45,8 @@ MESSAGES = {
     "has free space and can be changed by memoria.",
     "not_enough_space": "There isn't enough free space in the output folder for a "
     "copy of this run's exports. Free up space, then start it again.",
-    "exports_failed": "Part of the data could not be processed. See the problems of "
-    "this run.",
+    "exports_failed": "Check that the export is complete and not damaged, then start "
+    "it again.",
     "input_not_found": "An export is no longer available. Check the exports folder.",
     "input_not_a_folder": "An export is not a folder.",
     "no_exports_found": "There was nothing to process.",

@@ -98,6 +98,8 @@ def test_uploads_without_showing_the_key(folders, make_real, tmp_path, monkeypat
     assert run["progress"]["files"]["succeeded"] > 0
     albums = {u["album"] for u in run["progress"]["uploads"]}
     assert "iMessage/iph13p" in albums and "Google/alexrivera/photos" in albums
+    # The page promises these before the run
+    assert albums <= {a for name in NAMES for a in manager.exports.albums(name)}
 
     assert KEY in seen.read_text()  # It did reach Immich
     assert "memoria.py" in arguments

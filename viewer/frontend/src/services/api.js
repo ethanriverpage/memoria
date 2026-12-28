@@ -689,3 +689,58 @@ export async function getMediaStats() {
   const response = await fetch(`${API_BASE_URL}/media/gallery/stats`);
   return handleResponse(response);
 }
+
+// ============================================================================
+// Runs of memoria
+// ============================================================================
+
+/**
+ * @returns {Promise<{enabled: boolean, message: string|null, immich_configured: boolean,
+ *   free_space: number|null}>} `message` says why runs are off
+ */
+export async function getRunsStatus() {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/status`));
+}
+
+/**
+ * Exports that can be processed, with their processors, albums and last run.
+ */
+export async function getRunExports() {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/exports`));
+}
+
+/**
+ * Runs, newest first.
+ * @param {string} options.before - ID of the last run of the previous page
+ */
+export async function listRuns({ limit, before }) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (before) params.set('before', before);
+  return handleResponse(await fetch(`${API_BASE_URL}/runs?${params}`));
+}
+
+export async function getRun(id) {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}`));
+}
+
+export async function getRunProblems(id) {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems`));
+}
+
+/**
+ * Add a run of one export to the queue. Several exports in one run would share the
+ * albums of the first one.
+ */
+export async function startRun(exportName, upload) {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ exports: [exportName], upload }),
+  }));
+}
+
+export async function cancelRun(id) {
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }
+  ));
+}

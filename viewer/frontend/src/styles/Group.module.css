@@ -74,6 +74,15 @@ button.row:disabled {
   cursor: default;
 }
 
+label.row:has(input:disabled) {
+  background: none;
+  cursor: default;
+}
+
+label.row:has(input:disabled) .label {
+  color: var(--text-secondary);
+}
+
 .main {
   flex: 1;
   min-width: 0;

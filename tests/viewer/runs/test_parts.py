@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.sample_exports import copy_sample_exports
 from viewer.runs import processes
 from viewer.runs.exports import ExportError, ExportFolder
 from viewer.runs.problems import OTHER, describe_reason, summarize_problems
@@ -265,3 +266,18 @@ class TestProblems:
 def test_environment_of_this_process_is_never_a_run(monkeypatch):
     monkeypatch.setitem(os.environ, "MEMORIA_RUN_ID", RUN)
     assert os.getpid() not in [p.pid for p in processes.find_processes(RUN)]
+
+
+def test_albums_of_an_export(tmp_path):
+    names = ["imessage-mac-20251202", "instagram-alexrivera-20251007"]
+    folder = ExportFolder(copy_sample_exports(tmp_path / "exports", names))
+    (tmp_path / "exports/pictures").mkdir()
+    assert folder.albums(names[0]) == ["iMessage/mac"]
+    assert folder.albums(names[1]) == [
+        f"Instagram/alexrivera/{service}"
+        for service in (
+            *("messages", "posts", "archived_posts"),
+            *("profile", "stories", "reels", "other"),
+        )
+    ]
+    assert folder.albums("pictures") == []

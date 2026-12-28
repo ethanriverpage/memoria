@@ -12,6 +12,13 @@
 
 Runs are off if one of these is missing, or with `--no-login`.
 
+## The Runs tab
+
+- **New run** lists the exports. Folders that memoria doesn't recognize have no Run button.
+- Choose "Process only" or "Process and upload". Before an upload, the page lists the albums that can receive files. Photos that were already uploaded from another backup may appear twice.
+- If you choose several exports, each gets its own run, so that its files go to its own albums.
+- A run shows its current step while it works, and then how it went. Open it from the list at any time, also on another device.
+
 ## How runs work
 
 - Every run keeps a full copy of its exports in the output folder. A run fails right away if its exports are larger than the free space there.
@@ -48,7 +55,7 @@ All of it needs the login. Errors have a `code` and a `message` in `detail.error
 | Request | What it does |
 |---------|--------------|
 | `GET /api/runs/status` | Whether runs are on, why not, whether Immich is configured, and the free bytes in the output folder |
-| `GET /api/runs/exports` | Exports with their processors and last run |
+| `GET /api/runs/exports` | Exports with their processors, the albums that can receive their files, and their last run |
 | `POST /api/runs` | Adds a run: `{"exports": ["name"], "upload": false}` |
 | `GET /api/runs?limit=&before=` | Runs, newest first. `before` is the last `id` of the previous page |
 | `GET /api/runs/{id}` | A run with its progress |

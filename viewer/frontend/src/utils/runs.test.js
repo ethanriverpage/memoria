@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  describeActivity, describeOutcome, describeStatus, explainOutcome, getRunName, groupProblems,
+} from './runs.js';
+
+const makeRun = (fields = {}, progress = {}) => ({
+  state: 'succeeded',
+  exports: ['a'],
+  upload_result: 'not_requested',
+  started_at: '2026-01-01T00:00:00Z',
+  ...fields,
+  progress: {
+    current: null,
+    uploads: [],
+    files: { succeeded: 1200, failed: 0, total: 1200 },
+    ...progress,
+  },
+});
+
+test('a run without upload', () => {
+  assert.equal(describeOutcome(makeRun()), 'Processed 1,200 files without uploading them.');
+  assert.deepEqual(describeStatus(makeRun()), { label: 'Processed', icon: 'check', tone: 'success' });
+  assert.deepEqual(explainOutcome(makeRun()), []);
+});
+
+test('a complete upload counts each album once', () => {
+  const uploads = [{ album: 'x' }, { album: 'x' }, { album: 'y' }];
+  const run = makeRun({ upload_result: 'complete' }, { uploads });
+  assert.equal(describeOutcome(run), 'Processed 1,200 files and uploaded them to 2 albums.');
+  assert.equal(describeStatus(run).tone, 'success');
+});
+
+test('a problem with the upload never looks like a success', () => {
+  for (const [result, words] of [
+    ['incomplete', 'but the upload is incomplete'],
+    ['not_attempted', 'but nothing was uploaded'],
+  ]) {
+    const run = makeRun({ upload_result: result, upload_reason: 'immich_auth_failed' });
+    assert.equal(describeOutcome(run), `Processed 1,200 files, ${words}.`);
+    assert.equal(describeStatus(run).icon, 'alert');
+    assert.equal(describeStatus(run).tone, 'danger');
+    assert.match(describeStatus(run).label, /upload/);
+    assert.match(explainOutcome(run)[0], /Immich refused/);
+  }
+});
+
+test('files that failed are in the sentence', () => {
+  const run = makeRun({}, { files: { succeeded: 3, failed: 1, total: 4 } });
+  assert.match(describeOutcome(run), /^Processed 3 of 4 files/);
+});
+
+test('no files', () => {
+  const files = { succeeded: 0, failed: 0, total: 0 };
+  assert.equal(describeOutcome(makeRun({}, { files })), 'Found no files to process.');
+  const run = makeRun({ upload_result: 'not_attempted' }, { files });
+  assert.equal(describeOutcome(run), 'Found no files to process, so nothing was uploaded.');
+});
+
+test('runs that did not finish', () => {
+  const partial = { output_is_partial: true };
+  assert.equal(
+    describeOutcome(makeRun({ state: 'cancelled', upload_result: 'incomplete' })),
+    'The run was cancelled before it finished, and the upload is incomplete.'
+  );
+  assert.equal(
+    describeOutcome(makeRun({ state: 'interrupted', upload_result: 'not_attempted' })),
+    'The run was interrupted before it finished, and nothing was uploaded.'
+  );
+  for (const state of ['cancelled', 'interrupted', 'failed']) {
+    assert.match(explainOutcome(makeRun({ state, ...partial })).at(-1), /only partial/);
+  }
+  const waiting = { state: 'cancelled', started_at: null, upload_result: 'not_attempted' };
+  assert.equal(describeOutcome(makeRun(waiting)), 'The run was cancelled before it started.');
+  assert.deepEqual(explainOutcome(makeRun({ ...waiting, upload_reason: 'run_not_finished' })), []);
+});
+
+test('unknown reasons still make a sentence', () => {
+  assert.equal(describeOutcome(makeRun({ state: 'failed', reason: 'new' })), 'The run failed.');
+});
+
+test('a failed run says whether anything was processed', () => {
+  const failed = { state: 'failed', reason: 'exports_failed' };
+  assert.equal(describeOutcome(makeRun(failed)), 'Some of the data could not be processed.');
+  const files = { succeeded: 0, failed: 0, total: 0 };
+  assert.equal(describeOutcome(makeRun(failed, { files })), 'The data could not be processed.');
+});
+
+test('activity', () => {
+  const current = { processor: 'iMessage', action: 'Copying files', done: 3, total: null };
+  const run = makeRun({ state: 'running' }, { current });
+  assert.deepEqual(describeActivity(run), {
+    title: 'iMessage: Copying files', done: 3, total: null, announcement: 'Processing iMessage',
+  });
+  const uploads = [{ album: 'x', status: 'running' }];
+  assert.equal(describeActivity(makeRun({ state: 'running' }, { uploads })).title, 'Uploading to x');
+  assert.equal(describeActivity({ ...run, cancelling: true }).title, 'Stopping');
+});
+
+test('names and problems', () => {
+  assert.equal(getRunName({ exports: ['a', 'b', 'c'] }), 'a and 2 more');
+  assert.deepEqual(
+    groupProblems([
+      { reason: 'x', count: 2, processors: ['A'] },
+      { reason: 'y', count: 3, processors: ['A'] },
+      { reason: 'x', count: 2, processors: ['A', 'B'] },
+    ]),
+    [{ reason: 'x', count: 4, processors: ['A', 'B'] }, { reason: 'y', count: 3, processors: ['A'] }]
+  );
+});

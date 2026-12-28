@@ -5,6 +5,7 @@ import SettingsPanel from './components/SettingsPanel';
 import ViewerInterface from './components/ViewerInterface';
 import MediaInterface from './components/MediaInterface';
 import ContactsInterface from './components/ContactsInterface';
+import RunsInterface from './components/RunsInterface';
 import { TabBar } from './components/ui/Field';
 import styles from './styles/App.module.css';
 
@@ -12,6 +13,7 @@ const TAB_OPTIONS = [
   { value: 'viewer', label: 'Messages' },
   { value: 'media', label: 'Media' },
   { value: 'contacts', label: 'Contacts' },
+  { value: 'runs', label: 'Runs' },
   { value: 'settings', label: 'Settings' },
 ];
 
@@ -32,6 +34,7 @@ const TABS = {
     sorts: ['message_count', 'alphabetical', 'identity_count'],
     filters: { sort: 'identity_count', platforms: [], hasMessages: false, search: '' },
   },
+  runs: { selection: ['view', 'run'], sorts: [], filters: {} },
   settings: { selection: ['section'], sorts: [], filters: {} },
 };
 
@@ -153,6 +156,7 @@ function App() {
     (contact) => navigate('contacts', { contact }), [navigate]);
   const handleContactsFiltersChange = useCallback(
     (filters) => changeFilters('contacts', filters), [changeFilters]);
+  const handleRunsOpen = useCallback((changes) => navigate('runs', changes), [navigate]);
   const handleSettingsSectionChange = useCallback(
     (section) => navigate('settings', { section }), [navigate]);
   const handleOpenImport = useCallback(
@@ -201,6 +205,14 @@ function App() {
         dataVersion={dataVersion}
         onDataChange={handleDataChange}
         onOpenImport={handleOpenImport}
+      />
+    ),
+    runs: (
+      <RunsInterface
+        visible={activeTab === 'runs'}
+        runId={route.runs.run}
+        showExports={route.runs.view === 'exports'}
+        onOpen={handleRunsOpen}
       />
     ),
     settings: (

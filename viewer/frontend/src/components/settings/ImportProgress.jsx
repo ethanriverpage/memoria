@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatElapsed } from '../../utils/format';
 import { getPlatformName } from '../../utils/platformTheme';
-import { Button, Spinner } from '../ui/Button';
+import { Button } from '../ui/Button';
 import Notice from '../ui/Notice';
-import styles from '../../styles/Settings.module.css';
+import ProgressCard from '../ui/ProgressCard';
 
 const PHASES = {
   scanning: 'Looking through the exports',
@@ -67,42 +67,21 @@ function ImportProgress({ status, connectionLost, onCancel }) {
   )];
 
   return (
-    <div className={styles.progress}>
-      <div className={styles.progressHeader}>
-        <Spinner />
-        <span className={styles.progressTitle} role="status">{title}</span>
-        <Button onClick={handleCancel} busy={cancelling}>Cancel</Button>
-      </div>
-      {progress && (
-        <>
-          <div
-            className={styles.bar}
-            role="progressbar"
-            aria-label={title}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progress.percent)}
-          >
-            <div
-              className={styles.barFill}
-              style={{ transform: `scaleX(${Math.min(progress.percent, 100) / 100})` }}
-            />
-          </div>
-          <div className={styles.progressText}>
-            <span>{progress.current.toLocaleString()} of {progress.total.toLocaleString()}</span>
-            <span>{timeLeft && `About ${formatElapsed(timeLeft)} left`}</span>
-          </div>
-        </>
-      )}
-      <div className={styles.progressText}>
-        <span>{platforms.join(', ')}</span>
-        <span>{startedAt && formatElapsed((now - new Date(startedAt)) / 1000)}</span>
-      </div>
+    <ProgressCard
+      title={title}
+      announce
+      done={progress?.current}
+      total={progress?.total}
+      timeLeft={timeLeft && `About ${formatElapsed(timeLeft)} left`}
+      detail={platforms.join(', ')}
+      elapsed={startedAt && formatElapsed((now - new Date(startedAt)) / 1000)}
+      action={<Button onClick={handleCancel} busy={cancelling}>Cancel</Button>}
+    >
       {connectionLost && (
         <Notice tone="error">The server isn&apos;t responding. Trying again.</Notice>
       )}
       {error && <Notice tone="error">Couldn&apos;t cancel the import. {error}</Notice>}
-    </div>
+    </ProgressCard>
   );
 }
 
