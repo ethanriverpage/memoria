@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS exports (
     full_path TEXT NOT NULL,                      -- Full filesystem path to export
     platform TEXT NOT NULL,                       -- Platform enum value
     imported_at TEXT NOT NULL DEFAULT (datetime('now')),
-    message_count INTEGER NOT NULL DEFAULT 0      -- Messages imported from this export
+    message_count INTEGER NOT NULL DEFAULT 0,     -- Messages imported from this export
+    exported_at TEXT                              -- When it was made (Instagram only)
 );
 
 CREATE INDEX IF NOT EXISTS idx_exports_platform ON exports(platform);
@@ -122,6 +123,24 @@ CREATE INDEX IF NOT EXISTS idx_participants_conversation ON conversation_partici
 CREATE INDEX IF NOT EXISTS idx_participants_identity ON conversation_participants(identity_id);
 -- Covering index for common participant lookups
 CREATE INDEX IF NOT EXISTS idx_conv_participants_lookup ON conversation_participants(conversation_id, identity_id);
+
+
+-- CONVERSATION NAMES (Instagram only)
+-- Its exports only have the current names of people. Which names an export used
+-- in a conversation tells whether two names can be the same person: not if one
+-- export has both.
+
+CREATE TABLE IF NOT EXISTS conversation_names (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    export_id TEXT NOT NULL REFERENCES exports(id) ON DELETE CASCADE,
+    identity_id TEXT NOT NULL REFERENCES contact_identities(id) ON DELETE CASCADE,
+    role TEXT,                                    -- 'me', 'other' (in 1:1 chats) or NULL
+    
+    PRIMARY KEY (conversation_id, export_id, identity_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_conversation_names_export ON conversation_names(export_id);
+CREATE INDEX IF NOT EXISTS idx_conversation_names_identity ON conversation_names(identity_id);
 
 
 -- MESSAGES

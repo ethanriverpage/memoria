@@ -114,6 +114,14 @@ class IdentityResolver:
                 self._me_display_name = me.display_name
                 logger.debug(f"Set me display name: {me.display_name}")
     
+    def normalize(self, platform: Platform, identifier: str) -> str:
+        """Return an identifier the way contact_identities has it."""
+        return self._normalize(platform, identifier)[0]
+
+    def is_me(self, platform: Platform, normalized: str) -> bool:
+        """Whether an export named the owner like this."""
+        return (platform, normalized) in self._me_identities
+
     def _normalize(
         self, platform: Platform, identifier: str
     ) -> tuple[str, IdentityType]:
@@ -129,6 +137,7 @@ class IdentityResolver:
         platform: Platform,
         identifier: str,
         display_name: Optional[str] = None,
+        contact_id: Optional[str] = None,
     ) -> str:
         """
         Resolve a raw identifier to a ContactIdentity ID.
@@ -140,6 +149,7 @@ class IdentityResolver:
             platform: The platform this identifier is from
             identifier: Raw identifier (phone, email, username)
             display_name: Optional display name from the platform
+            contact_id: Contact that a new identity belongs to, if it is known
             
         Returns:
             ContactIdentity ID
@@ -175,7 +185,7 @@ class IdentityResolver:
         # identities to other contacts with the same display name
         if is_me:
             contact_id = self._get_or_create_me_contact()
-        else:
+        elif contact_id is None:
             # Check for definitive match (same phone/email on different platform)
             contact_id = self._find_definitive_match(normalized, identity_type)
             

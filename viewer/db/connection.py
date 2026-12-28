@@ -195,6 +195,24 @@ def init_database(db_path: Optional[Path] = None) -> None:
         _run_migrations(conn)
 
 
+def upgrade_schema(conn: sqlite3.Connection) -> None:
+    """Bring a database up to date inside the transaction that is already open.
+
+    init_database() commits after each step, this doesn't.
+    """
+    _add_missing_columns(conn)
+    statement = ""
+    schema = (Path(__file__).parent / "schema.sql").read_text()
+    for line in schema.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            # Settings of the connection can't change during a transaction
+            if "PRAGMA" not in statement:
+                conn.execute(statement)
+            statement = ""
+    _run_migrations(conn)
+
+
 # Columns added since the first version, by table
 ADDED_COLUMNS = {
     "contacts": {
@@ -205,6 +223,7 @@ ADDED_COLUMNS = {
     "conversations": {"export_id": "TEXT REFERENCES exports(id)"},
     "messages": {"export_id": "TEXT REFERENCES exports(id)"},
     "attachments": {"thumbnail_data": "BLOB"},
+    "exports": {"exported_at": "TEXT"},
 }
 
 

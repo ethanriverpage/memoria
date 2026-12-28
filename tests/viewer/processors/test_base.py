@@ -1,6 +1,7 @@
 """Unit tests for base processor interface and utilities."""
 
 import pytest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -227,8 +228,39 @@ class TestNormalizedMessageCanonicalId:
         
         assert canonical_id.startswith("instagram:")
         assert "conv-456" in canonical_id
-        assert "instagram_user" in canonical_id
+        # Names change between exports, so the ID leaves the sender out
+        assert "instagram_user" not in canonical_id
     
+    @pytest.mark.parametrize("platform, message_type, expected", [
+        ("imessage", "text", "imessage:guid-1:v2"),
+        ("google_chat", "text", "google_chat:guid-1"),
+        (
+            "snapchat",
+            "text",
+            "snapchat:friend_12345678901:1651399200000000:pat:185f8db32271",
+        ),
+        (
+            "snapchat",
+            "media",
+            "snapchat:friend_12345678901:1651399200000000:pat:185f8db32271",
+        ),
+    ])
+    def test_ids_of_other_platforms_never_change(
+        self, message_factory, platform, message_type, expected
+    ):
+        """Databases have these IDs, so another form would add messages again."""
+        msg = message_factory.create(
+            platform=platform,
+            platform_id="guid-1",
+            conversation_id="friend_12345678901",
+            sender="pat",
+            text="Hello",
+            timestamp=datetime(2022, 5, 1, 10, 0, tzinfo=timezone.utc),
+            message_type=message_type,
+            raw_metadata={"edit_version": 2},
+        )
+        assert msg.generate_canonical_id() == expected
+
     def test_canonical_id_consistent_for_same_message(self, message_factory, fixed_time):
         """Test that canonical ID is consistent for the same message data."""
         msg1 = message_factory.create(

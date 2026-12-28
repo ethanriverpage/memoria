@@ -13,6 +13,12 @@ LINK_DMS = """
         WHERE cp.conversation_id = conversations.id
         AND c.is_me = 0
         AND ci.identity_value != 'unknown'
+        -- The owner, under a name that is not linked to "Me"
+        AND NOT EXISTS (
+            SELECT 1 FROM conversation_names n
+            WHERE n.conversation_id = cp.conversation_id
+            AND n.identity_id = ci.id AND n.role = 'me'
+        )
         ORDER BY (
             -- Older SQLite versions cannot see the updated table from in here
             SELECT COUNT(*) FROM messages m

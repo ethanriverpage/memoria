@@ -18,6 +18,8 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 from viewer.db.enums import Platform, MessageType
 from .base import BaseProcessor
+from .instagram_ids import conversation_id as id_of_folder
+from .instagram_ids import date_in_name, deleted_user_id
 from .types import (
     NormalizedMessage,
     NormalizedConversation,
@@ -148,7 +150,7 @@ class InstagramProcessor(BaseProcessor):
 
             # Named after the conversation, so that the next import finds the
             # same person and another export's deleted user stays separate
-            unique_id = f"deleted_user:{self._current_conversation_id}"
+            unique_id = deleted_user_id(self._current_conversation_id)
             unique_display = "Deleted User"
 
             # Cache for subsequent encounters in this conversation
@@ -353,6 +355,47 @@ class InstagramProcessor(BaseProcessor):
         if message_requests.exists():
             yield from self._process_folder(message_requests, me_username)
 
+    def _message_folders(self, path: Path) -> list[Path]:
+        """Get the folders that hold conversations."""
+        inbox = self._get_inbox_path(path)
+        if not inbox:
+            return []
+        folders = (inbox, inbox.parent / "message_requests")
+        return [folder for folder in folders if folder.is_dir()]
+
+    def conversation_ids(self, path: Path) -> set[str]:
+        """Get the IDs of all conversations in an export, without reading them."""
+        return {
+            id_of_folder(conv_dir.name)
+            for folder in self._message_folders(path)
+            for conv_dir in folder.iterdir()
+            if conv_dir.is_dir()
+        }
+
+    def exported_at(self, path: Path) -> str:
+        """
+        Tell when an export was made, to know which of two has the newer names.
+
+        This is the date in the folder's name or, without one, the date of the
+        newest message. Copying an export changes the dates of its files.
+        """
+        named = date_in_name(path.name)
+        if named:
+            return named
+        newest = ""
+        for folder in self._message_folders(path):
+            # The first message of the first file is the newest one
+            for html_file in folder.glob("*/message_1.html"):
+                html = html_file.read_text(encoding="utf-8", errors="replace")
+                for text in re.findall(
+                    r">\s*([A-Z][a-z]+ \d{1,2}, \d{4},? \d{1,2}:\d{2}[^<]*)<", html
+                ):
+                    timestamp = self._try_parse_timestamp(text)
+                    if timestamp:
+                        newest = max(newest, timestamp.isoformat())
+                        break
+        return newest
+
     def _is_current_format(self, path: Path) -> bool:
         """Check if export uses current (2023+) format."""
         return (path / "your_instagram_activity" / "messages" / "inbox").exists()
@@ -385,7 +428,7 @@ class InstagramProcessor(BaseProcessor):
             if "ai_conversation" in conv_dir.name.lower():
                 continue
 
-            conv_id = conv_dir.name
+            conv_id = id_of_folder(conv_dir.name)
 
             # Find all HTML files
             html_files = sorted(
