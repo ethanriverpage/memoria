@@ -1,6 +1,5 @@
 """Whole runs with --events-file, on the synthetic exports."""
 
-import json
 import os
 import shutil
 import subprocess
@@ -9,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from tests.helpers.cli_runs import KEY, REPO_ROOT, run
+
 EXPORTS = REPO_ROOT / "fixtures/exports"
 NAMES = [
     "google-alexrivera-20251007",
@@ -17,7 +17,6 @@ NAMES = [
     "imessage-mac-20251202",
     "snapchat-alexrivera-20240610",
 ]
-KEY = "FAKE-SECRET-KEY"
 
 pytestmark = [
     pytest.mark.integration,
@@ -30,43 +29,6 @@ def originals(tmp_path) -> Path:
     for name in NAMES:
         shutil.copytree(EXPORTS / name, tmp_path / "in" / name)
     return tmp_path / "in"
-
-
-def run(tmp_path: Path, *args: str, upload: bool = False, **env_extra: str):
-    """Run the command line and return (exit code, events, raw events, output)."""
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("IMMICH", "MEMORIA", "DEDUP", "CROSS_", "CONSOLIDATE"))
-    }
-    env["PREPROCESSING_DIR"] = str(tmp_path / "pre")
-    if upload:
-        fake = tmp_path / "bin/immich"
-        fake.parent.mkdir(exist_ok=True)
-        # Uploads to an iMessage album fail
-        fake.write_text('#!/bin/sh\ncase "$*" in *iMessage/*) exit 3;; esac\n')
-        fake.chmod(0o755)
-        env["PATH"] = f"{fake.parent}:{env['PATH']}"
-        env["IMMICH_INSTANCE_URL"] = "http://127.0.0.1:9"
-        env["IMMICH_API_KEY"] = KEY
-        env["IMMICH_TAG_PLATFORMS"] = "false"
-    else:
-        args += ("--skip-upload",)
-    env.update(env_extra)
-    path = tmp_path / "events.jsonl"
-    result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "memoria.py"), *args]
-        + ["-o", str(tmp_path / "out"), "--events-file", str(path)],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        stdin=subprocess.DEVNULL,
-    )
-    raw = path.read_text() if path.exists() else ""
-    events = [json.loads(line) for line in raw.splitlines()]
-    return result.returncode, events, raw, result.stdout + result.stderr
 
 
 def of_type(events, type_):
