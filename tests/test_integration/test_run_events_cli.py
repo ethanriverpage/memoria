@@ -136,7 +136,10 @@ def test_upload_events_from_the_upload_thread(tmp_path, originals):
     )
     assert code == 0, output[-3000:]
     check_common(events)
-    assert events[-1]["uploads_succeeded"] == len(of_type(events, "upload_finished"))
+    # The fake Immich command refuses the album of the combined iMessage exports
+    assert events[-1]["uploads_failed"] == 1
+    finished = of_type(events, "upload_finished")
+    assert events[-1]["uploads_succeeded"] == len(finished) - 1
     assert KEY not in raw
 
 

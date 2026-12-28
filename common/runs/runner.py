@@ -23,9 +23,15 @@ from common.runs.events import EventSink, NullEvents, ProcessorEvents, warn
 from common.runs.exports import _process_export_worker, process_single_export
 from common.runs.options import RunOptions, RunResult
 from common.runs.registry import is_known_processor, load_all_processors
-from common.runs.uploads import Uploader, upload_only_mode, upload_worker_thread
+from common.runs.uploads import (
+    Uploader,
+    upload_and_tag,
+    upload_only_mode,
+    upload_worker_thread,
+)
 from common.upload.immich import verify_auth
 from common.upload.platform_tagging import apply_platform_tags_for_upload_target
+from common.upload.targets import build_upload_targets
 from processors.registry import ProcessorRegistry
 
 logger = logging.getLogger(__name__)
@@ -408,6 +414,7 @@ def _run(
                 events, processor.get_name(), exports=[p.name for p in paths]
             )
             processor_events.start()
+            success = False
             try:
                 with processor_events.activity():
                     success = processor.process_consolidated(
@@ -449,6 +456,29 @@ def _run(
                     processor=processor.get_name(),
                     exports=[p.name for p in paths],
                 )
+
+            if success and immich_enabled and consolidated_output:
+                # The files of all exports are in one folder and carry the name of the
+                # first export, so they go to its album
+                logger.info("Starting Immich uploads:")
+                for up_path, album_name in build_upload_targets(
+                    processor,
+                    str(paths[0]),
+                    str(
+                        Path(consolidated_output) / processor.get_output_subdirectory()
+                    ),
+                ):
+                    upload_and_tag(
+                        uploader,
+                        path=up_path,
+                        album=album_name,
+                        processor=processor.get_name(),
+                        url=immich_url,
+                        key=immich_key,
+                        concurrency=immich_concurrency,
+                        skip_hash=immich_skip_hash,
+                        tag_platforms=immich_tag_platforms,
+                    )
 
         # Remove consolidated exports from normal processing
         dirs_to_process = [d for d in dirs_to_process if d not in consolidated_paths]

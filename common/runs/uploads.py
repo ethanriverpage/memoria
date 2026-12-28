@@ -76,6 +76,59 @@ class Uploader:
             return None
 
 
+def upload_and_tag(
+    uploader: Uploader,
+    *,
+    path: str,
+    album: str,
+    processor: str,
+    url: Optional[str],
+    key: Optional[str],
+    concurrency: int,
+    skip_hash: bool,
+    tag_platforms: bool,
+) -> None:
+    """Upload a folder to an album and tag its files.
+
+    Problems are logged and reported, but not raised: they don't fail the run.
+    """
+    try:
+        rc = uploader.upload(
+            path=path,
+            album=album,
+            processor=processor,
+            url=url,
+            key=key,
+            skip_hash=skip_hash,
+            concurrency=concurrency,
+            include_hidden=False,
+            recursive=True,
+        )
+    except Exception as e:
+        logger.error("  Upload failed for %s -> %s: %s", path, album, e)
+        return
+    if rc != 0:
+        logger.warning("  %s -> %s from %s (rc=%d)", processor, album, path, rc)
+        return
+    logger.info("  %s -> %s from %s", processor, album, path)
+
+    if not tag_platforms:
+        return
+    try:
+        tagged = apply_platform_tags_for_upload_target(
+            upload_path=path,
+            album_name=album,
+            dedup_manifest_path=None,
+            immich_url=url,
+            immich_key=key,
+        )
+        for platform, count in (tagged or {}).items():
+            logger.info("    Tagged %d assets with %s", count, platform)
+    except Exception as e:
+        logger.warning("    Platform tagging failed: %s", e)
+        warn(uploader.events, "tagging_failed", album=album)
+
+
 def upload_worker_thread(
     upload_queue,
     immich_url: str,
