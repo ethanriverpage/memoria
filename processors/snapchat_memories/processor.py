@@ -33,6 +33,7 @@ from common.detection import detect_from_dirname
 from common.failures import FailureTracker
 from common.files.filter import BannedFilesFilter
 from common.files.naming import FilenameGenerator
+from common.files.written import Source, listed_sources
 from common.files.timestamps import update_file_timestamps
 from common.files.types import get_media_type, MediaType
 from common.media.overlay import (
@@ -677,6 +678,8 @@ def _process_preprocessed(
         export_username,
         service="memories",
         include_content_hash=(dedup_manifest is not None),
+        output_dir=output_dir,
+        compare=listed_sources(media_files),
     )
 
     processing_tasks = []
@@ -728,9 +731,13 @@ def _process_preprocessed(
         extensions = [file_ext]
         if overlay_source_path:
             extensions.append(".mkv")
+        source = Source(source_path, content_hash, overlay_source_path)
         output_filename = (
             filename_gen.generate_base(
-                canonical_ts, extensions, content_hash=content_hash
+                canonical_ts,
+                extensions,
+                content_hash=content_hash,
+                sources=[source] * len(extensions),
             )
             + file_ext
         )
@@ -764,6 +771,8 @@ def _process_preprocessed(
             dedup_manifest,
             skipped_secondary_files,
         )
+
+    filename_gen.save_sources()
 
     # Phase 1: Create all files with overlays in parallel
     log.processing_start(str(output_dir))

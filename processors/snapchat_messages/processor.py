@@ -21,6 +21,7 @@ from common.dedup.description import (
 from common.detection import detect_from_dirname
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.written import Source
 from common.files.timestamps import update_file_timestamps
 from common.files.types import get_media_type, MediaType
 from common.files.utils import copy_file, short_path
@@ -936,6 +937,8 @@ def _process_snapchat_working_directory(
         export_username,
         service="msgs",
         include_content_hash=(dedup_manifest is not None),
+        output_dir=output_dir,
+        compare=[media_file for media_file, _ in matched_files],
     )
     output_filenames = []  # List of output filenames in same order as dated_files
     dated_files = []  # matched_files that can be named, with their own message dict
@@ -974,13 +977,18 @@ def _process_snapchat_working_directory(
         # If adding the overlay fails, the video is saved under its own extension,
         # so that name must be free too
         extensions = [".mkv", file_ext] if will_have_overlay else [file_ext]
+        source = Source(media_file, content_hash, overlay_source_path or None)
         output_filenames.append(
             filename_gen.generate_base(
-                canonical_ts, extensions, content_hash=content_hash
+                canonical_ts,
+                extensions,
+                content_hash=content_hash,
+                sources=[source] * len(extensions),
             )
             + extensions[0]
         )
     matched_files = dated_files
+    filename_gen.save_sources()
 
     # Process matched files with parallel processing
     logger.info(

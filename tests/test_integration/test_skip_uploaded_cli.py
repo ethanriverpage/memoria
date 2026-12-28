@@ -84,7 +84,9 @@ def uploads(events):
 
 def media_in(path):
     files = [
-        p for p in path.rglob("*.*") if p.is_file() and "issues" not in p.parts
+        p
+        for p in path.rglob("*.*")
+        if p.is_file() and "issues" not in p.parts and not p.name.startswith(".")
     ]
     return {m.hash for m in read_media(files, show_progress=False).values()}
 

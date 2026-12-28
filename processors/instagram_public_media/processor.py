@@ -29,6 +29,7 @@ from common.dedup.description import (
 )
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.written import Source, listed_sources
 from common.files.utils import short_path
 from common.media.exiftool import (
     DescriptionWriteSpec,
@@ -519,6 +520,8 @@ def _process_working_directory(
                 export_username,
                 service=media_type,
                 include_content_hash=use_content_hash,
+                output_dir=os.path.join(output_dir, media_type),
+                compare=listed_sources(media_posts),
             )
         return generators[media_type]
 
@@ -575,6 +578,7 @@ def _process_working_directory(
                 canonical_ts,
                 file_ext,
                 content_hash=content_hash,
+                source=Source(full_source_path, content_hash),
             )
 
             # Get original filename for XMP:PreservedFileName embedding
@@ -622,6 +626,9 @@ def _process_working_directory(
             dedup_manifest,
             skipped_secondary_files,
         )
+
+    for generator in generators.values():
+        generator.save_sources()
 
     # Use shared batch processing utility (copy files only)
     results = process_batches_threaded(

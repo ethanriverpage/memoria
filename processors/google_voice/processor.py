@@ -23,6 +23,7 @@ from common.dedup.description import (
 )
 from common.failures import FailureTracker
 from common.files.naming import FilenameGenerator
+from common.files.written import Source, listed_sources
 from common.files.utils import short_path
 from common.media.exiftool import (
     DescriptionWriteSpec,
@@ -396,6 +397,8 @@ def _process_working_directory(
         export_username,
         service="voice",
         include_content_hash=(dedup_manifest is not None),
+        output_dir=output_dir,
+        compare=listed_sources(metadata_json),
     )
     processing_tasks = []
 
@@ -449,6 +452,7 @@ def _process_working_directory(
             canonical_ts,
             file_ext,
             content_hash=content_hash,
+            source=Source(full_source_path, content_hash),
         )
 
         # Get original filename for XMP:PreservedFileName embedding
@@ -487,6 +491,8 @@ def _process_working_directory(
             dedup_manifest,
             skipped_secondary_files,
         )
+
+    filename_gen.save_sources()
 
     # Process media files in parallel
     log.processing_start(output_dir)

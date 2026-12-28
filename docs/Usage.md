@@ -320,6 +320,19 @@ When using `--originals`, the same structure is used. Multiple exports from the 
 
 Exports from different platforms or users are kept separate.
 
+### Several runs into one folder
+
+Later runs can use the same output folder. They never replace a file that was made from a different original:
+
+- A different photo with the same date gets the next free number, such as `_2`.
+- The same photo with the same date keeps its name. It is written again, with the details from the latest run.
+
+For this, each folder with media has a hidden file called `.memoria-sources.jsonl`. It holds the names of the files and hashes of their originals. Keep it with the output if you move the folder.
+
+Folders from older versions don't have this file, so Memoria compares the media itself, which makes the first run slower. This needs ExifTool 12.60 or newer. Photos and videos with Snapchat overlays can't be recognized this way and are written a second time once.
+
+Runs that add hashes to the names, such as several exports with `--originals`, don't recognize files from runs that don't, and the other way around.
+
 ### Processed Filenames
 
 Files are renamed to include metadata:
