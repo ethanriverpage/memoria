@@ -220,6 +220,7 @@ function explainMissing(run) {
   if (!check?.counts?.missing || isUploading) return null;
   const { title } = describeCheck(check);
   if (canUploadAgain(run)) return `${title}. Upload again to send what is missing.`;
+  if (run.upload_again?.status === 'output_missing') return `${title}.`; // Said below
   return `${title}. Run this export again to send what is missing.`;
 }
 

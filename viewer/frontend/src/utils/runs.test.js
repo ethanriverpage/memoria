@@ -277,6 +277,8 @@ test('missing files can be uploaded again, also after a complete upload', () => 
   const uploading = { ...run, later_upload: { state: 'running' } };
   assert.equal(canUploadAgain(uploading), false);
   assert.deepEqual(explainOutcome(uploading), []);
+  const gone = { ...run, upload_again: { status: 'output_missing', missing: 3 } };
+  assert.equal(explainOutcome(gone).filter((text) => /run (this|the) export again/i.test(text)).length, 1);
   // Such as exports that were processed together
   assert.match(explainOutcome({ ...run, upload_again: null })[0], /Run this export again/);
 });

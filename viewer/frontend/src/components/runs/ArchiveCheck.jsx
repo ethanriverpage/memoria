@@ -19,15 +19,17 @@ function CheckProgress({ check, onCancel, busy }) {
   }, []);
 
   const isWaiting = check.state === 'queued';
-  let title = isWaiting ? 'Waiting to check' : check.current?.action || 'Preparing';
-  if (check.cancelling) title = 'Stopping';
+  let title = isWaiting ? 'Waiting to check the archive' : 'Checking the archive';
+  if (check.cancelling) title = 'Stopping the check';
+  let detail = check.current?.action || 'Preparing';
+  if (isWaiting) detail = check.waits_for_run ? 'Starts after the current run' : 'Starts in a moment';
   return (
     <ProgressCard
       title={title}
       waiting={isWaiting}
       done={check.current?.done}
       total={check.current?.total}
-      detail={isWaiting && (check.waits_for_run ? 'Starts after the current run' : 'Starts in a moment')}
+      detail={!check.cancelling && detail}
       elapsed={check.started_at && formatElapsed((now - new Date(check.started_at)) / 1000)}
       action={<Button onClick={onCancel} disabled={check.cancelling || busy}>Cancel</Button>}
     />

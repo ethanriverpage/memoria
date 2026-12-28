@@ -149,6 +149,8 @@ function ProblemGroup({ run }) {
   }
   if (!data) return null;
   if (!data.total && !warnings.length) {
+    // The list of problems was in the output
+    if (run.can_check === 'output_missing' || run.files_set_aside > 0) return null;
     return run.state === 'succeeded' && !isUploadProblem(run) && (
       <Group title="Problems"><Row label="No problems with any file" /></Group>
     );
