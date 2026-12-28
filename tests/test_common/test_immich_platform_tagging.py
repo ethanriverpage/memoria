@@ -145,6 +145,20 @@ class TestImmichAPIClient:
         assert call_args[1]["json"] == {"ids": ["asset1", "asset2"]}
 
     @patch("common.upload.immich_api.requests.request")
+    def test_tag_assets_in_batches(self, mock_request, client, mock_response):
+        """Large albums are tagged in several requests."""
+        mock_request.side_effect = lambda *args, **kwargs: mock_response(
+            200, [{"id": i, "success": True} for i in kwargs["json"]["ids"]]
+        )
+        ids = [f"asset{i}" for i in range(1201)]
+
+        result = client.tag_assets("tag1", ids)
+
+        sent = [call.kwargs["json"]["ids"] for call in mock_request.call_args_list]
+        assert [len(batch) for batch in sent] == [500, 500, 201]
+        assert [r["id"] for r in result] == ids
+
+    @patch("common.upload.immich_api.requests.request")
     def test_tag_assets_empty_list(self, mock_request, client, mock_response):
         """tag_assets returns empty list for empty asset IDs."""
         result = client.tag_assets("tag1", [])

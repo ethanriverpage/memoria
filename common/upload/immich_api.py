@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 # Largest page the metadata search accepts
 SEARCH_PAGE_SIZE = 1000
 
+# Assets tagged per request; one request for a whole album can time out
+TAG_BATCH_SIZE = 500
+
 # Default platform tag colors (match standalone/test_immich_api.py PLATFORM_TAGS)
 DEFAULT_PLATFORM_COLORS: Dict[str, str] = {
     "Google": "#34A853",
@@ -265,14 +268,16 @@ class ImmichAPIClient:
         Returns:
             Response data (list of results per asset)
         """
-        if not asset_ids:
-            return []
-        response = self._request(
-            "PUT",
-            f"/tags/{tag_id}/assets",
-            json={"ids": asset_ids},
-        )
-        return response.json()
+        results: List[Dict[str, Any]] = []
+        for start in range(0, len(asset_ids), TAG_BATCH_SIZE):
+            response = self._request(
+                "PUT",
+                f"/tags/{tag_id}/assets",
+                json={"ids": asset_ids[start : start + TAG_BATCH_SIZE]},
+                timeout=max(self.timeout, 120),
+            )
+            results.extend(response.json())
+        return results
 
     def upsert_tags(
         self, asset_ids: List[str], tag_ids: List[str]
