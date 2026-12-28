@@ -319,6 +319,15 @@ class ImazingPreprocessor(PreprocessorBase):
             self.matched_csv_keys.add(cache_key)
             return self.csv_message_cache[cache_key]
 
+        # iMazing can convert HEIC photos to JPG, but the CSV keeps the HEIC name
+        path = Path(original_filename)
+        if path.suffix.lower() in {".jpg", ".jpeg"}:
+            for ext in (".heic", ".HEIC", ".heif", ".HEIF"):
+                cache_key = (timestamp_str, path.stem + ext)
+                if cache_key in self.csv_message_cache:
+                    self.matched_csv_keys.add(cache_key)
+                    return self.csv_message_cache[cache_key]
+
         # Try with slight timestamp variations
         # (CSV might have slightly different precision)
         for key, value in self.csv_message_cache.items():

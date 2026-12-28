@@ -182,6 +182,47 @@ class TestImazingFilenamePattern:
         ).exists()
 
 
+class TestImazingConvertedPhotos:
+    """iMazing can convert HEIC photos to JPG while the CSV keeps the HEIC name."""
+
+    @pytest.mark.parametrize("csv_name", ["IMG_0001.HEIC", "IMG_0001.heic"])
+    def test_converted_photo_keeps_its_message(
+        self, imazing_export_dir, imazing_output_dir, csv_name
+    ):
+        from processors.imessage.preprocess_imazing import ImazingPreprocessor
+
+        (imazing_export_dir / "Device-Info.txt").write_text(
+            "Exported by iMazing\nName: Test iPhone\n"
+        )
+        create_imazing_media_file(
+            imazing_export_dir, "2021-01-15 14 30 00", "John Doe", "IMG_0001.jpg"
+        )
+        create_imazing_csv(
+            imazing_export_dir,
+            "John Doe",
+            [
+                {
+                    "message_date": "2021-01-15 14:30:00",
+                    "attachment": csv_name,
+                    "text": "Hello!",
+                    "type": "Outgoing",
+                }
+            ],
+        )
+
+        pre = ImazingPreprocessor(imazing_export_dir, imazing_output_dir)
+        assert pre.run()
+
+        metadata = json.loads((imazing_output_dir / "metadata.json").read_text())
+        messages = [
+            message
+            for conversation in metadata["conversations"].values()
+            for message in conversation["messages"]
+        ]
+        assert [(m["content"], m["is_sender"]) for m in messages] == [("Hello!", True)]
+        assert len(pre.matched_csv_keys) == len(pre.csv_message_cache) == 1
+
+
 class TestImazingOrphanDetection:
     """Tests for orphaned media/metadata detection."""
 
