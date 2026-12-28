@@ -41,9 +41,25 @@ jobs:
           cache: pip
 
       - name: Install system tools
+        timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libimage-exiftool-perl ffmpeg libmagic1
+          # The package servers sometimes stop answering. Only downloads have a time
+          # limit, as stopping an installation could leave it broken
+          packages="libimage-exiftool-perl ffmpeg libmagic1"
+          options="-o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
+          download() {
+            sudo timeout -k 10 45 apt-get update -q $options &&
+              sudo timeout -k 10 75 apt-get install -y -q --download-only $options $packages
+          }
+          for attempt in 1 2 3; do
+            if download; then
+              sudo apt-get install -y -qq --no-download $packages
+              exit
+            fi
+            echo "::warning::Downloading the system tools failed or took too long (attempt $attempt of 3)"
+            sleep 5
+          done
+          exit 1
 
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-viewer.txt pytest hypothesis httpx
