@@ -230,7 +230,7 @@ function App() {
       <SettingsProvider>
         <div className={styles.app}>
           <header className={styles.bar}>
-            <h1 className={styles.brand}>Messages Archive</h1>
+            <h1 className={styles.brand}>Memoria</h1>
             <TabBar options={TAB_OPTIONS} value={activeTab} onChange={(tab) => navigate(tab)} label="Main" />
           </header>
           <main className={styles.main}>
