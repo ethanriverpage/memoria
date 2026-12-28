@@ -49,16 +49,24 @@ def rename_people(caption: str, resolve: Resolve) -> str:
         resolve: Returns the name for a person, or None to leave them as they are.
 
     Returns:
-        The new caption. Messages that are the same after this are only there once.
+        The new caption. Messages of a source that are the same after this are only
+        there once.
     """
     if not is_from_memoria(caption):
         return caption
-    first, *lines = caption.split("\n")
-    source = _SOURCE.match(first)["path"].split("/")
-    result = [first]
-    for line in lines:
+    source: list = []
+    result: list = []
+    start = 0
+    for line in caption.split("\n"):
+        # Uploads add the sources of other copies below the first one
+        header = _SOURCE.match(line)
+        if header:
+            source = header["path"].split("/")
+            start = len(result)
+            result.append(line)
+            continue
         new = _rename_line(line, source, resolve)
-        if new != line and new in result:
+        if new != line and new in result[start:]:
             continue
         result.append(new)
     return "\n".join(result)

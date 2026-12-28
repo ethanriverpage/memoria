@@ -26,7 +26,9 @@ from common.upload.immich_api import (
     ImmichAPIClient,
     ImmichAPIError,
 )
-from common.upload.details import Details, find_improvements, is_ready, read_details
+from common.upload.caption_store import CaptionStore
+from common.upload.combine import improve
+from common.upload.details import Details, is_ready, read_details
 from common.upload.media_hash import PHASE_UPLOAD, Media, read_media
 from common.upload.memory import Confirmed, UploadMemory, database_path, server_name
 from common.upload.pictures import find_pictures
@@ -269,16 +271,25 @@ class NewFileUploader:
             logger.error("%d file(s) did not arrive in Immich", counts.failed)
             returncode = returncode or 1
         visible = {id(group) for group in shown}
-        details_failed = self._add_details(
-            [(g.asset.id, files) for g, files in copies if g.asset and id(g) in visible]
-        )
+        store = memory.open_captions()
+        try:
+            details_failed = self._add_details(
+                [(g.asset.id, files) for g, files in copies if g.asset and id(g) in visible],
+                store,
+            )
+        finally:
+            if store:
+                store.close()
         return UploadOutcome(returncode, counts, assets, details_failed)
 
-    def _add_details(self, copies: Sequence[Tuple[str, List[Path]]]) -> int:
+    def _add_details(
+        self, copies: Sequence[Tuple[str, List[Path]]], store: Optional[CaptionStore]
+    ) -> int:
         """Give assets the captions and the exact time that only other copies have.
 
         Args:
             copies: Asset IDs, each with files that weren't uploaded because of it.
+            store: The original captions, if memoria captions changed any.
 
         Returns:
             Number of assets for which this didn't work. Their photos are in Immich, so
@@ -302,7 +313,7 @@ class NewFileUploader:
                     asset = self._client.get_asset(asset_id)
                 if "exifInfo" not in asset:
                     return True
-                changes = find_improvements(asset, known)
+                changes = improve(asset, known, store)
                 if changes:
                     self._client.update_asset(asset_id, changes)
                 return True

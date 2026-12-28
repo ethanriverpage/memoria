@@ -13,11 +13,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from common.upload.caption_store import CaptionStore
+from common.upload.combine import improve
 from common.upload.details import (
     Details,
     asset_times,
     can_merge,
-    find_improvements,
     get_description,
     is_ready,
     merge_descriptions,
@@ -219,12 +220,17 @@ def _color_profile(path: Path) -> Optional[str]:
     return hashlib.sha256(profile).hexdigest() if profile else None
 
 
-def move_copies_to_trash(client: ImmichAPIClient, sets: Iterable[CopySet]) -> int:
+def move_copies_to_trash(
+    client: ImmichAPIClient,
+    sets: Iterable[CopySet],
+    store: Optional[CaptionStore] = None,
+) -> int:
     """Move copies to the trash, after the asset that stays got what only they have.
 
     Args:
         client: The client. Its server must have a trash.
         sets: From find_copies().
+        store: The original captions, if memoria captions changed any.
 
     Returns:
         Number of copies that Immich confirmed to be in its trash. If something fails
@@ -238,10 +244,12 @@ def move_copies_to_trash(client: ImmichAPIClient, sets: Iterable[CopySet]) -> in
             "The trash is turned off, so copies would be gone for good"
         )
     with ThreadPoolExecutor(_THREADS) as executor:
-        return sum(executor.map(lambda copies: _move(client, copies), sets))
+        return sum(executor.map(lambda copies: _move(client, copies, store), sets))
 
 
-def _move(client: ImmichAPIClient, copies: CopySet) -> int:
+def _move(
+    client: ImmichAPIClient, copies: CopySet, store: Optional[CaptionStore]
+) -> int:
     keep_id = copies.keep["id"]
     ids = [asset["id"] for asset in copies.extra]
     try:
@@ -251,10 +259,10 @@ def _move(client: ImmichAPIClient, copies: CopySet) -> int:
         tags = {tag["id"] for asset in copies.extra for tag in asset.get("tags") or []}
         for tag in sorted(tags - {tag["id"] for tag in copies.keep.get("tags") or []}):
             client.tag_assets(tag, [keep_id])
-        texts = [Details(get_description(asset)) for asset in copies.extra]
         times = [asset_times(asset) for asset in copies.extra]
-        texts += [Details(taken=t[1].replace(microsecond=0)) for t in times if t]
-        changes = find_improvements(copies.keep, texts)
+        exact = [Details(taken=t[1].replace(microsecond=0)) for t in times if t]
+        changes = improve(copies.keep, exact, store, copies.extra)
+        description = changes.get("description", get_description(copies.keep))
         if changes:
             client.update_asset(keep_id, changes)
 
@@ -263,7 +271,7 @@ def _move(client: ImmichAPIClient, copies: CopySet) -> int:
         if (
             kept.get("isTrashed")
             or not albums <= set(client.find_albums_of(keep_id))
-            or merge_descriptions(saved, [t.description for t in texts]) != saved
+            or merge_descriptions(saved, [description]) != saved
         ):
             logger.debug("%s isn't complete, so its copies stay", keep_id)
             return 0
