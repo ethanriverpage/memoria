@@ -4,6 +4,7 @@ It behaves like Immich 2.7 where that matters here:
 - A file is an asset once per account, by SHA-1. Assets in the trash count too.
 - The command line tool adds new and existing files to the album, and exits with 0
   even if files could not be uploaded.
+- It leaves out what matches the last --ignore, and ignores the ones before.
 - The photo and the video of a Live Photo are paired by their content ID, whichever
   comes first. The video is then hidden and leaves its albums.
 """
@@ -26,8 +27,9 @@ KEY = "FAKE-SECRET-KEY"
 
 CLI = '''#!{python}
 import http.client, json, os, sys
-from fnmatch import fnmatch
 from urllib.parse import quote, urlsplit
+sys.path.insert(0, {root!r})
+from tests.helpers.globs import is_left_out
 args = sys.argv[1:]
 if args[0] != "upload":
     sys.exit(0)
@@ -50,7 +52,7 @@ ids = []
 for folder, _, names in os.walk(args[-1], followlinks=True):
     for name in sorted(names):
         relative = os.path.relpath(os.path.join(folder, name), args[-1])
-        if any(fnmatch(relative, p) or fnmatch("/" + relative, p) for p in ignored):
+        if is_left_out(relative, ignored):
             continue
         if not name.lower().endswith({extensions!r}):
             continue
@@ -90,6 +92,7 @@ class FakeImmich:
         (self._bin / "immich").write_text(
             CLI.format(
                 python=sys.executable,
+                root=str(Path(__file__).resolve().parents[2]),
                 log=str(self._log),
                 extensions=tuple(IMAGES + VIDEOS),
             )

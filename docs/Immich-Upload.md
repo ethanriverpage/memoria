@@ -43,7 +43,7 @@ IMMICH_TAG_PLATFORMS=true
 
 By default, the following folders are automatically excluded from uploads:
 
-- `issues/**` - The top-level "issues" folder
+- `issues/**` - Folders named "issues", at any level
 - `**/*matching/**` - Folders ending with "matching" (e.g., "needs matching")
 
 You can override these defaults by setting `IMMICH_IGNORE_PATTERNS` in your `.env` file or environment variables.

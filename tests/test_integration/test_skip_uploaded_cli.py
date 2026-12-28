@@ -226,13 +226,31 @@ def test_the_command_is_the_same_without_the_option(tmp_path, immich, memoria, t
     folder = str(two_outputs[0] / "iMessage/a/messages")
     assert immich.commands == [
         ["upload", "-A", "iMessage/a", "-c", "4", "--skip-hash", "--recursive"]
-        + ["--ignore", "issues/**", "--ignore", "**/*matching/**", folder]
+        + ["--ignore", "{issues/**,**/*matching/**}", folder]
     ]
     # and nothing else happens
     assert {path for _, path in immich.requests} <= {"/assets", "/albums"} | {
         f"/albums/{i}/assets" for i in immich.albums
     }
     assert not os.path.exists(os.environ["UPLOAD_DATABASE_PATH"])
+
+
+@pytest.mark.parametrize(
+    "patterns", [None, "**/issues/**,**/*matching/**", "**/issues/**"]
+)
+def test_ignored_folders_without_the_option(immich, memoria, two_outputs, patterns):
+    """The tool only keeps the last --ignore."""
+    folder = two_outputs[0] / "iMessage/a/messages"
+    for i, name in enumerate(
+        ("issues/failed-processing/set-aside.jpg", "needs_matching/unmatched.jpg")
+    ):
+        picture(folder / name, 90 + i)
+    extra = {"IMMICH_IGNORE_PATTERNS": patterns} if patterns else {}
+    memoria("--upload-only", two_outputs[0], **extra)
+    assert immich.commands[0].count("--ignore") == 1
+    assert "set-aside.jpg" not in immich.names()
+    assert ("unmatched.jpg" in immich.names()) == (patterns == "**/issues/**")
+    assert len(immich.assets) == 40 + (patterns == "**/issues/**")
 
 
 @pytest.mark.parametrize("option", ["--skip-upload", "--originals=x", "--upload-only=x"])

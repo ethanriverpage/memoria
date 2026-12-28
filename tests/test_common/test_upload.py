@@ -226,7 +226,15 @@ class TestUpload:
         idx = cmd.index("-c")
         assert cmd[idx + 1] == "8"
 
-    def test_includes_ignore_patterns(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "patterns, expected",
+        [
+            (["issues/**"], "issues/**"),
+            (["issues/**", "*.tmp"], "{issues/**,*.tmp}"),
+            (None, "{issues/**,**/*matching/**}"),
+        ],
+    )
+    def test_includes_ignore_patterns(self, tmp_path: Path, patterns, expected) -> None:
         """Should include ignore patterns."""
         test_path = tmp_path / "test"
         test_path.mkdir()
@@ -242,13 +250,13 @@ class TestUpload:
                 "Album",
                 None,
                 None,
-                ignore_patterns=["issues/**", "*.tmp"],
+                ignore_patterns=patterns,
             )
 
         cmd = mock_run.call_args[0][0]
-        assert "--ignore" in cmd
-        assert "issues/**" in cmd
-        assert "*.tmp" in cmd
+        # The tool only keeps the last --ignore
+        assert cmd.count("--ignore") == 1
+        assert cmd[cmd.index("--ignore") + 1] == expected
 
     def test_returns_process_returncode(self, tmp_path: Path) -> None:
         """Should return subprocess return code."""

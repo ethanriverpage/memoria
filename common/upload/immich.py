@@ -99,9 +99,11 @@ def upload(
     if recursive:
         cmd.append("--recursive")
 
-    # Add ignore patterns
-    for pattern in ignore_patterns:
-        cmd.extend(["--ignore", pattern])
+    # The tool only keeps the last --ignore, so several patterns have to be one
+    if len(ignore_patterns) > 1:
+        cmd += ["--ignore", "{" + ",".join(ignore_patterns) + "}"]
+    elif ignore_patterns:
+        cmd += ["--ignore", ignore_patterns[0]]
 
     cmd.append(path)
 
