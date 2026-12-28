@@ -58,11 +58,12 @@ There are no events if the command itself is wrong, for example because of an un
 | `immich_cli_missing` | The Immich command line tool is not installed |
 | `immich_not_configured` | The Immich URL or key is missing |
 | `no_processor_matched` | No processor recognizes the export |
-| `no_upload_targets` | There is nothing to upload |
+| `no_upload_targets` | There is nothing to upload, for the whole run or for one export |
 | `output_not_writable` | The output folder could not be created |
 | `preprocessing_failed` | The export could not be prepared |
 | `processor_not_in_export` | The processor chosen with `--processor` doesn't match the export |
 | `tagging_failed` | Files were uploaded, but not tagged with their platform |
+| `upload_not_attempted` | Files were processed, but no upload was tried for them |
 | `uploads_unfinished` | Uploads were still running an hour after processing, and were stopped |
 
 ## Reasons

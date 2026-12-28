@@ -76,6 +76,18 @@ class Uploader:
             return None
 
 
+def warn_not_uploaded(events: EventSink, output: Optional[str], **fields: Any) -> None:
+    """Report that nothing of a processed export is uploaded.
+
+    Args:
+        events: Receives the warning.
+        output: Folder with the files, or None if it isn't known.
+        **fields: What was processed.
+    """
+    empty = output is not None and Uploader._count_files(output) == 0
+    warn(events, "no_upload_targets" if empty else "upload_not_attempted", **fields)
+
+
 def upload_and_tag(
     uploader: Uploader,
     *,

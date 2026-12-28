@@ -132,6 +132,37 @@ def test_falls_back_to_one_upload_per_export(execute, monkeypatch, error):
     assert [e["code"] for e in events.of_type("warning")] == ["consolidation_failed"]
 
 
+def test_warns_if_nothing_is_uploaded(execute, monkeypatch, tmp_path):
+    # Without an output folder, the location of the files isn't known
+    monkeypatch.setattr(
+        IMessageProcessor, "process_consolidated", lambda *args, **kwargs: True
+    )
+    _, events, uploaded, _ = execute(output=False)
+    assert uploaded == []
+    (warning,) = events.of_type("warning")
+    assert warning["code"] == "upload_not_attempted"
+    assert warning["exports"] == IMESSAGE
+
+
+@pytest.mark.parametrize("dedup", ["false", "true"])
+@pytest.mark.parametrize(
+    ("files", "code"), [(0, "no_upload_targets"), (1, "upload_not_attempted")]
+)
+def test_warns_about_an_export_without_an_album(
+    execute, monkeypatch, tmp_path, dedup, files, code
+):
+    monkeypatch.setenv("CROSS_PROCESSOR_DEDUP", dedup)
+    monkeypatch.setenv("DEDUP_DATABASE_PATH", str(tmp_path / "dedup.db"))
+    monkeypatch.setenv("CONSOLIDATE_EXPORTS", "false")
+    for module in ("common.runs.exports", "common.upload.targets"):
+        monkeypatch.setattr(f"{module}.build_upload_targets", lambda *args: [])
+    monkeypatch.setattr(uploads.Uploader, "_count_files", staticmethod(lambda p: files))
+    _, events, uploaded, _ = execute()
+    assert uploaded == []
+    warnings = [e for e in events.of_type("warning") if e.get("export")]
+    assert [(e["code"], e["export"]) for e in warnings] == [(code, n) for n in IMESSAGE]
+
+
 def test_parallel(tmp_path, exports):
     copy_sample_exports(exports, [SNAPCHAT, "google-alexrivera-20251007"])
     code, events, _, output = run(

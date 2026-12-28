@@ -15,7 +15,7 @@ from common.processing import prepare_working_dir
 from common.runs.events import EventSink, NullEvents, ProcessorEvents, warn
 from common.runs.options import RunOptions
 from common.runs.registry import REPO_ROOT, load_all_processors
-from common.runs.uploads import Uploader
+from common.runs.uploads import Uploader, warn_not_uploaded
 from common.upload.platform_tagging import apply_platform_tags_for_upload_target
 from common.upload.targets import build_upload_targets
 from processors.registry import ProcessorRegistry
@@ -298,6 +298,14 @@ def process_single_export(
                 else:
                     effective_output = output_dir
 
+                if immich_enabled and not effective_output:
+                    warn_not_uploaded(
+                        events,
+                        None,
+                        export=input_path.name,
+                        processor=processor_name,
+                    )
+
                 # Upload to Immich if enabled
                 if immich_enabled and effective_output:
                     targets = build_upload_targets(
@@ -305,6 +313,12 @@ def process_single_export(
                     )
                     if not targets:
                         logger.info("No upload targets derived for this processor.")
+                        warn_not_uploaded(
+                            events,
+                            effective_output,
+                            export=input_path.name,
+                            processor=processor_name,
+                        )
                     else:
                         if upload_queue is not None:
                             # Queue uploads for the upload worker thread

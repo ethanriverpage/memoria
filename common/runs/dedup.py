@@ -23,6 +23,7 @@ from common.runs.events import (
 from common.runs.exports import _log_processor_end, _log_processor_start
 from common.runs.options import RunOptions
 from common.runs.registry import load_all_processors
+from common.runs.uploads import warn_not_uploaded
 from common.upload.targets import build_upload_targets
 from processors.registry import ProcessorRegistry
 
@@ -38,6 +39,7 @@ def _process_export_worker_dedup(
     temp_dir: str,
     processor_filter: Optional[str] = None,
     events: Optional[EventSink] = None,
+    upload: bool = False,
 ) -> tuple[str, int, int, list[tuple[str, str]], list[tuple[str, str, str, str | None]]]:
     """Process a single export directory in dedup mode (multiprocessing worker).
 
@@ -54,6 +56,7 @@ def _process_export_worker_dedup(
         temp_dir: Directory for temporary files.
         processor_filter: Optional processor name to filter to (case-insensitive).
         events: Receives the events of this export.
+        upload: Whether the files are uploaded afterwards.
 
     Returns:
         Tuple of:
@@ -155,6 +158,8 @@ def _process_export_worker_dedup(
                 results.append((f"{export_dir.name}/{processor_name}", "SUCCESS"))
 
                 # Collect upload targets for successful processing
+                targets = []
+                effective_output = None
                 if output_dir:
                     output_info = processor.get_output_info()
                     if output_info.service:
@@ -169,6 +174,13 @@ def _process_export_worker_dedup(
                         upload_targets.append(
                             (up_path, album_name, processor_name, manifest_path_str)
                         )
+                if upload and not targets:
+                    warn_not_uploaded(
+                        events,
+                        effective_output,
+                        export=export_dir.name,
+                        processor=processor_name,
+                    )
             else:
                 failed_count += 1
                 results.append((f"{export_dir.name}/{processor_name}", "FAILED"))
@@ -823,6 +835,7 @@ def run_phased_dedup_processing(
                     temp_dir,
                     processor_filter,
                     events,
+                    not options.skip_upload,
                 ): export_dir
                 for export_dir in dirs_to_process
             }
@@ -931,6 +944,8 @@ def run_phased_dedup_processing(
                         )
 
                         # Collect upload targets for successful processing
+                        targets = []
+                        effective_output = None
                         if output_dir:
                             output_info = processor.get_output_info()
                             if output_info.service:
@@ -947,6 +962,13 @@ def run_phased_dedup_processing(
                                 upload_targets.append(
                                     (up_path, album_name, processor.get_name(), str(manifest_path))
                                 )
+                        if not options.skip_upload and not targets:
+                            warn_not_uploaded(
+                                events,
+                                effective_output,
+                                export=export_dir.name,
+                                processor=processor_name,
+                            )
                     else:
                         failed_count += 1
                         status = "FAILED"

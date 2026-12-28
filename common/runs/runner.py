@@ -28,6 +28,7 @@ from common.runs.uploads import (
     upload_and_tag,
     upload_only_mode,
     upload_worker_thread,
+    warn_not_uploaded,
 )
 from common.upload.immich import verify_auth
 from common.upload.platform_tagging import apply_platform_tags_for_upload_target
@@ -297,7 +298,7 @@ def _run(
             run_phased_dedup_processing(
                 dirs_to_process,
                 registry,
-                options,
+                dataclasses.replace(options, skip_upload=not immich_enabled),
                 temp_dir,
                 options.log_file,
                 options.run_id,
@@ -457,7 +458,14 @@ def _run(
                     exports=[p.name for p in paths],
                 )
 
-            if success and immich_enabled and consolidated_output:
+            if success and immich_enabled and not consolidated_output:
+                warn_not_uploaded(
+                    events,
+                    None,
+                    processor=processor.get_name(),
+                    exports=[p.name for p in paths],
+                )
+            elif success and immich_enabled:
                 # The files of all exports are in one folder and carry the name of the
                 # first export, so they go to its album
                 logger.info("Starting Immich uploads:")
