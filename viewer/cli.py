@@ -357,7 +357,7 @@ def import_weaver(ctx):
 @import_group.command("contacts")
 @click.pass_context
 def import_contacts(ctx):
-    """Import contacts from vCard file (./import/contacts.vcf)."""
+    """Import contacts.vcf from the folder with the exports."""
     api_url = get_api_url(ctx)
 
     console.print("\n[bold blue]vCard Import[/bold blue]\n")

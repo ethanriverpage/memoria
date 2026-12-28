@@ -13,6 +13,7 @@ Usage:
     memoria.py --list-processors
     memoria.py serve
     memoria.py captions
+    memoria.py update-paths OLD NEW
 """
 
 import argparse
@@ -64,6 +65,10 @@ def main():
         from viewer.captions.command import main as captions
 
         return captions(sys.argv[2:])
+    if sys.argv[1:2] == ["update-paths"]:
+        from viewer.update_paths import main as update_paths
+
+        return update_paths(sys.argv[2:])
 
     parser = argparse.ArgumentParser(
         description="Process media exports. Automatically detects and runs all applicable processors.",

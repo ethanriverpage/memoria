@@ -5,8 +5,7 @@ import plistlib
 import sqlite3
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Iterator, Optional, Tuple, Union
-from urllib.parse import quote
+from typing import Iterator, NamedTuple, Optional, Tuple, Union
 
 from viewer.db.enums import Platform, MessageType, SystemAction
 from .base import BaseProcessor
@@ -16,6 +15,7 @@ from .types import (
     MeIdentity,
     AttachmentRef,
 )
+from .readonly import open_readonly, pending_files
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +63,12 @@ ITEM_TYPE_DEFAULTS = {
 MAX_SECONDS_TIMESTAMP = 100_000_000_000
 
 
-def open_readonly(db_path: Path) -> sqlite3.Connection:
-    """Open an export database read-only, whatever characters its path has."""
-    return sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True)
+class DatabaseSummary(NamedTuple):
+    """What a scan has to know about a database."""
+    
+    has_chats: bool = False
+    message_count: int = 0
+    has_sent_messages: bool = False
 
 
 def decode_attributed_body(blob: bytes) -> Tuple[Optional[str], dict]:
@@ -287,6 +290,10 @@ class IMessageProcessor(BaseProcessor):
     - iPhone exports (SMS/sms.db)
     """
     
+    def __init__(self):
+        # By path, with the state of the files that it is about
+        self._summaries: dict[Path, tuple[tuple, DatabaseSummary]] = {}
+    
     @property
     def platform_name(self) -> str:
         return "iMessage"
@@ -311,14 +318,7 @@ class IMessageProcessor(BaseProcessor):
         if not db_path:
             return 0
         
-        try:
-            conn = open_readonly(db_path)
-            count = conn.execute("SELECT COUNT(*) FROM message").fetchone()[0]
-            conn.close()
-            return count
-        except Exception as e:
-            logger.warning(f"Could not estimate count: {e}")
-            return 0
+        return self._summarize(db_path).message_count
     
     def get_me_identity(self, path: Path) -> MeIdentity | None:
         """
@@ -332,29 +332,15 @@ class IMessageProcessor(BaseProcessor):
         if not db_path:
             return None
         
-        try:
-            conn = open_readonly(db_path)
-            conn.row_factory = sqlite3.Row
-            
-            # Check if there are any outgoing messages
-            row = conn.execute("""
-                SELECT COUNT(*) as count FROM message WHERE is_from_me = 1
-            """).fetchone()
-            
-            conn.close()
-            
-            if row and row['count'] > 0:
-                # Return a placeholder - actual identity determined by is_from_me
-                return MeIdentity(
-                    platform=Platform.IMESSAGE,
-                    identifier="me",  # Placeholder - iMessage uses is_from_me flag
-                    display_name="Me",
-                )
-            
-        except Exception as e:
-            logger.warning(f"Could not detect me identity: {e}")
+        if not self._summarize(db_path).has_sent_messages:
+            return None
         
-        return None
+        # Return a placeholder - actual identity determined by is_from_me
+        return MeIdentity(
+            platform=Platform.IMESSAGE,
+            identifier="me",  # Placeholder - iMessage uses is_from_me flag
+            display_name="Me",
+        )
     
     def extract(
         self, 
@@ -369,10 +355,9 @@ class IMessageProcessor(BaseProcessor):
         is_iphone = db_path.name == "sms.db"
         attachments_base = self._get_attachments_base(path, is_iphone)
         
-        conn = open_readonly(db_path)
-        conn.row_factory = sqlite3.Row
-        
-        try:
+        with open_readonly(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            
             # Check schema for available columns
             has_date_edited = self._column_exists(conn, "message", "date_edited")
             has_associated_emoji = self._column_exists(conn, "message", "associated_message_emoji")
@@ -401,9 +386,6 @@ class IMessageProcessor(BaseProcessor):
                 has_payload_data,
                 optional_columns,
             )
-            
-        finally:
-            conn.close()
     
     def _get_db_path(self, path: Path) -> Optional[Path]:
         """Get path to chat database.
@@ -425,16 +407,54 @@ class IMessageProcessor(BaseProcessor):
     
     def _is_valid_imessage_db(self, db_path: Path) -> bool:
         """Check if an iMessage database has the required tables."""
+        return self._summarize(db_path).has_chats
+    
+    def _summarize(self, db_path: Path) -> DatabaseSummary:
+        """
+        Look into a database once, however often a scan asks about it.
+        
+        Large databases are slow to go through, and even slower if they have to be
+        copied first.
+        """
         try:
-            conn = open_readonly(db_path)
-            cursor = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='chat'"
+            state = tuple(
+                (path.name, path.stat().st_size, path.stat().st_mtime_ns)
+                for path in (db_path, *pending_files(db_path))
             )
-            has_chat = cursor.fetchone() is not None
-            conn.close()
-            return has_chat
-        except Exception:
-            return False
+        except OSError as e:
+            logger.warning(f"Could not read {db_path}: {e}")
+            return DatabaseSummary()
+        
+        known = self._summaries.get(db_path)
+        if known and known[0] == state:
+            return known[1]
+        
+        summary = DatabaseSummary()
+        try:
+            with open_readonly(db_path) as conn:
+                has_chats = conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'chat')"
+                ).fetchone()[0]
+                summary = DatabaseSummary(has_chats=bool(has_chats))
+                if has_chats:
+                    summary = summary._replace(
+                        message_count=conn.execute(
+                            "SELECT COUNT(*) FROM message"
+                        ).fetchone()[0]
+                    )
+                    sent = conn.execute(
+                        "SELECT EXISTS (SELECT 1 FROM message WHERE is_from_me = 1)"
+                    ).fetchone()[0]
+                    summary = summary._replace(has_sent_messages=bool(sent))
+        except OSError as e:
+            # Such as no space for a copy. It may work the next time
+            logger.warning(f"Could not read {db_path}: {e}")
+            return summary
+        except sqlite3.Error as e:
+            logger.debug(f"Could not summarize {db_path}: {e}")
+        self._summaries[db_path] = (state, summary)
+        return summary
     
     def _get_attachments_base(self, path: Path, is_iphone: bool) -> Path:
         """Get base path for attachments."""

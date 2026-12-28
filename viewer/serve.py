@@ -33,8 +33,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--exports",
         type=Path,
-        help="Folder with exports to browse, sorted into folders such as "
-        "imessage/ and instagram/ (default: DATA/import)",
+        help="Folder with the exports to browse, one folder per export. They can also "
+        "be sorted into folders such as imessage/ and instagram/ (default: the folder "
+        "of --run-exports, or else DATA/import)",
     )
     parser.add_argument(
         "--run-exports",
@@ -162,7 +163,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     make_private_folder(data)
-    exports = args.exports or data / "import"
+    exports = args.exports or run_exports or data / "import"
     os.environ["DATABASE_PATH"] = str(data / "messages.db")
     os.environ["IMPORT_ROOT"] = str(exports.expanduser().resolve())
 

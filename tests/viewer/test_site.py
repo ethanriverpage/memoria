@@ -1,5 +1,6 @@
 """Tests for the login and the pages of memoria serve."""
 
+import os
 import stat
 
 import pytest
@@ -166,3 +167,22 @@ class TestServe:
         monkeypatch.setattr(serve.getpass, "getpass", lambda prompt: PASSWORD)
         assert serve.main(["--data", str(tmp_path), "--set-password"]) == 0
         assert auth.Authenticator(tmp_path / "password.json").sign_in(PASSWORD)
+
+    @pytest.mark.parametrize(
+        "options, folder",
+        [
+            ([], "data/import"),
+            (["--run-exports", "runs"], "runs"),
+            (["--run-exports", "runs", "--exports", "sorted"], "sorted"),
+        ],
+    )
+    def test_folder_for_imports(self, tmp_path, monkeypatch, options, folder):
+        import uvicorn
+
+        monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
+        monkeypatch.setenv("IMPORT_ROOT", "")
+        monkeypatch.setenv("DATABASE_PATH", ":memory:")
+        monkeypatch.chdir(tmp_path)
+        command = ["--data", str(tmp_path / "data"), "--no-login", *options]
+        assert serve.main(command) == 0
+        assert os.environ["IMPORT_ROOT"] == str((tmp_path / folder).resolve())

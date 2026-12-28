@@ -127,7 +127,7 @@ function ImportSection({ importer, dataVersion, onDataChange }) {
           title="No exports found"
           action={{ label: 'Look again', onClick: scan.reload }}
         >
-          Put your exports into the import folder.
+          Put your exports into the exports folder.
         </EmptyState>
       );
     }
