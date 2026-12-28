@@ -127,6 +127,8 @@ class RunProgress:
                 )
             self.current = None
         elif kind == "upload_started":
+            if self.current and self.current["processor"] is None:
+                self.current = None  # Comparing with Immich is over
             self.uploads.append(
                 {
                     "album": event.get("album"),
@@ -142,6 +144,10 @@ class RunProgress:
                     "running",
                 ):
                     upload["status"] = event.get("status")
+                    # Missing if the run didn't compare its files with Immich
+                    for key in ("new", "already_uploaded", "in_trash", "unsupported"):
+                        if isinstance(event.get(key), int):
+                            upload[key] = event[key]
                     break
         elif kind == "warning":
             fields = ("code", "message", "export", "exports", "processor", "album")
@@ -230,6 +236,9 @@ class RunProgress:
         if finished.get("uploads_failed") or any(
             u["status"] != "succeeded" for u in self.uploads
         ):
+            for code in ("upload_check_failed", "upload_memory_failed"):
+                if code in codes:
+                    return "incomplete", code
             return "incomplete", "upload_failed"
         if self._processor_failed():
             return "incomplete", "processing_failed"

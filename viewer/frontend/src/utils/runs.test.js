@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  canUploadAgain, describeActivity, describeOutcome, describeStatus, explainOutcome,
+  canUploadAgain, describeActivity, describeCounts, describeOutcome, describeStatus, explainOutcome,
   getRunName, groupProblems,
 } from './runs.js';
 
@@ -150,6 +150,38 @@ test('a run that only uploads', () => {
   assert.equal(describeStatus(make({ state: 'running' })).label, 'Uploading');
   const gone = make({ state: 'failed', reason: 'output_missing', started_at: null });
   assert.equal(describeOutcome(gone), 'The upload could not start because the output is gone.');
+});
+
+test('new files and files that Immich already had', () => {
+  const upload = (fields) => ({ album: 'x', files: 1, status: 'succeeded', ...fields });
+  assert.equal(
+    describeCounts([
+      upload({ new: 3000, already_uploaded: 18000, in_trash: 0, unsupported: 0 }),
+      upload({ new: 32, already_uploaded: 471, in_trash: 0, unsupported: 0 }),
+    ]),
+    '3,032 new, 18,471 already in Immich'
+  );
+  assert.equal(describeCounts([upload({ new: 0, in_trash: 2 })]), "0 new, 2 in Immich's trash");
+  assert.equal(
+    describeCounts([upload({ files: 6, new: 3, already_uploaded: 1, status: 'failed' })]),
+    '3 new, 1 already in Immich, 2 not uploaded'
+  );
+  // Runs from before, and albums that were stopped before anything was counted
+  assert.equal(describeCounts([upload({})]), null);
+  assert.equal(describeCounts([upload({ new: 1 }), upload({})]), null);
+  assert.equal(describeCounts([]), null);
+
+  const files = { succeeded: 76, failed: 0, total: 76 };
+  const uploads = [upload({ new: 0, already_uploaded: 76 })];
+  const run = { upload: true, upload_result: 'complete' };
+  assert.equal(
+    describeOutcome(makeRun(run, { files, uploads })),
+    'Processed 76 files, and the upload is complete: 0 new, 76 already in Immich.'
+  );
+  assert.equal(
+    describeOutcome(makeRun({ ...run, upload_of: 'run_1' }, { files, uploads })),
+    'The upload is complete: 0 new, 76 already in Immich.'
+  );
 });
 
 test('unknown reasons still make a sentence', () => {

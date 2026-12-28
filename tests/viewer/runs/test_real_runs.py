@@ -8,11 +8,11 @@ import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
 import requests
 
+from tests.helpers.fake_immich import KEY, FakeImmich
 from tests.helpers.sample_exports import copy_sample_exports
 from viewer.auth import set_password
 from viewer.runs.manager import RunManager
@@ -21,7 +21,6 @@ from viewer.runs.processes import find_processes
 from .conftest import wait_for, wait_until_over
 from .test_parts import ROOT
 
-KEY = "FAKE-SECRET-KEY"
 PASSWORD = "correct horse"
 SNAPCHAT = "snapchat-alexrivera-20240610"
 NAMES = [
@@ -61,6 +60,12 @@ def make_real(folders, exports):
             os.kill(process.pid, signal.SIGKILL)
 
 
+@pytest.fixture
+def immich(tmp_path):
+    with FakeImmich(tmp_path) as server:
+        yield server
+
+
 def put_immich_in_path(tmp_path, monkeypatch, script):
     fake = tmp_path / "bin/immich"
     fake.parent.mkdir()
@@ -77,15 +82,15 @@ def command_lines(run_id):
     return subprocess.run(command, capture_output=True, text=True).stdout
 
 
-def test_uploads_without_showing_the_key(folders, make_real, tmp_path, monkeypatch):
+def test_uploads_without_showing_the_key(
+    folders, make_real, immich, tmp_path, monkeypatch
+):
     # Shows everything it gets, as a real tool may do in an error
-    seen = tmp_path / "immich-calls"
-    put_immich_in_path(
-        tmp_path, monkeypatch, f'env; echo "$IMMICH_API_KEY $*" | tee -a {seen}; env >&2'
-    )
+    monkeypatch.setenv("FAKE_IMMICH_SHOWS_ALL", "1")
+    monkeypatch.setenv("PATH", immich.environment()["PATH"])
     env_file = tmp_path / ".env"
     env_file.write_text(
-        f"IMMICH_INSTANCE_URL=http://127.0.0.1:9\nIMMICH_API_KEY={KEY}\n"
+        f"IMMICH_INSTANCE_URL={immich.url}\nIMMICH_API_KEY={KEY}\n"
         "IMMICH_TAG_PLATFORMS=false\n"
     )
     manager = make_real(env_file=env_file)
@@ -106,7 +111,8 @@ def test_uploads_without_showing_the_key(folders, make_real, tmp_path, monkeypat
     # The page promises these before the run
     assert albums <= {a for name in NAMES for a in manager.exports.albums(name)}
 
-    assert KEY in seen.read_text()  # It did reach Immich
+    assert immich.assets  # The key did reach Immich
+    assert sum(u["new"] for u in run["progress"]["uploads"]) == len(immich.assets)
     assert "memoria.py" in arguments
     assert KEY not in arguments
     page = manager.events(run["id"], 0, 1000)
@@ -133,20 +139,11 @@ def test_refused_key_is_not_a_success(make_real, tmp_path, monkeypatch):
     )
 
 
-def test_upload_again_sends_the_same_files(
-    folders, make_real, tmp_path, monkeypatch
-):
+def test_upload_again_finishes_a_partial_upload(folders, make_real, immich, monkeypatch):
     """The albums come from the folders of the output, not from the exports."""
-    calls, broken = tmp_path / "calls", tmp_path / "broken"
-    broken.touch()
-    put_immich_in_path(
-        tmp_path,
-        monkeypatch,
-        f'[ $1 = upload ] || exit 0\necho "$*" >> {calls}\n[ ! -e {broken} ]',
-    )
-    monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://127.0.0.1:9")
-    monkeypatch.setenv("IMMICH_API_KEY", KEY)
-    monkeypatch.setenv("IMMICH_TAG_PLATFORMS", "false")
+    for name, value in immich.environment().items():
+        monkeypatch.setenv(name, value)
+    immich.uploads_left = 100
     names = [n for n in NAMES if n != "imessage-mac-20251202"]
     names.append("instagram-alexrivera-20251007")
     copy_sample_exports(folders.exports, names[-1:])
@@ -157,28 +154,25 @@ def test_upload_again_sends_the_same_files(
     def files():
         return sorted(str(p) for p in folders.output.rglob("*"))
 
-    def sent():
-        """Return the files that went to each album."""
-        albums = {}
-        for line in calls.read_text().splitlines():
-            _, _, album, *_, folder = line.split()
-            assert album not in albums
-            found = [p for p in Path(folder).rglob("*") if p.is_file()]
-            albums[album] = sorted(str(p) for p in found if "issues" not in p.parts)
-        return albums
-
-    before, expected = files(), sent()
-    assert "iMessage/iph13p" in expected and all(expected.values())
-    calls.unlink()
+    before = files()
+    assert len(immich.assets) == 100
     again = wait_until_over(manager, manager.upload_again(first["id"]), 60)
     assert (again["state"], again["upload_result"]) == ("failed", "incomplete")
-    calls.unlink()
-    broken.unlink()
+    assert len(immich.assets) == 100
+    immich.uploads_left = None
     again = wait_until_over(manager, manager.upload_again(again["id"]), 60)
     assert (again["state"], again["upload_result"]) == ("succeeded", "complete")
     assert again["files_set_aside"] == first["files_set_aside"] > 0
-    assert sent() == expected
     assert files() == before
+
+    # Everything arrived once, and in the same albums as the first time
+    uploads = {u["album"]: u for u in again["progress"]["uploads"]}
+    assert set(uploads) == {u["album"] for u in first["progress"]["uploads"]}
+    assert sum(u["new"] for u in uploads.values()) == len(immich.assets) - 100
+    assert sum(u["already_uploaded"] for u in uploads.values()) >= 100
+    assert set(uploads) == {a["name"] for a in immich.albums.values()}
+    in_albums = set().union(*(a["assets"] for a in immich.albums.values()))
+    assert in_albums == set(immich.assets)
 
 
 def test_same_files_as_the_command_line(folders, exports, make_real, tmp_path):

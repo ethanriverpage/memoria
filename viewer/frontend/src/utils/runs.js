@@ -94,6 +94,26 @@ function countUploaded(uploads) {
   return files.includes(null) ? null : files.reduce((sum, count) => sum + count, 0);
 }
 
+/**
+ * What the uploads found in Immich, in one phrase, such as "3,032 new, 18,471 already in
+ * Immich". Null for runs that didn't compare their files with Immich.
+ *
+ * @param {Array} uploads - Albums of a run
+ */
+export function describeCounts(uploads) {
+  const counted = uploads.filter((item) => item.new !== undefined);
+  if (!counted.length || counted.length < uploads.length) return null;
+  const sum = (key) => counted.reduce((total, item) => total + (item[key] || 0), 0);
+  const parts = [`${sum('new').toLocaleString()} new`];
+  if (sum('already_uploaded')) parts.push(`${sum('already_uploaded').toLocaleString()} already in Immich`);
+  if (sum('in_trash')) parts.push(`${sum('in_trash').toLocaleString()} in Immich's trash`);
+  if (sum('unsupported')) parts.push(`${sum('unsupported').toLocaleString()} of a type that Immich doesn't take`);
+  const missing = sum('files') - ['new', 'already_uploaded', 'in_trash', 'unsupported']
+    .reduce((total, key) => total + sum(key), 0);
+  if (missing > 0) parts.push(`${missing.toLocaleString()} not uploaded`);
+  return parts.join(', ');
+}
+
 function describeUpload({ files, uploads }) {
   const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
   const uploaded = countUploaded(uploads);
@@ -113,6 +133,8 @@ function describeResult(run) {
   if (run.upload_of) {
     const { uploads } = run.progress;
     if (run.state === 'succeeded') {
+      const counts = describeCounts(uploads);
+      if (counts) return `The upload is complete: ${counts}.`;
       const uploaded = countUploaded(uploads);
       const albums = plural(new Set(uploads.map(({ album }) => album)).size, 'album');
       return `Uploaded ${uploaded === null ? 'the files' : plural(uploaded, 'file')} to ${albums}.`;
@@ -126,6 +148,10 @@ function describeResult(run) {
   const result = run.upload_result;
   if (run.state === 'succeeded') {
     const processed = describeFiles(files);
+    const counts = describeCounts(run.progress.uploads);
+    if (result === 'complete' && counts) {
+      return `${processed}, and the upload is complete: ${counts}.`;
+    }
     if (result === 'complete') return `${processed} and uploaded ${describeUpload(run.progress)}.`;
     if (result === 'incomplete') return `${processed}, but the upload is incomplete.`;
     if (result === 'not_attempted') {
@@ -162,6 +188,10 @@ const UPLOAD_REASONS = {
     'Immich refused the connection. Check that it is running and that its address and key are right, then {retry}.',
   upload_failed:
     'Immich reported an error. Check that it is running and has free space, then {retry}.',
+  upload_check_failed:
+    "Immich didn't say which files it already has, so the upload stopped to avoid duplicates. Check that Immich is running and that its key has all permissions, then {retry}.",
+  upload_memory_failed:
+    "The list of earlier uploads couldn't be used, so the upload stopped to avoid duplicates. Check the file at UPLOAD_DATABASE_PATH and the free space where the site runs, then {retry}.",
   uploads_unfinished: 'The upload took too long and was stopped. To finish it, {retry}.',
   upload_not_attempted: 'Some processed files were not sent to Immich. To send them, {retry}.',
   processing_failed: SOME_FAILED,

@@ -499,8 +499,7 @@ class RunManager:
         command += ["--events-file", str(self._events_file(run))]
         if self._env_file:
             command += ["--env-file", str(self._env_file)]
-        if not run.upload:
-            command.append("--skip-upload")
+        command.append("--skip-uploaded" if run.upload else "--skip-upload")
         return command
 
     def _environment(self, run: Run) -> Dict[str, str]:
@@ -515,10 +514,9 @@ class RunManager:
             if temporary
             else str(self._folder / run.id / "temporary")
         )
-        if settings.get("DEDUP_DATABASE_PATH"):
-            environment["DEDUP_DATABASE_PATH"] = os.path.abspath(
-                settings["DEDUP_DATABASE_PATH"]
-            )
+        for name in ("DEDUP_DATABASE_PATH", "UPLOAD_DATABASE_PATH"):
+            if settings.get(name):
+                environment[name] = os.path.abspath(os.path.expanduser(settings[name]))
         return environment
 
     def _settings(self) -> Dict[str, str]:

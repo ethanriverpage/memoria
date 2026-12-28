@@ -30,6 +30,7 @@ while True:
 def upload_only(args) -> int:
     """The file "upload-mode" in the output says what to do."""
     assert "-o" not in args and "--skip-upload" not in args
+    assert "--skip-uploaded" in args
     output = Path(args[1])
     mode = output / "upload-mode"
     mode = mode.read_text() if mode.exists() else "ok"

@@ -6,7 +6,7 @@ import { useRun } from '../../hooks/useRuns';
 import { formatDateShort, formatMessageTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  canUploadAgain, describeActivity, describeOutcome, describeStatus, explainOutcome, getRunName,
+  canUploadAgain, describeActivity, describeCounts, describeOutcome, describeStatus, explainOutcome, getRunName,
   groupProblems, isActive, isUploadProblem,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
@@ -112,13 +112,18 @@ function ProcessorGroup({ run }) {
 /** What went to Immich. */
 function UploadGroup({ uploads }) {
   if (!uploads.length) return null;
+  // Older runs didn't compare their files with Immich
+  const isUnclear = uploads.some((item) => item.status === 'succeeded' && !describeCounts([item]));
   return (
-    <Group title="Uploads" footer="The counts include files that Immich already had.">
+    <Group
+      title="Uploads"
+      footer={isUnclear && 'The counts include files that Immich already had.'}
+    >
       {uploads.map((item, i) => (
         <Row
           key={i}
           label={<span dir="auto">{item.album}</span>}
-          detail={item.files !== null && plural(item.files, 'file')}
+          detail={describeCounts([item]) || (item.files !== null && plural(item.files, 'file'))}
           value={<Result status={item.status} />}
         />
       ))}
