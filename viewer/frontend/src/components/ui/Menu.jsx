@@ -17,8 +17,11 @@ const MOVES = {
 /**
  * An icon button that opens a menu below it. Works with the arrow keys, and
  * closes on Escape, Tab, or a click outside.
+ *
+ * @param {'menu'|'dialog'} popup - A dialog can also have fields, which Tab goes through.
+ *   Its items must be in an element with the menu role.
  */
-export function Menu({ icon, label, badge, busy, children }) {
+export function Menu({ icon, label, badge, busy, popup = 'menu', children }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef(null);
   const triggerRef = useRef(null);
@@ -31,8 +34,18 @@ export function Menu({ icon, label, badge, busy, children }) {
     const handlePointerDown = (e) => {
       if (!anchorRef.current.contains(e.target)) setOpen(false);
     };
+    // The focus is lost when the focused field is replaced, such as by its choice
+    const handleLostEscape = (e) => {
+      if (e.key !== 'Escape' || document.activeElement !== document.body) return;
+      setOpen(false);
+      triggerRef.current.focus();
+    };
     document.addEventListener('pointerdown', handlePointerDown);
-    return () => document.removeEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleLostEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleLostEscape);
+    };
   }, [open]);
 
   const close = () => {
@@ -41,36 +54,51 @@ export function Menu({ icon, label, badge, busy, children }) {
   };
 
   const handleKeyDown = (e) => {
-    if (!open) return;
+    if (!open || e.defaultPrevented) return;
     if (e.key === 'Escape') {
       // Don't also close a dialog around the menu
       e.preventDefault();
       e.stopPropagation();
       close();
     } else if (e.key === 'Tab') {
-      setOpen(false);
-    } else if (MOVES[e.key]) {
+      if (popup === 'menu') setOpen(false);
+    } else if (MOVES[e.key] && e.target.tagName !== 'INPUT') {
       e.preventDefault();
       const items = [...menuRef.current.querySelectorAll('button:not(:disabled)')];
       items[MOVES[e.key](items.indexOf(document.activeElement), items.length)]?.focus();
     }
   };
 
+  const handleBlur = (e) => {
+    if (e.relatedTarget && !anchorRef.current.contains(e.relatedTarget)) setOpen(false);
+  };
+
   return (
-    <div className={styles.anchor} ref={anchorRef} onKeyDown={handleKeyDown}>
+    <div
+      className={styles.anchor}
+      ref={anchorRef}
+      onKeyDown={handleKeyDown}
+      onBlur={popup === 'dialog' ? handleBlur : undefined}
+    >
       <IconButton
         ref={triggerRef}
         icon={icon}
         label={label}
         badge={badge}
         busy={busy}
-        aria-haspopup="menu"
+        aria-haspopup={popup}
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen(!open)}
       />
       {open && (
-        <div id={menuId} ref={menuRef} className={styles.menu} role="menu" aria-label={label}>
+        <div
+          id={menuId}
+          ref={menuRef}
+          className={`${styles.menu} ${popup === 'dialog' ? styles.dialog : ''}`}
+          role={popup}
+          aria-label={label}
+        >
           <MenuContext.Provider value={close}>{children}</MenuContext.Provider>
         </div>
       )}
@@ -147,11 +175,18 @@ export function SortMenu({ options, value, onChange }) {
  * Choose what a list shows.
  *
  * @param {Array<{title: string, options: Array, selected: string[], onChange: function}>} sections
+ * @param {React.ReactNode} children - Fields for other filters
+ * @param {number} fieldCount - How many of these are active
+ * @param {function} onClearFields
  */
-export function FilterMenu({ sections }) {
-  const active = sections.reduce((sum, section) => sum + section.selected.length, 0);
-  return (
-    <Menu icon="filter" label="Filter" badge={active}>
+export function FilterMenu({ sections, children, fieldCount = 0, onClearFields }) {
+  const active = sections.reduce((sum, section) => sum + section.selected.length, fieldCount);
+  const clear = () => {
+    sections.forEach(({ onChange }) => onChange([]));
+    onClearFields?.();
+  };
+  const choices = (
+    <>
       {sections.map(({ title, options, selected, onChange }) => (
         <MenuSection key={title} title={title}>
           {options.map(({ value, label, platform, count }) => (
@@ -171,13 +206,21 @@ export function FilterMenu({ sections }) {
           ))}
         </MenuSection>
       ))}
-      {active > 0 && (
-        <MenuSection>
-          <MenuItem onSelect={() => sections.forEach(({ onChange }) => onChange([]))}>
-            Clear filters
-          </MenuItem>
-        </MenuSection>
-      )}
+    </>
+  );
+  const clearItem = active > 0 && (
+    <MenuSection>
+      <MenuItem onSelect={clear}>Clear filters</MenuItem>
+    </MenuSection>
+  );
+  if (!children) {
+    return <Menu icon="filter" label="Filter" badge={active}>{choices}{clearItem}</Menu>;
+  }
+  return (
+    <Menu icon="filter" label="Filter" badge={active} popup="dialog">
+      <div role="menu" aria-label="Choices">{choices}</div>
+      <div className={styles.fields}>{children}</div>
+      {clearItem && <div role="menu" aria-label="Clear" className={styles.clear}>{clearItem}</div>}
     </Menu>
   );
 }

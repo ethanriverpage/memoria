@@ -68,27 +68,25 @@ function MessageFilters({ contact, after, before, onChange }) {
           setContactText('');
         }}
       />
-      <div className={styles.dates}>
-        <label className={styles.date}>
-          From
-          <TextField
-            type="date"
-            value={after}
-            max={before || '9999-12-31'}
-            onChange={(e) => onChange({ after: e.target.value })}
-          />
-        </label>
-        <label className={styles.date}>
-          To
-          <TextField
-            type="date"
-            value={before}
-            min={after || undefined}
-            max="9999-12-31"
-            onChange={(e) => onChange({ before: e.target.value })}
-          />
-        </label>
-      </div>
+      <label className={styles.date}>
+        From
+        <TextField
+          type="date"
+          value={after}
+          max={before || '9999-12-31'}
+          onChange={(e) => onChange({ after: e.target.value })}
+        />
+      </label>
+      <label className={styles.date}>
+        To
+        <TextField
+          type="date"
+          value={before}
+          min={after || undefined}
+          max="9999-12-31"
+          onChange={(e) => onChange({ before: e.target.value })}
+        />
+      </label>
     </>
   );
 }
@@ -229,7 +227,18 @@ function ConversationList({
                   onChange: (value) => setFilters({ types: value }),
                 },
               ].filter(Boolean)}
-            />
+              fieldCount={inMessages ? [contact, after, before].filter(Boolean).length : 0}
+              onClearFields={() => setFilters({ contact: null, after: '', before: '' })}
+            >
+              {inMessages && (
+                <MessageFilters
+                  contact={contact}
+                  after={after}
+                  before={before}
+                  onChange={setFilters}
+                />
+              )}
+            </FilterMenu>
             {!inMessages && (
               <SortMenu
                 options={SORT_OPTIONS}
@@ -248,14 +257,6 @@ function ConversationList({
               value={scope}
               onChange={(value) => setFilters({ scope: value })}
               label="Search in"
-            />
-          )}
-          {search.trim() && scope === 'messages' && (
-            <MessageFilters
-              contact={contact}
-              after={after}
-              before={before}
-              onChange={setFilters}
             />
           )}
         </div>
