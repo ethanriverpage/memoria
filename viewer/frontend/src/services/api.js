@@ -676,6 +676,27 @@ export async function getRunProblems(id) {
   return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems`));
 }
 
+/** A page of the files with a problem: {total, files, unnamed}. Needs `shows_files` of the run. */
+export async function getProblemFiles(id, reason, { limit, offset }) {
+  const params = new URLSearchParams({ reason, limit: String(limit), offset: String(offset) });
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems/files?${params}`
+  ));
+}
+
+/**
+ * A page of the files that the archive check didn't find: {total, files}.
+ * @param {'missing'|'unreadable'|'not_in_album'} kind
+ */
+export async function getCheckFiles(id, kind, { limit, offset }) {
+  const params = new URLSearchParams({ kind, limit: String(limit), offset: String(offset) });
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/check/files?${params}`
+  ));
+}
+
+export const getRunLogUrl = (id) => `${API_BASE_URL}/runs/${encodeURIComponent(id)}/log`;
+
 /** In place of the ID of a run, for the overlays in output of the command line. */
 export const OLDER_OUTPUT = 'older';
 

@@ -1,9 +1,9 @@
 """Endpoints for starting runs of memoria and following them."""
 
-from typing import Annotated, Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, Path, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from viewer.runs.manager import OLDER_OUTPUT, RunError, RunManager, RunsOff
@@ -52,6 +52,8 @@ RunId = Annotated[str, Path(pattern=r"^run_[0-9a-f]{12}$")]
 RunOrOlder = Annotated[str, Path(pattern=rf"^(run_[0-9a-f]{{12}}|{OLDER_OUTPUT})$")]
 CaseId = Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")]
 Position = Annotated[int, Path(ge=0, le=9999)]
+Limit = Annotated[int, Query(ge=1, le=1000)]
+Offset = Annotated[int, Query(ge=0, le=2**62)]
 
 
 class StartRunRequest(BaseModel):
@@ -176,6 +178,48 @@ def get_problems(run_id: RunId, manager: Manager) -> Dict[str, Any]:
     """Return how many problems there were for each reason."""
     problems = manager.problems(run_id)
     return {"total": sum(p["count"] for p in problems), "problems": problems}
+
+
+@router.get("/{run_id}/problems/files")
+def get_problem_files(
+    run_id: RunId, reason: str, manager: Manager, limit: Limit = 200, offset: Offset = 0
+) -> Dict[str, Any]:
+    """Return the names of the files with a problem. unnamed files have none."""
+    names, unnamed = manager.problem_files(run_id, reason)
+    return {**_page(names, limit, offset), "unnamed": unnamed}
+
+
+@router.get("/{run_id}/check/files")
+def get_check_files(
+    run_id: RunId,
+    kind: Literal["missing", "unreadable", "not_in_album"],
+    manager: Manager,
+    limit: Limit = 200,
+    offset: Offset = 0,
+) -> Dict[str, Any]:
+    """Return the names of files from the last check that found something out."""
+    return _page(manager.check_files(run_id, kind), limit, offset)
+
+
+def _page(names: List[str], limit: int, offset: int) -> Dict[str, Any]:
+    # Names that aren't Unicode can't be sent as they are
+    shown = [
+        name.encode("utf-8", "replace").decode() for name in names[offset : offset + limit]
+    ]
+    return {"total": len(names), "files": shown}
+
+
+@router.get("/{run_id}/log")
+def get_log(run_id: RunId, manager: Manager) -> StreamingResponse:
+    """Download the log of a run. It has names of files, but not the text of messages."""
+    return StreamingResponse(
+        manager.log(run_id),
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{run_id}.log"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/{run_id}/overlays")

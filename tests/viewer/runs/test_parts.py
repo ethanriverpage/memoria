@@ -14,6 +14,7 @@ from viewer.runs.problems import (
     OTHER,
     count_set_aside,
     describe_reason,
+    list_problem_files,
     summarize_problems,
 )
 from viewer.runs.progress import RunProgress, read_events
@@ -252,6 +253,44 @@ class TestProblems:
         text = json.dumps(problems)
         assert not any(s in text for s in ("SECRET", "private", "IMG_1", ".jpg"))
         assert summarize_problems(tmp_path / "missing") == []
+
+    def test_names_of_files(self, tmp_path):
+        """Only names of files, never whole paths or the text of messages."""
+        issues = tmp_path / "iMessage/mac/messages/issues"
+        issues.mkdir(parents=True)
+        text = {"content": "SECRET", "text": "SECRET", "caption": "SECRET"}
+        gone = "Media file not found in filesystem"
+        report = {
+            "processor_name": "P",
+            "export_directory": "/private/export",
+            "failed_matching": {
+                "orphaned_media": [
+                    {"reason": gone, "file_path": "/private/export/chat/1.jpg"},
+                    {"reason": gone, "file_path": "/private/elsewhere/2.jpg"},
+                    {"reason": "Voice message", "file_path": "/private/export/v.m4a"},
+                ],
+                "orphaned_metadata": [
+                    {"reason": gone, "metadata_entry": text, "context": text},
+                    {
+                        "reason": gone,
+                        "metadata_entry": {**text, "filename": "x.jpg"},
+                        "context": {**text, "expected_path": "~/Library/ab/3.jpg"},
+                    },
+                    {"reason": gone, "metadata_entry": {"attachment": "C:\\a\\4.jpg"}},
+                    {"reason": gone, "metadata_entry": "SECRET", "context": None},
+                ],
+            },
+            "failed_processing": [
+                {"reason": gone, "file_path": str(issues.parent / "5.jpg"), "metadata": text}
+            ],
+            "export_failures": [{"reason": gone, "error_details": "SECRET"}],
+        }
+        (issues / "failure-report.json").write_text(json.dumps(report))
+        assert list_problem_files(tmp_path, describe_reason(gone)) == (
+            ["2.jpg", "3.jpg", "4.jpg", "5.jpg", "chat/1.jpg"],
+            2,
+        )
+        assert list_problem_files(tmp_path / "missing", OTHER) == ([], 0)
 
     def test_files_that_were_set_aside(self, tmp_path):
         def report(folder, processor, *entries, name="failure-report.json"):
