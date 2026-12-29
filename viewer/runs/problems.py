@@ -1,15 +1,17 @@
 """Group the failure reports of a run by reason.
 
 The reports hold file names and message text, and some reasons do too. Only the fixed
-texts below leave this module.
+texts below leave this module, and list_problem_files() the names of files. Those come
+from known fields, and never from whole entries.
 """
 
 import json
 import logging
 import os
+import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,8 @@ REASONS = {
     "export",
     "Media ID ": "The media file is not in the export",
     "Media file not referenced in iMessage database": "No message refers to this file",
+    "Unreadable video not referenced": "The video can't be read, and no message "
+    "refers to it",
     "Not matched to any message": "No message refers to this file",
     "No matching entry in metadata.json": "No details were found for this file",
     "No matching metadata found": "No details were found for this file",
@@ -50,6 +54,18 @@ REASONS = {
     "overlay_corrupt": "The overlay is damaged",
     "overlay_embed_failed": "The overlay could not be added",
 }
+
+
+# Where reports have the name of a file that is not in the export, best first
+_NAMES_IN_CONTEXT = (
+    "expected_filename",
+    "expected_file",
+    "expected_media",
+    "expected_path",
+    "source_path",
+    "base_name",
+)
+_NAMES_IN_METADATA = ("filename", "attachment", "media_path", "media_id")
 
 
 def describe_reason(reason: Any) -> str:
@@ -94,6 +110,57 @@ def summarize_problems(output: Path) -> List[Dict[str, Any]]:
     ]
 
 
+def list_problem_files(output: Path, reason: str) -> Tuple[List[str], int]:
+    """List the files behind a problem.
+
+    Args:
+        output: Output folder of the run.
+        reason: One of the reasons from summarize_problems().
+
+    Returns:
+        Tuple of (names, number of files without a known name). Files of the export and
+        of the output have their path in there, and all others only their name.
+    """
+    names: List[str] = []
+    unnamed = 0
+    for path in _find_reports(output):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            roots = [Path(report["export_directory"]), path.parent.parent]
+            found = [
+                _name_file(kind, entry, roots)
+                for kind, entry in _entries(report)
+                if kind != "failed_export" and describe_reason(entry.get("reason")) == reason
+            ]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logger.warning("A failure report can't be read")
+            continue
+        names += filter(None, found)
+        unnamed += found.count(None)
+    return sorted(names), unnamed
+
+
+def _name_file(kind: str, entry: Dict[str, Any], roots: List[Path]) -> Optional[str]:
+    """Return the name of the file that an entry of a report is about."""
+    if kind != "missing_media":
+        path = Path(entry["file_path"])
+        for root in roots:
+            if path.is_absolute() and path.is_relative_to(root):
+                return str(path.relative_to(root))
+        return path.name or None
+    for fields, values in (
+        (_NAMES_IN_CONTEXT, entry.get("context")),
+        (_NAMES_IN_METADATA, entry.get("metadata_entry")),
+    ):
+        for field in fields if isinstance(values, dict) else ():
+            value = values.get(field)
+            # Can be a path from the phone or from Windows
+            name = re.split(r"[/\\]", value)[-1] if isinstance(value, str) else ""
+            if name:
+                return name
+    return None
+
+
 def count_set_aside(output: Path) -> Dict[str, int]:
     """Count the files that processors made, but took out again because of problems.
 
@@ -129,6 +196,11 @@ def _find_reports(output: Path) -> Iterator[Path]:
 
 
 def _problems(report: Dict[str, Any]) -> Iterator[Tuple[str, str]]:
+    for kind, entry in _entries(report):
+        yield kind, describe_reason(entry.get("reason"))
+
+
+def _entries(report: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
     matching = report.get("failed_matching", {})
     for kind, entries in (
         ("unmatched_media", matching.get("orphaned_media", [])),
@@ -137,4 +209,4 @@ def _problems(report: Dict[str, Any]) -> Iterator[Tuple[str, str]]:
         ("failed_export", report.get("export_failures", [])),
     ):
         for entry in entries:
-            yield kind, describe_reason(entry.get("reason"))
+            yield kind, entry

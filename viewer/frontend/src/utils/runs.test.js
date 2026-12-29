@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   announceCheck, canUploadAgain, chooseDefaults, countParts, describeActivity, describeCheck,
   describeCounts, describeExportFiles, describeExportMessages, describeOutcome, describeStatus,
-  describeTask, explainOutcome, getRunName, groupProblems, listCheckDetails,
+  describeTask, explainOutcome, getCheckKind, getRunName, groupFiles, groupProblems, listCheckDetails,
 } from './runs.js';
 
 const makeRun = (fields = {}, progress = {}) => ({
@@ -201,11 +201,14 @@ test('names and problems', () => {
   assert.equal(getRunName({ exports: ['a', 'b', 'c'] }), 'a and 2 more');
   assert.deepEqual(
     groupProblems([
-      { reason: 'x', count: 2, processors: ['A'] },
-      { reason: 'y', count: 3, processors: ['A'] },
-      { reason: 'x', count: 2, processors: ['A', 'B'] },
+      { kind: 'failed_export', reason: 'x', count: 2, processors: ['A'] },
+      { kind: 'failed_export', reason: 'y', count: 3, processors: ['A'] },
+      { kind: 'failed_file', reason: 'x', count: 2, processors: ['A', 'B'] },
     ]),
-    [{ reason: 'x', count: 4, processors: ['A', 'B'] }, { reason: 'y', count: 3, processors: ['A'] }]
+    [
+      { reason: 'x', count: 4, processors: ['A', 'B'], hasFiles: true },
+      { reason: 'y', count: 3, processors: ['A'], hasFiles: false },
+    ]
   );
 });
 
@@ -320,6 +323,21 @@ test('what else a check found', () => {
       'Not in the album: 4', "Of a type that Immich doesn't take: 6",
     ]
   );
+});
+
+test('files by folder', () => {
+  assert.deepEqual(groupFiles(['a/b/1.jpg', 'a/b/2.jpg', 'x.pdf', 'x.pdf']), [
+    { folder: 'a/b', files: [{ name: '1.jpg', count: 1 }, { name: '2.jpg', count: 1 }] },
+    { folder: '', files: [{ name: 'x.pdf', count: 2 }] },
+  ]);
+});
+
+test('the files that a check is about', () => {
+  const kind = (status, counts) => getCheckKind(makeCheck(status, counts));
+  assert.equal(kind('missing', { missing: 1, unreadable: 2 }), 'missing');
+  assert.equal(kind('unchecked', { unreadable: 2 }), 'unreadable');
+  assert.equal(kind('unchecked', null), null);
+  assert.equal(kind('complete', { found: 1 }), null);
 });
 
 test('a check is announced without its progress', () => {

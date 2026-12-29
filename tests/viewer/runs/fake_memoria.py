@@ -76,6 +76,11 @@ def check_uploaded(args) -> int:
         missing = int(mode) if mode.isdigit() else 0
         result |= dict.fromkeys(COUNTS, 0) | {"files": 3, "found": 3 - missing}
         result |= {"missing": missing, "status": "missing" if missing else "complete"}
+    if result["status"] != "unchecked":
+        missing = [f"iMessage/x/messages/{i}.jpg" for i in range(result["missing"])]
+        names = {"missing": missing, "unreadable": [], "not_in_album": []}
+        path = Path(args[args.index("--check-names") + 1])
+        path.write_text(json.dumps({output.name: names}))
     events.emit("output_checked", **result)
     failed = result["status"] != "complete"
     events.emit("run_finished", status="failed" if failed else "succeeded", reason=None)
@@ -98,6 +103,17 @@ def main() -> int:
     upload = "--skip-upload" not in args
     if mode == "no-events":
         return 2
+    if mode == "logs":
+        Path("logs").mkdir()
+        log = Path("logs", f"{run_id}_20260101_000000.memoria.log")
+        lines = [
+            f"10:00:00 - x.y - INFO - Export {export} to {os.environ.get('IMMICH_API_KEY')}",
+            "10:00:01 - x.y - ERROR - ffmpeg failed",
+            "  comment : SECRET",
+            "  more : SECRET",
+            "10:00:02 - x.y - DEBUG - Pass 3 command: ffmpeg -metadata comment=SECRET",
+        ]
+        log.write_text("\n".join(lines) + "\n")
 
     def finish(status="succeeded", **fields):
         values = {"reason": None, "uploads_failed": 0, "uploads_succeeded": 0}
@@ -114,8 +130,9 @@ def main() -> int:
     if mode == "set-aside":
         issues = output / "iMessage/x/messages/issues"
         issues.mkdir(parents=True)
-        entry = {"file_path": "a", "context": {"moved_to": "b"}}
+        entry = {"file_path": "/x/a", "context": {"moved_to": "b"}}
         report = {"processor_name": "P", "failed_processing": [entry]}
+        report["export_directory"] = "/x"
         (issues / "failure-report.json").write_text(json.dumps(report))
     if mode == "crash":
         os._exit(1)

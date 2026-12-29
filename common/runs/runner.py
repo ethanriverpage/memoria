@@ -5,6 +5,7 @@ import logging
 import multiprocessing
 import os
 import threading
+import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from pathlib import Path
@@ -89,7 +90,9 @@ def execute_run(
         elif options.remember_uploaded:
             result = _compare(remember_uploaded, options.remember_uploaded, options, events)
         elif options.check_uploaded:
-            result = _compare(check_uploaded, options.check_uploaded, options, events)
+            names = options.check_names and Path(options.check_names)
+            work = partial(check_uploaded, names_file=names)
+            result = _compare(work, options.check_uploaded, options, events)
         elif options.find_copies:
             work = partial(clean_up_copies, expected=options.move_to_trash)
             result = _compare(work, options.find_copies, options, events)
@@ -102,6 +105,17 @@ def execute_run(
         return result
     except KeyboardInterrupt:
         result = RunResult(interrupted=True)
+        raise
+    except Exception as e:
+        # The caller shows the whole error. The log only says where it was, as its text
+        # can be anything
+        places = [
+            f"{Path(frame.filename).name}:{frame.lineno}"
+            for frame in reversed(traceback.extract_tb(e.__traceback__))
+        ]
+        logger.error(
+            "Stopped by an unexpected %s in %s", type(e).__name__, ", from ".join(places[:5])
+        )
         raise
     finally:
         events.emit(

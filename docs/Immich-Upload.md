@@ -470,5 +470,5 @@ This looks up every file that an upload of the output would send, and changes no
 - Files in `issues` and the other ignored folders are left out, as in uploads.
 - If Immich doesn't answer, refuses the key or answers for only some files, memoria says that it couldn't check. It never calls those files missing.
 - The exit code is 0 only if nothing is missing and everything could be checked. Files in the trash or outside the album don't change it.
-- Add `-v` to list the missing files.
+- Add `-v` to list the missing files, or `--check-names FILE` to write their names to a JSON file.
 - The key needs permission to read assets, albums and the user, and to upload, as Immich asks for that to compare checksums.

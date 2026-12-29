@@ -55,6 +55,9 @@ REQUESTS = [
     ("POST", "/api/runs/run_0123456789ab/check/cancel"),
     ("GET", "/api/runs/run_0123456789ab/events"),
     ("GET", "/api/runs/run_0123456789ab/problems"),
+    ("GET", "/api/runs/run_0123456789ab/problems/files?reason=x"),
+    ("GET", "/api/runs/run_0123456789ab/check/files?kind=missing"),
+    ("GET", "/api/runs/run_0123456789ab/log"),
     ("GET", "/api/runs/run_0123456789ab/overlays"),
     ("GET", "/api/runs/run_0123456789ab/overlays/0123456789abcdef/videos/0"),
     ("GET", "/api/runs/run_0123456789ab/overlays/0123456789abcdef/overlays/0"),
@@ -143,7 +146,7 @@ def test_bad_requests(client, folders, body):
 
 @pytest.mark.parametrize("id", ["run_0123456789ab", "nope", "..%2f..", "run_x"])
 def test_unknown_run(client, id):
-    for path in ("", "/events", "/problems"):
+    for path in ("", "/events", "/problems", *(f"/{name}" for name in NAMES)):
         assert client.get(f"/api/runs/{id}{path}").status_code in (404, 422)
     assert client.post(f"/api/runs/{id}/cancel").status_code in (404, 422)
     response = client.post(f"/api/runs/{id}/upload-again")
@@ -190,6 +193,61 @@ def test_exports_folder_is_disconnected(client, manager, folders):
     assert code(client.get("/api/runs/exports")) == "EXPORTS_MISSING"
     assert code(client.post("/api/runs", json={"exports": ["a"]})) == "EXPORTS_MISSING"
     assert client.get(f"/api/runs/{run['id']}").status_code == 200
+
+
+NAMES = ("problems/files?reason=x", "check/files?kind=missing", "log")
+
+
+def test_log_without_messages_paths_and_keys(client, manager, folders, monkeypatch):
+    monkeypatch.setenv("IMMICH_API_KEY", "FAKE-SECRET-KEY")
+    run = client.post("/api/runs", json={"exports": [folders.export("a", "logs")]}).json()
+    assert wait_until_over(manager, run)["has_log"]
+    response = client.get(f"/api/runs/{run['id']}/log")
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "attachment" in response.headers["content-disposition"]
+    assert response.text.splitlines() == [
+        "10:00:00 - x.y - INFO - Export [exports]/a to [key]",
+        "10:00:01 - x.y - ERROR - ffmpeg failed",
+        "         [2 more lines left out]",
+        "10:00:02 - x.y - DEBUG - Pass 3 command: [left out]",
+    ]
+
+
+def test_run_without_a_log(client, manager, folders):
+    run = client.post("/api/runs", json={"exports": [folders.export("a")]}).json()
+    assert not wait_until_over(manager, run)["has_log"]
+    response = client.get(f"/api/runs/{run['id']}/log")
+    assert (response.status_code, code(response)) == (404, "NO_LOG")
+
+
+def test_files_of_problems(client, manager, folders):
+    run = client.post("/api/runs", json={"exports": [folders.export("a", "set-aside")]})
+    run = wait_until_over(manager, run.json())
+    url = f"/api/runs/{run['id']}/problems"
+    reason = client.get(url).json()["problems"][0]["reason"]
+    answer = client.get(f"{url}/files", params={"reason": reason}).json()
+    assert answer == {"total": 1, "files": ["a"], "unnamed": 0}
+    answer = client.get(f"{url}/files", params={"reason": reason, "offset": 1}).json()
+    assert (answer["total"], answer["files"]) == (1, [])
+    assert client.get(f"{url}/files", params={"reason": "?"}).json()["total"] == 0
+
+
+def test_names_need_a_password(make_client, make_manager, folders):
+    manager = make_manager(show_names=False)
+    client = make_client(manager)
+    run = client.post("/api/runs", json={"exports": [folders.export("a", "logs")]})
+    run = wait_until_over(manager, run.json())
+    assert list((folders.data / "runs" / run["id"] / "logs").iterdir())
+    assert (run["shows_files"], run["has_log"]) == (False, False)
+    for path in NAMES:
+        response = client.get(f"/api/runs/{run['id']}/{path}")
+        assert (response.status_code, code(response)) == (403, "LOGIN_OFF")
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_the_site_only_shows_names_with_a_password(folders, login):
+    args = (folders.data, folders.exports, folders.output, login, folders.exports)
+    assert serve._set_up_runs(*args)._show_names is login
 
 
 class TestOff:

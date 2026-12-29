@@ -5,12 +5,13 @@ FTS5-based full-text search implementation for fast message search.
 
 import html
 import re
-from typing import Optional, List
+from typing import Dict, Optional, List
 from datetime import datetime
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from viewer.db import get_connection
+from viewer.api.routes.conversations import _batch_fetch_conversation_participants
 from viewer.api.utils.http import date_bounds, in_clause, like_contains, split_list
 from viewer.api.utils.pagination import encode_cursor, decode_cursor
 
@@ -21,13 +22,26 @@ router = APIRouter()
 # RESPONSE MODELS
 # =============================================================================
 
+class SearchConversation(BaseModel):
+    """What a result's conversation is called and looks like."""
+    type: str  # "direct" or "group"
+    contact_name: Optional[str] = None
+    contact_photo_url: Optional[str] = None
+    identity_value: Optional[str] = None
+    group_name: Optional[str] = None
+    group_photo_url: Optional[str] = None
+    participants: List[str] = []
+
+
 class SearchResult(BaseModel):
     """Search result item."""
     message_id: str
     conversation_id: str
+    conversation: SearchConversation
     platform: str
     contact_id: Optional[str] = None
     contact_name: Optional[str] = None
+    is_from_me: bool = False
     content: str
     timestamp: datetime
     highlight: str  # Content as HTML, with <mark> tags
@@ -73,6 +87,39 @@ def _highlight_text(text: str, terms: List[str]) -> str:
         f"<mark>{html.escape(part)}</mark>" if i % 2 else html.escape(part)
         for i, part in enumerate(parts)
     )
+
+
+def _describe_conversations(conn, rows) -> Dict[str, SearchConversation]:
+    """Describe the conversations of some search results, by conversation ID."""
+    participants = _batch_fetch_conversation_participants(
+        conn, list({row['conversation_id'] for row in rows})
+    )
+    conversations = {}
+    for row in rows:
+        conv_id = row['conversation_id']
+        if conv_id in conversations:
+            continue
+        info = participants[conv_id]
+        if row['is_group']:
+            conversations[conv_id] = SearchConversation(
+                type="group",
+                group_name=row['group_name'],
+                group_photo_url=(
+                    f"/api/media/conversations/{conv_id}/photo" if row['has_photo'] else None
+                ),
+                participants=info.get('participants', [])[:20],  # Limit for display
+            )
+        else:
+            conversations[conv_id] = SearchConversation(
+                type="direct",
+                contact_name=info.get('display_name'),
+                contact_photo_url=(
+                    f"/api/media/contacts/{info['contact_id']}/photo"
+                    if info.get('has_photo') else None
+                ),
+                identity_value=info.get('identity_value'),
+            )
+    return conversations
 
 
 # =============================================================================
@@ -139,10 +186,13 @@ def global_search(
         
         fetch_query = f"""
             SELECT m.id, m.conversation_id, m.platform, m.text, m.timestamp,
+                   m.is_from_me OR COALESCE(ct.is_me, 0) as is_from_me,
+                   c.is_group, c.name as group_name, c.photo_data IS NOT NULL as has_photo,
                    ci.contact_id,
                    COALESCE(NULLIF(ct.display_name, ''), ci.display_name, ci.identity_value)
                        as contact_name
             FROM messages m
+            JOIN conversations c ON m.conversation_id = c.id
             LEFT JOIN contact_identities ci ON m.sender_identity_id = ci.id
             LEFT JOIN contacts ct ON ci.contact_id = ct.id
             WHERE {' AND '.join(where_clauses)}
@@ -154,6 +204,8 @@ def global_search(
         
         has_more = len(rows) > limit
         rows = rows[:limit]
+        
+        conversations = _describe_conversations(conn, rows)
         
         # Build results with highlighting
         items = []
@@ -168,9 +220,11 @@ def global_search(
             items.append(SearchResult(
                 message_id=row['id'],
                 conversation_id=row['conversation_id'],
+                conversation=conversations[row['conversation_id']],
                 platform=row['platform'],
                 contact_id=row['contact_id'],
                 contact_name=row['contact_name'],
+                is_from_me=bool(row['is_from_me']),
                 content=content,
                 timestamp=timestamp,
                 highlight=highlight,

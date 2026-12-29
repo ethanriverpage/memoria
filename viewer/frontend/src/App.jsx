@@ -23,7 +23,9 @@ const TABS = {
   viewer: {
     selection: ['conversation', 'message'],
     sorts: ['recent', 'oldest', 'alphabetical', 'message_count'],
-    filters: { sort: 'recent', platforms: [], types: [], search: '' },
+    filters: {
+      sort: 'recent', platforms: [], types: [], search: '', scope: 'names', after: '', before: '',
+    },
   },
   media: {
     selection: ['item'],
@@ -151,6 +153,8 @@ function App() {
 
   const handleViewerConversationChange = useCallback(
     (conversation) => navigate('viewer', { conversation, message: null }), [navigate]);
+  const handleViewerMessageOpen = useCallback(
+    (conversation, message) => navigate('viewer', { conversation, message }), [navigate]);
   const handleViewerFiltersChange = useCallback(
     (filters) => changeFilters('viewer', filters), [changeFilters]);
   const handleMediaItemChange = useCallback(
@@ -190,6 +194,7 @@ function App() {
         messageId={route.viewer.message}
         urlFilters={route.viewer.filters}
         onConversationChange={handleViewerConversationChange}
+        onOpenMessage={handleViewerMessageOpen}
         onFiltersChange={handleViewerFiltersChange}
         dataVersion={dataVersion}
         onDataChange={handleDataChange}

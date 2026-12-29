@@ -476,6 +476,8 @@ Placeholder attachments are treated as **orphaned metadata** (database entry exi
 - The metadata is **recorded** in `issues/failed-matching/metadata/` via FailureTracker
 - The reason is logged as "Placeholder attachment (iCloud incomplete download)"
 
+The folder of an attachment can also have a scrambled video that the database doesn't mention, often next to one that works. It is copied to `issues/failed-matching/media/` with the reason "Unreadable video not referenced in iMessage database", as there is nothing in it to recover.
+
 ### Recovering Placeholder Content
 
 To recover the actual media content:
@@ -734,4 +736,5 @@ ORDER BY m.date;
 - **Mac export**: Paths reference `~/Library/Messages/Attachments/...`
 - **iPhone export**: Paths reference `~/Library/SMS/Attachments/...`
 - **Group chats**: `chat.style = 43`; Direct messages: `chat.style = 45`
+- **Letter case**: The database can say `IMG_1.mov` for a file called `IMG_1.MOV`, as Macs and iPhones ignore the difference. Files are found either way
 - **Live Photos**: Video component not in database; must scan filesystem

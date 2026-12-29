@@ -39,7 +39,11 @@ pytestmark = [
 
 @pytest.fixture
 def exports(folders):
-    return copy_sample_exports(folders.exports, NAMES)
+    root = copy_sample_exports(folders.exports, NAMES)
+    # A photo that is set aside, as no details can be added to it
+    photo = min((root / NAMES[0] / "Voice/Calls").glob("*.jpg"))
+    photo.write_bytes(b"\xff\xd8\xff\xe0" + bytes(2000))
+    return root
 
 
 @pytest.fixture
@@ -47,7 +51,8 @@ def make_real(folders, exports):
     managers = []
 
     def make(**options):
-        options = {"poll_seconds": 0.1, "stop_seconds": 5.0, **options}
+        defaults = {"poll_seconds": 0.1, "stop_seconds": 5.0, "show_names": True}
+        options = {**defaults, **options}
         manager = RunManager(folders.data, exports, folders.output, **options)
         managers.append(manager)
         manager.start()
@@ -178,6 +183,15 @@ def test_uploads_without_showing_the_key(
     written += [p for p in folders.output.rglob("*") if p.is_file()]
     assert [p for p in written if KEY.encode() in p.read_bytes()] == []
     assert KEY not in repr(manager.__dict__)
+
+    # Names can be asked for, but no paths outside of the folders
+    log = "".join(manager.log(run["id"]))
+    assert [album for album in albums if f" -> {album} from " not in log] == []
+    assert KEY not in log and str(folders.data.parent) not in log
+    for problem in manager.problems(run["id"]):
+        names, unnamed = manager.problem_files(run["id"], problem["reason"])
+        assert len(names) + unnamed >= problem["count"]
+        assert not [name for name in names if name.startswith("/")]
 
 
 def test_refused_key_is_not_a_success(make_real, tmp_path, monkeypatch):

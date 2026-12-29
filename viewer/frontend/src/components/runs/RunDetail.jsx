@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { getRunProblems, startCheck } from '../../services/api';
+import { getProblemFiles, getRunLogUrl, getRunProblems, startCheck } from '../../services/api';
 import { useLoad } from '../../hooks/useLoad';
 import { useRun } from '../../hooks/useRuns';
 import { formatDateAndTime } from '../../utils/dateFormat';
@@ -18,6 +18,7 @@ import ProgressCard from '../ui/ProgressCard';
 import { ErrorState, ListSkeleton } from '../ui/StateView';
 import ArchiveCheck from './ArchiveCheck';
 import CancelRunDialog from './CancelRunDialog';
+import FilesDialog from './FilesDialog';
 import OverlayMatching from './OverlayMatching';
 import { StatusIcon } from './RunStatus';
 import UploadAgainDialog from './UploadAgainDialog';
@@ -174,6 +175,8 @@ function UploadGroup({ uploads }) {
 function ProblemGroup({ run }) {
   const load = useCallback(() => getRunProblems(run.id), [run.id]);
   const { data, error, reload } = useLoad(load);
+  const [shown, setShown] = useState(null);
+  const fetchFiles = useCallback((page) => getProblemFiles(run.id, shown, page), [run.id, shown]);
   // The reason why nothing was uploaded is already at the top
   const warnings = run.progress.warnings.filter(({ code }) => code !== run.upload_reason);
 
@@ -188,26 +191,32 @@ function ProblemGroup({ run }) {
   if (!data.total && !warnings.length) return null;
   const isMixed = new Set(data.problems.flatMap((item) => item.processors)).size > 1;
   return (
-    <Group
-      title="Problems"
-      footer={data.total > 0 && 'Listed in the "issues" folders of the output'}
-    >
-      {warnings.map((warning, i) => (
-        <Row
-          key={i}
-          label={warning.message}
-          detail={warning.album || warning.processor || warning.export}
-        />
-      ))}
-      {groupProblems(data.problems).map(({ reason, count, processors }) => (
-        <Row
-          key={reason}
-          label={reason}
-          detail={isMixed && processors.join(', ')}
-          value={count.toLocaleString()}
-        />
-      ))}
-    </Group>
+    <>
+      <Group
+        title="Problems"
+        footer={data.total > 0 && !run.shows_files && 'Listed in the "issues" folders of the output'}
+      >
+        {warnings.map((warning, i) => (
+          <Row
+            key={i}
+            label={warning.message}
+            detail={warning.album || warning.processor || warning.export}
+          />
+        ))}
+        {groupProblems(data.problems).map(({ reason, count, processors, hasFiles }) => (
+          <Row
+            key={reason}
+            label={reason}
+            detail={isMixed && processors.join(', ')}
+            value={count.toLocaleString()}
+            onClick={run.shows_files && hasFiles ? () => setShown(reason) : undefined}
+          />
+        ))}
+      </Group>
+      {shown && (
+        <FilesDialog title={shown} fetchFiles={fetchFiles} onClose={() => setShown(null)} />
+      )}
+    </>
   );
 }
 
@@ -245,6 +254,16 @@ function FactsGroup({ run }) {
       {files.failed > 0 && <Row label="Files failed" value={files.failed.toLocaleString()} />}
       {run.output && (
         <Row label={run.output_is_partial ? 'Partial output' : 'Output'} value={run.output} />
+      )}
+      {run.has_log && (
+        <Row
+          label="Log"
+          value={(
+            <a className={styles.link} href={getRunLogUrl(run.id)} download aria-label="Download log">
+              Download
+            </a>
+          )}
+        />
       )}
     </Group>
   );

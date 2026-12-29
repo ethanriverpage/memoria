@@ -7,7 +7,8 @@ import xxhash
 from pathlib import Path
 from typing import Optional
 
-from viewer.db import Attachment
+from common.files.letter_case import find_file
+from viewer.db import Attachment, get_connection
 from viewer.db.enums import Platform
 from viewer.processors.types import AttachmentRef
 
@@ -79,6 +80,39 @@ class MediaProcessor:
         
         return attachment
     
+    def recheck_missing(self) -> int:
+        """Look again for the attachments that were not found when they were imported.
+
+        Messages that are there already are not imported again, so their attachments
+        would stay missing even if the files can be found now.
+
+        Returns:
+            Number of attachments that were found. The caller commits.
+        """
+        found = 0
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, source_path FROM attachments"
+                " WHERE is_missing AND source_path IS NOT NULL"
+            ).fetchall()
+            for row in rows:
+                path = find_file(Path(row["source_path"]))
+                if path is None or not path.is_file():
+                    continue
+                try:
+                    size, checksum = path.stat().st_size, self.checksum(path)
+                except OSError:
+                    continue  # It can't be shown either
+                conn.execute(
+                    "UPDATE attachments SET source_path = ?, size_bytes = ?,"
+                    " checksum = ?, is_missing = FALSE WHERE id = ?",
+                    (str(path), size, checksum, row["id"]),
+                )
+                found += 1
+        if found:
+            logger.info("Found %d attachments that were missing", found)
+        return found
+
     def _populate_media_metadata(self, attachment: Attachment, file_path: Path) -> None:
         """Populate attachment metadata based on file type."""
         if not attachment.mime_type:

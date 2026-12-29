@@ -130,6 +130,28 @@ class TestImportLeavesExportsAlone:
         assert snapshot(root) == before
 
 
+class TestMissingAttachments:
+    def test_found_by_the_next_import(self, data, tmp_path):
+        add(tmp_path / "exports/imessage-mac")
+        run_import(tmp_path / "exports")
+        query = "SELECT source_path, size_bytes, checksum, is_missing FROM attachments"
+        before = sorted(rows(query), key=str)
+        id, path = rows(
+            "SELECT id, source_path FROM attachments WHERE NOT is_missing LIMIT 1"
+        )[0]
+        folder, name = path.rsplit("/", 1)
+        with get_connection() as conn:
+            # As when only the exact name was looked for
+            conn.execute(
+                "UPDATE attachments SET source_path = ?, size_bytes = NULL,"
+                " checksum = NULL, is_missing = TRUE WHERE id = ?",
+                (f"{folder}/{name.swapcase()}", id),
+            )
+            conn.commit()
+        assert run_import(tmp_path / "exports").messages_added == 0
+        assert sorted(rows(query), key=str) == before
+
+
 def state():
     """Everything that must not get duplicates."""
     return {

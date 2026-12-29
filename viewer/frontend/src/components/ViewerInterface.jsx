@@ -29,6 +29,7 @@ const NO_SEARCH = {
  * @param {string} messageId - Message to scroll to, from the URL
  * @param {Object} urlFilters - Filters and sort order from the URL
  * @param {function} onConversationChange - Callback when conversation selection changes
+ * @param {function} onOpenMessage - Called with the conversation and message ID of a result
  * @param {function} onFiltersChange - Callback when filter/sort state changes
  * @param {number} dataVersion - Changes when messages or contacts did
  * @param {function} onDataChange - Callback when a contact was changed here
@@ -39,6 +40,7 @@ function ViewerInterface({
   messageId,
   urlFilters,
   onConversationChange,
+  onOpenMessage,
   onFiltersChange,
   dataVersion,
   onDataChange,
@@ -418,7 +420,9 @@ function ViewerInterface({
       sidebar={
         <ConversationList
           selectedConversationId={conversationId}
+          selectedMessageId={messageId}
           onSelectConversation={handleSelectConversation}
+          onOpenMessage={onOpenMessage}
           urlFilters={urlFilters}
           onFiltersChange={onFiltersChange}
           refreshKey={dataVersion}

@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Iterator, NamedTuple, Optional, Tuple, Union
 
+from common.files.letter_case import find_file
 from viewer.db.enums import Platform, MessageType, SystemAction
 from .base import BaseProcessor
 from .types import (
@@ -948,7 +949,20 @@ class IMessageProcessor(BaseProcessor):
         attachments_base: Path,
         is_iphone: bool,
     ) -> Path:
-        """Resolve attachment path from database path."""
+        """Resolve attachment path from database path.
+
+        The name can have another letter case on disk. If there is no such file, this
+        is the path where it should be.
+        """
+        path = self._expected_attachment_path(db_path, attachments_base, is_iphone)
+        return find_file(path) or path
+
+    @staticmethod
+    def _expected_attachment_path(
+        db_path: str,
+        attachments_base: Path,
+        is_iphone: bool,
+    ) -> Path:
         # DB stores paths like:
         # Mac: ~/Library/Messages/Attachments/...
         # iPhone: ~/Library/SMS/Attachments/...

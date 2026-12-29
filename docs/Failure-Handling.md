@@ -215,6 +215,11 @@ These are real patterns seen in `logs/media_processor_20251227_184304.log` that 
   - If EXIF embed is required for correctness (timestamps, attribution): **soft-fail (media-level)** → `issues/failed-processing/`.
   - If EXIF embed is optional for that format: **warning** with explicit "skipping EXIF for unsupported/corrupt file".
 
+### D.0) Formats that ExifTool can't write
+
+- **Files**: `.caf` (voice messages), `.wav`, `.aac`, `.mp3`, `.mkv`, `.avi`, `.webm` and `.bmp`, listed in `BannedFilesFilter.EXIFTOOL_WRITE_UNSUPPORTED_EXTENSIONS`.
+- **Policy**: Not a failure. The file stays in the output without embedded details. Its date is in the file name and the modification time.
+
 ### D.1) Large video files: ExifTool cannot rewrite in-place
 
 - **Observed pattern**: ExifTool stderr contains "atom is too large for rewriting" or "Can't yet handle sidx box".

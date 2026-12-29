@@ -654,7 +654,14 @@ def _pass3_combine_and_embed(
             result.returncode,
             result.stderr.strip(),
         )
-        logger.debug("Pass 3 command: %s", " ".join(cmd))
+        # Not the values of the metadata, which have the text of messages
+        logger.debug(
+            "Pass 3 command, without metadata: %s",
+            " ".join(
+                part.partition("=")[0] if before == "-metadata" else part
+                for before, part in zip(["", *cmd], cmd)
+            ),
+        )
         return False
 
     # Verify final output exists
