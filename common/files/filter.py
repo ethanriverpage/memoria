@@ -97,12 +97,3 @@ class BannedFilesFilter:
             return True
 
         return False
-
-    def get_patterns(self) -> List[str]:
-        """
-        Get current list of banned patterns
-
-        Returns:
-            List of pattern strings
-        """
-        return self.patterns.copy()

@@ -698,3 +698,38 @@ def test_random_chats_in_every_order(tmp_path, seed):
     for archive in import_in_orders(tmp_path, *exports):
         # Nothing is lost, and nothing is there twice
         assert len(archive.messages()) == 120
+
+
+def test_database_of_an_older_version(archive):
+    """Messages with old IDs would be added again. A full import replaces them."""
+    chats = [
+        Chat(
+            "instagramuser_2222222222",
+            "Instagram User",
+            [Msg("Instagram User", "2022-05-02 10:00", "Goodbye")],
+        )
+    ]
+    path = make_export(archive.root, OLD, chats)
+    archive.run(path)
+    # As older versions had it: named after the folder, also in the contact
+    archive.change(
+        "UPDATE conversations SET platform_id = 'instagramuser_2222222222'"
+        " WHERE platform = 'instagram'"
+    )
+    archive.change(
+        "UPDATE contact_identities SET identity_value = ? WHERE identity_value = ?",
+        "deleted_user:instagramuser_2222222222",
+        "deleted_user:2222222222",
+    )
+    gone = archive.contact("deleted_user:instagramuser_2222222222")
+    ContactService().update_display_name(gone, "Old Friend")
+
+    log = archive.run(path)
+    assert log.messages_added == 0
+    assert "delete the existing messages first" in log.error_message
+
+    log = archive.run(path, full_reimport=True)
+    assert (log.messages_added, log.error_message) == (1, None)
+    assert archive.contact("deleted_user:2222222222") == gone
+    assert ("2222222222", "Old Friend", 1) in archive.conversations()
+    archive.check()

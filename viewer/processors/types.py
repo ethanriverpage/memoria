@@ -239,17 +239,3 @@ class ImportProgress:
     contacts_created: int = 0
 
     # Index progress (for Phase 5)
-    index_current: int = 0
-    index_total: int = 0
-
-    @property
-    def percent(self) -> int:
-        """Calculate progress percentage."""
-        if self.phase == "indexing":
-            if self.index_total == 0:
-                return 0
-            return min(100, int(100 * self.index_current / self.index_total))
-        if self.messages_total == 0:
-            return 0
-        # The total is an estimate, so it can be exceeded
-        return min(100, int(100 * self.messages_processed / self.messages_total))

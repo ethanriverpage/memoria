@@ -236,16 +236,3 @@ class VCardParser:
             return None
 
         return email.lower().strip()
-
-
-def parse_contacts_vcf(vcf_path: Path) -> Dict[str, str]:
-    """Convenience function to parse a vCard file.
-
-    Args:
-        vcf_path: Path to the .vcf file
-
-    Returns:
-        Dictionary mapping normalized handles to display names
-    """
-    parser = VCardParser(vcf_path)
-    return parser.parse()

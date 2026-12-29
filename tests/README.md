@@ -90,7 +90,7 @@ def test_imessage_database_schema(self, tmp_path):
 
 ```bash
 # Activate virtual environment first
-cd /home/ethan/media-processing && source .venv/bin/activate
+source .venv/bin/activate
 
 # Run all tests
 pytest
@@ -128,7 +128,7 @@ but require explicit opt-in:
 
 ```bash
 # Run with auto-generated dataset from originals
-ORIGINALS_PATH=/mnt/media/originals pytest -m integration --run-full-pipeline
+ORIGINALS_PATH=/path/to/exports pytest -m integration --run-full-pipeline
 
 # Use deterministic sampling for reproducible results
 TEST_SAMPLER_SEED=12345 pytest -m integration --run-full-pipeline
@@ -141,9 +141,9 @@ pytest -m integration --run-full-pipeline --keep-dataset
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ORIGINALS_PATH` | `/mnt/media/originals` | Path to original exports |
-| `TEST_DATASET_SOURCE` | `/mnt/media/temp/test_dataset` | Pre-sampled dataset |
-| `TEST_DATASET_PROCESSED` | `/mnt/media/temp/test_dataset_proc` | Pre-processed output |
+| `ORIGINALS_PATH` | `originals` | Path to original exports |
+| `TEST_DATASET_SOURCE` | `temp/test_dataset` | Pre-sampled dataset |
+| `TEST_DATASET_PROCESSED` | `temp/test_dataset_proc` | Pre-processed output |
 | `TEST_SAMPLER_SEED` | Random | Seed for deterministic sampling |
 
 ### Coverage Reports

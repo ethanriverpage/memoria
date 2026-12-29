@@ -62,10 +62,6 @@ class HashDatabaseProtocol(Protocol):
         """Get all files from a specific processor."""
         ...
 
-    def get_all_content_hashes(self) -> List[str]:
-        """Get all unique content hashes in the database."""
-        ...
-
     def set_primary(self, content_hash: str, source_path: str) -> bool:
         """Set a file as the primary copy for its content hash."""
         ...
@@ -606,17 +602,6 @@ class HashDatabase:
                 (processor,),
             )
             return [self._row_to_dict(row) for row in cursor.fetchall()]
-
-    def get_all_content_hashes(self) -> List[str]:
-        """Get all unique content hashes in the database.
-
-        Returns:
-            List of unique content hash strings.
-        """
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT DISTINCT content_hash FROM files")
-            return [row[0] for row in cursor.fetchall()]
 
     def set_primary(self, content_hash: str, source_path: str) -> bool:
         """Set a file as the primary copy for its content hash.

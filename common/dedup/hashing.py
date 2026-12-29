@@ -14,7 +14,7 @@ import logging
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Iterable, Optional, Set, Tuple, Union
+from typing import Optional, Tuple, Union
 
 import xxhash
 
@@ -606,44 +606,3 @@ def find_live_photo_video(
             return video_path
 
     return None
-
-
-def find_live_photo_videos_in_files(files: Iterable[Path]) -> Set[Path]:
-    """Find all Live Photo video files from a collection of files.
-
-    Scans the provided files to identify which videos are paired with images
-    as Live Photo pairs. These video files should typically be excluded from
-    main processing and cataloged together with their image counterparts.
-
-    Args:
-        files: Iterable of file paths to scan for Live Photo pairs.
-
-    Returns:
-        Set of video paths that are part of Live Photo pairs.
-    """
-    # Convert to list for multiple iterations
-    file_list = list(files)
-
-    # Build a set of all file paths for quick lookup
-    file_set = set(file_list)
-
-    live_photo_videos: Set[Path] = set()
-
-    for file_path in file_list:
-        suffix = file_path.suffix.lower()
-        if suffix in LIVE_PHOTO_IMAGE_EXTENSIONS:
-            # Look for matching video
-            for video_ext in LIVE_PHOTO_VIDEO_EXTENSIONS:
-                video_path = file_path.with_suffix(video_ext)
-                if video_path in file_set and is_live_photo_pair(file_path, video_path):
-                    live_photo_videos.add(video_path)
-                    break
-                # Also check case variations
-                video_path_upper = file_path.with_suffix(video_ext.upper())
-                if video_path_upper in file_set and is_live_photo_pair(
-                    file_path, video_path_upper
-                ):
-                    live_photo_videos.add(video_path_upper)
-                    break
-
-    return live_photo_videos

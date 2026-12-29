@@ -72,14 +72,11 @@ class InstagramPreprocessor(PreprocessorBase):
 
         if new_format_html_dir.exists():
             self.html_dir = new_format_html_dir
-            self.is_legacy_format = False
         elif legacy_format_html_dir.exists():
             self.html_dir = legacy_format_html_dir
-            self.is_legacy_format = True
         else:
             # Will fail validation with clear error
             self.html_dir = new_format_html_dir
-            self.is_legacy_format = False
 
         # Every media file on disk, including names that repeat across folders
         self._media_paths: Set[Path] = set()

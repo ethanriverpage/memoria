@@ -453,7 +453,7 @@ class IMessagePreprocessor(PreprocessorBase):
     def _find_contacts_vcf(self, export_path: Path) -> Optional[Path]:
         """Find contacts.vcf file for export.
 
-        Searches in export root, parent directory, and common locations.
+        Searches in the export and in the folder that has the export.
 
         Args:
             export_path: Path to export directory
@@ -464,7 +464,6 @@ class IMessagePreprocessor(PreprocessorBase):
         search_paths = [
             export_path / "contacts.vcf",
             export_path.parent / "contacts.vcf",
-            Path("/mnt/media/originals/contacts.vcf"),
         ]
 
         for path in search_paths:
@@ -1113,19 +1112,6 @@ class IMessagePreprocessor(PreprocessorBase):
         if orphaned_count > 0:
             logger.info("Found %d orphaned media files", orphaned_count)
         return orphaned_entries
-
-    def _generate_output_filename(self, source_path: Path, attachment: Dict) -> str:
-        """Generate output filename from attachment metadata.
-
-        Args:
-            source_path: Path to source file
-            attachment: Attachment metadata
-
-        Returns:
-            Output filename
-        """
-        # Use original transfer_name or filename
-        return attachment.get("transfer_name") or source_path.name
 
     def get_content_key(self) -> str:
         """Return the content key for iMessage metadata."""

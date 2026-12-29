@@ -17,9 +17,8 @@ dataset is actually functional for testing:
 - iMessage: Database + sampled attachments
 
 Usage:
-    python create_test_dataset.py --source /mnt/media/originals
-    python create_test_dataset.py --source /mnt/media/originals --output /mnt/media/temp/test_dataset
-    python create_test_dataset.py --source /mnt/media/originals --dry-run
+    python create_test_dataset.py --source /path/to/exports --output /path/to/test_dataset
+    python create_test_dataset.py --source /path/to/exports --output /path/to/test_dataset --dry-run
 """
 
 import argparse
@@ -1424,7 +1423,7 @@ def detect_and_sample_export(export_path: Path) -> Tuple[str, SampledFiles]:
         return "Discord", sample_discord(export_path)
 
     # iMessage exports (various naming patterns)
-    # - imessage-iph13p-20220426, imessage-m3_mbp-20251202
+    # - imessage-iph13p-20220426, imessage-my_mac-20251202
     # - iph13p-messages-20220426, mac-messages-20251202
     if re.match(r"(imessage-|iph.*-messages-|mac-messages-)\S+-?\d{8}", name):
         return "iMessage", sample_imessage(export_path)
@@ -1617,15 +1616,15 @@ def main():
         "--source",
         "-s",
         type=Path,
-        default=Path("/mnt/media/originals"),
-        help="Path to the originals directory (default: /mnt/media/originals)",
+        required=True,
+        help="Path to the originals directory",
     )
     parser.add_argument(
         "--output",
         "-o",
         type=Path,
-        default=Path("/mnt/media/temp/test_dataset"),
-        help="Path for test dataset (default: /mnt/media/temp/test_dataset)",
+        required=True,
+        help="Path for test dataset",
     )
     parser.add_argument(
         "--dry-run",

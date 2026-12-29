@@ -196,13 +196,13 @@ Processed chat media is placed directly in the chat directory:
 
 ```text
 output/chat/
-├── gchat-username-Project_Team-20230115.jpg
-├── gchat-username-Project_Team-20230116.mp4
-├── gchat-username-John_Doe-20230220.jpg
+├── google-username-chat-20230115.jpg
+├── google-username-chat-20230116.mp4
+├── google-username-chat-20230220.jpg
 └── ...
 ```
 
-All files from both Groups and Users (direct messages) are organized together with filenames that include the conversation name.
+All files from both Groups and Users (direct messages) are organized together and the conversation is in the description of each file.
 
 ### Issues
 
@@ -292,16 +292,16 @@ Process them all:
 ```text
 /path/to/output/
 ├── photos/
-│   ├── gphotos-username-IMG_1234.jpg
-│   ├── gphotos-username-IMG_1235.mp4
+│   ├── google-username-photos-20230115.jpg
+│   ├── google-username-photos-20230115.mp4
 │   └── ...
 ├── chat/
-│   ├── gchat-username-Family_Chat-20230115.jpg
-│   ├── gchat-username-Work_Group-20230220.mp4
+│   ├── google-username-chat-20230115.jpg
+│   ├── google-username-chat-20230220.mp4
 │   └── ...
 └── voice/
-    ├── gvoice-username-+1234567890-20230115.mp3
-    ├── gvoice-username-+0987654321-20230220.jpg
+    ├── google-username-voice-20230115.mp3
+    ├── google-username-voice-20230220.jpg
     └── ...
 ```
 

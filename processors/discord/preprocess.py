@@ -14,7 +14,6 @@ import logging
 import re
 import shutil
 import time
-from datetime import datetime
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
@@ -86,18 +85,6 @@ def is_media_file(filename: str) -> bool:
     """
     ext = Path(filename).suffix.lower()
     return ext in MEDIA_EXTENSIONS
-
-
-def parse_discord_timestamp(timestamp: str) -> datetime:
-    """Parse Discord timestamp to datetime.
-
-    Args:
-        timestamp: Discord timestamp in "YYYY-MM-DD HH:MM:SS" format
-
-    Returns:
-        datetime object (UTC)
-    """
-    return datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
 
 
 class DiscordPreprocessor(PreprocessorBase):

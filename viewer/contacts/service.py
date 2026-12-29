@@ -17,7 +17,6 @@ from .merger import ContactMerger
 from .normalizer import get_normalizer
 from .ownership import relink_contacts
 from .stats import ContactStats
-from .vcard_importer import VCardImporter
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +30,6 @@ class ContactService:
         self.merger = ContactMerger()
         self.stats = ContactStats()
         self.display_name_resolver = DisplayNameResolver()
-        self.vcard_importer = VCardImporter()
 
     # READ OPERATIONS
 
@@ -273,17 +271,6 @@ class ContactService:
                 (photo_data, contact_id),
             )
         logger.info("Updated photo for contact %s (source: user)", contact_id)
-
-    def delete_photo(self, contact_id: str) -> None:
-        """Delete contact photo."""
-        with get_transaction() as conn:
-            conn.execute(
-                """UPDATE contacts 
-                   SET photo_data = NULL, photo_source = NULL, updated_at = datetime('now') 
-                   WHERE id = ?""",
-                (contact_id,),
-            )
-        logger.info("Deleted photo for contact %s", contact_id)
 
     def merge_contacts(self, source_id: str, target_id: str) -> str:
         """Merge two contacts. Returns ID of merged contact (target_id)."""

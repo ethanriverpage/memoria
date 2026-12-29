@@ -78,7 +78,7 @@ class Audit:
 def device_name(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_]+", value):
         raise argparse.ArgumentTypeError(
-            "use only letters, digits and underscores, for example m3_mbp"
+            "use only letters, digits and underscores, for example my_mac"
         )
     return value
 

@@ -17,7 +17,6 @@ Complete reference for using Memoria to process social media exports.
 | Process exports in parallel | `./memoria.py --originals /exports --parallel` |
 | Open the [web interface](Web-Runs) | `./memoria.py serve` |
 | Tell the web interface that exports were moved | `./memoria.py update-paths OLD NEW` |
-| Remove [Instagram messages that were added twice](Instagram-Export#repairing-an-older-database) | `./memoria.py repair-instagram` |
 
 ## Table of Contents
 
@@ -345,12 +344,12 @@ Filenames are processor-specific but generally follow consistent patterns that i
 Examples:
 
 ```
-gphotos-john.doe-20230115_103045.jpg           # Google Photos
-gchat-john.doe-Family_Group-20230115.jpg       # Google Chat
-discord-username-general-20231015.jpg          # Discord
-ig-username-20230220_142211.jpg                # Instagram Messages
-snap-username-20230310_151530.mp4              # Snapchat
-imessage-mac-John_Smith-20220426_183520.jpg    # iMessage
+google-john.doe-photos-20230115.jpg           # Google Photos
+google-john.doe-chat-20230115.jpg             # Google Chat
+discord-username-20231015.jpg                 # Discord
+insta-username-msgs-20230220.jpg              # Instagram Messages
+snap-username-memories-20230310.mp4           # Snapchat
+imessage-mac-20220426.jpg                     # iMessage
 ```
 
 ## Parallel Processing

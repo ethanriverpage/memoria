@@ -2,7 +2,7 @@
 """
 Audit processed media files for cross-processor dedup description format.
 
-This script scans a processed output directory (typically /mnt/media/processed),
+This script scans a processed output directory,
 extracts description-like metadata tags via exiftool, and reports files whose
 description matches the cross-processor dedup format:
 
@@ -243,9 +243,7 @@ def main() -> int:
     )
     parser.add_argument(
         "path",
-        nargs="?",
-        default="/mnt/media/processed",
-        help="Processed output directory (default: /mnt/media/processed)",
+        help="Processed output directory",
     )
     parser.add_argument(
         "--limit",

@@ -11,7 +11,6 @@ from typing import Optional
 # birthday. If a username does end in that many digits, nothing is lost: another
 # conversation would need the same 10 digits to be taken for this one.
 _THREAD_NUMBER = re.compile(r"(?:^|_)([0-9]{10,})$")
-_SHORT_NUMBER = re.compile(r"_[0-9]{1,9}$")
 
 DELETED_USER = "deleted_user:"
 
@@ -22,11 +21,6 @@ def conversation_id(folder_name: str) -> str:
     """Return the thread number of a folder, or its whole name without one."""
     match = _THREAD_NUMBER.search(folder_name)
     return match.group(1) if match else folder_name
-
-
-def has_short_number(folder_name: str) -> bool:
-    """Whether a folder ends in a number that is too short to be trusted."""
-    return bool(_SHORT_NUMBER.search(folder_name))
 
 
 def deleted_user_id(conversation: str) -> str:

@@ -232,7 +232,7 @@ Memoria’s desired behavior is to normalize export-owner messages to `"me"` for
 - If `IsSender` is `true`, treat sender as `"me"`
 - Otherwise, treat sender as the `From` value
 
-See: `docs/bugs/snapchat-messages-me-attribution.md`.
+This isn't implemented yet. See `docs/bugs/snapchat-messages-me-attribution.md`.
 
 ### Embedded Metadata
 

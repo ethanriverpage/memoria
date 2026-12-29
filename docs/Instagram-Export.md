@@ -155,17 +155,17 @@ See: `docs/bugs/instagram-messages-me-display-name.md`.
 
 ### Output Organization
 
-Processed messages are placed in a flat structure with conversation names embedded in filenames:
+Processed messages are placed in a flat structure. The conversation is in the description of each file:
 
 ```
 output/messages/
-├── insta-messages-username-conversation1-20230115.jpg
-├── insta-messages-username-conversation1-20230115_2.mp4
-├── insta-messages-username-conversation2-20230220.jpg
+├── insta-username-msgs-20230115.jpg
+├── insta-username-msgs-20230115_2.mp4
+├── insta-username-msgs-20230220.jpg
 └── ...
 ```
 
-Files are named: `insta-messages-{username}-{conversation}-{YYYYMMDD}.{ext}` (with `_N` suffix for duplicates)
+Files are named: `insta-{username}-msgs-{YYYYMMDD}.{ext}` (with `_N` suffix for duplicates)
 
 ### Embedded Metadata
 
@@ -421,11 +421,11 @@ Processed Instagram content is organized by type:
 ```
 /path/to/output/
 ├── messages/              # Instagram Messages (flat structure)
-│   ├── insta-messages-username-conv1-20230115.jpg
+│   ├── insta-username-msgs-20230115.jpg
 │   └── ...
 └── public-media/          # Instagram Public Media (new & old format)
     ├── posts/
-    │   ├── insta-posts-username-20230115.jpg
+    │   ├── insta-username-posts-20230115.jpg
     │   └── ...
     ├── archived_posts/
     │   └── ...
@@ -484,26 +484,9 @@ If it isn't clear whether two messages are the same, the viewer keeps both. This
 
 The order of the imports doesn't matter. The names from the newest export are shown. To know which one that is, the viewer takes the date in the name of the export, such as `instagram-username-20250101`, or the newest message in it.
 
-### Repairing an Older Database
+### Older Databases
 
-Earlier versions added messages again if a name had changed. The viewer doesn't import Instagram exports into such a database until it is repaired. The run fails then, and names the command. Other platforms still work, and "Delete existing messages first" doesn't need the repair.
-
-1. Stop `memoria serve`. The repair refuses to start while the site runs or messages are being added.
-2. Count what would change. Only numbers are shown:
-
-   ```bash
-   ./memoria.py repair-instagram
-   ```
-
-3. Repair the database:
-
-   ```bash
-   ./memoria.py repair-instagram --apply
-   ```
-
-4. Start `memoria serve` again.
-
-Use `--data` if your data is not in the default folder. The repair puts a backup next to the database first, for which it needs free space, and either finishes completely or changes nothing. To go back, stop the site, delete `messages.db-wal` and `messages.db-shm` if they exist, and rename the backup to `messages.db`. The backup has all your messages, so delete it when you no longer need it.
+Earlier versions added messages again if a name had changed. The viewer doesn't add Instagram messages to a database from such a version, and says so. Add the messages of all your exports again, and choose "Delete existing messages first". Contacts and what you decided about them stay.
 
 ---
 

@@ -18,10 +18,8 @@ from viewer.api.dependencies import get_import_coordinator, get_import_history
 from viewer.api.server import app
 from viewer.db import get_connection
 from viewer.db.enums import ImportStatus
-from viewer.db.models import ImportLog
 from viewer.locks import Locked, database_job
 from viewer.pipeline.history import ImportHistoryManager
-from viewer.pipeline.message_writer import MessageWriter
 from viewer.runs.manager import RunError, RunManager, RunsOff
 from viewer.runs.messages import MessageFolder
 from viewer.runs.processes import find_processes
@@ -124,7 +122,7 @@ class TestSteps:
         assert run["messages"]["reason"] == "import_failed"
         assert run["messages"]["error"] == f"{MAC}: Bad file x"  # No whole path
 
-    def test_database_needs_a_repair(self, make, folders):
+    def test_database_of_an_older_version(self, make, folders):
         name = "instagram-alexrivera-20251007"
         shutil.copytree(SAMPLES / name, folders.exports / name)
         with get_connection() as conn:
@@ -136,7 +134,7 @@ class TestSteps:
         manager = make()
         run = wait_until_over(manager, importing(manager, name))
         assert run["state"] == "failed"
-        assert "memoria.py repair-instagram" in run["messages"]["message"]
+        assert "Delete existing messages first" in run["messages"]["message"]
         assert run["message"] == run["messages"]["message"]
         assert run["messages"]["error"] is None
         assert count() == 0
@@ -567,23 +565,3 @@ class TestHistory:
         assert (run.id, run.process, run.messages) == ("run_0123456789ab", True, False)
         assert run.upload and run.messages_state is None and run.is_over
 
-    def test_earlier_imports(self, make, mac):
-        old = ImportLog(
-            id="0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9",
-            status=ImportStatus.COMPLETED,
-            export_paths=["/somewhere/google/google-x/Takeout", "/somewhere/a"],
-            messages_added=5,
-        )
-        old.completed_at = old.started_at
-        MessageWriter().save_import_log(old)
-        first = make()
-        assert first.recent(10)[0]["messages"]["added"] == 5
-        run = wait_until_over(first, importing(first))
-        first.stop()
-        manager = make()
-        runs = manager.recent(10)
-        assert [r["id"] for r in runs] == [run["id"], "run_0a1b2c3d4e5f"]
-        assert runs[1]["exports"] == ["google-x", "a"]
-        assert (runs[1]["state"], runs[1]["process"]) == ("succeeded", False)
-        assert [r["id"] for r in manager.recent(10, run["id"])] == [runs[1]["id"]]
-        assert manager.get(runs[1]["id"])["output"] is None

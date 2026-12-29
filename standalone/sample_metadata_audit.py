@@ -7,7 +7,7 @@ Randomly samples processed media files and validates:
 2. Accuracy: reasonable values for each field
 
 Usage:
-    python scripts/sample_metadata_audit.py [--samples N] [--path /path/to/processed]
+    python standalone/sample_metadata_audit.py --path /path/to/processed [--samples N]
 """
 
 import argparse
@@ -83,7 +83,7 @@ def collect_media_files(base_path: Path) -> Dict[str, List[Path]]:
                 file_path = Path(root) / filename
 
                 # Extract category from path structure
-                # e.g., /mnt/media/processed/Instagram/username/messages/file.jpg
+                # e.g., processed/Instagram/username/messages/file.jpg
                 rel_path = file_path.relative_to(base_path)
                 parts = rel_path.parts
 
@@ -559,8 +559,8 @@ def main():
         "--path",
         "-p",
         type=str,
-        default="/mnt/media/processed",
-        help="Path to processed exports (default: /mnt/media/processed)",
+        required=True,
+        help="Path to processed exports",
     )
     parser.add_argument(
         "--verbose",

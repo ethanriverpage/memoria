@@ -73,9 +73,9 @@ When there's a conflict, Memoria uses the JSON timestamp because it represents t
 
 ### How are group messages organized?
 
-All chat media (both groups and direct messages) is organized into a single directory per username. Filenames include the conversation name to distinguish the source.
+All chat media (both groups and direct messages) is organized into a single directory per username. The description in each file says which conversation it came from.
 
-Example: `gchat-username-Family_Group-20230115.jpg`
+Example: `google-username-chat-20230115.jpg`
 
 ### Why are some group names different from what I see in the app?
 
