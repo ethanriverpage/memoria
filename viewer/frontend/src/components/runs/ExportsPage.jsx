@@ -31,15 +31,15 @@ function Part({ label, status, run }) {
 function ExportDetail({ item }) {
   const { processors, messages, last_run: lastRun, can_process: canProcess } = item;
   if (!processors.length && !messages) return 'Not recognized';
-  const isContacts = messages?.platform === 'contacts';
-  // Messages are named after their platform if nothing else recognizes the export
-  const contents = processors.length ? processors.join(', ') : getPlatformName(messages.platform);
+  const isContacts = messages?.platforms.includes('contacts');
+  // Named after its platforms if nothing else recognizes the export
+  const contents = processors.length ? processors : messages.platforms.map(getPlatformName);
   return (
     <>
-      {!isContacts && <span className={styles.line}>{contents}</span>}
+      {!isContacts && <span className={styles.line}>{contents.join(', ')}</span>}
       {messages && (
         <Part
-          label={isContacts ? 'Contacts' : 'Messages'}
+          label={isContacts ? 'Contacts' : 'Viewer'}
           status={describeExportMessages(messages)}
           run={messages.last_run}
         />

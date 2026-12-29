@@ -315,6 +315,7 @@ class MessageWriter:
     def clear_all(self) -> None:
         """Clear all message data for full reimport."""
         with get_transaction() as conn:
+            conn.execute("DELETE FROM media_items")
             conn.execute("DELETE FROM attachments")
             conn.execute("DELETE FROM messages")
             conn.execute("DELETE FROM conversation_participants")

@@ -16,7 +16,7 @@ from tests.helpers.sample_exports import SAMPLES
 from viewer import update_paths
 from viewer.api.dependencies import get_import_coordinator, get_import_history
 from viewer.api.server import app
-from viewer.db import get_connection
+from viewer.db import get_connection, get_transaction
 from viewer.db.enums import ImportStatus
 from viewer.db.models import ImportLog
 from viewer.locks import Locked, database_job
@@ -195,7 +195,7 @@ class TestSteps:
         (folders.exports / "contacts.vcf").write_text(card)
         manager = make()
         items = {item["name"]: item for item in manager.list_exports()}
-        assert items["contacts.vcf"]["messages"]["platform"] == "contacts"
+        assert items["contacts.vcf"]["messages"]["platforms"] == ["contacts"]
         assert not items["contacts.vcf"]["can_process"]
         run = wait_until_over(manager, importing(manager, "contacts.vcf"))
         assert run["state"] == "succeeded"
@@ -235,25 +235,45 @@ class TestChoices:
         assert (error.value.status, error.value.code) == (409, "NO_MESSAGES")
 
     @pytest.mark.parametrize(
-        ("sample", "messages", "process"),
+        ("sample", "platforms"),
         [
-            ("discord", False, True),
-            ("google-alexrivera-20251007", True, True),
-            ("imessage-mac", True, True),
-            ("snapchat-alexrivera-20251017", True, True),
-            ("snapchat-alexrivera-20240610", False, True),  # Only Memories
+            ("discord", ["discord"]),
+            (
+                "google-alexrivera-20251007",
+                ["google_chat", "google_photos", "google_voice"],
+            ),
+            ("imessage-mac", ["imessage"]),
+            ("instagram-alexrivera-20210105", ["instagram_media"]),
+            ("instagram-alexrivera-20251007", ["instagram", "instagram_media"]),
+            ("snapchat-alexrivera-20251017", ["snapchat"]),
+            ("snapchat-alexrivera-20240610", ["snapchat_memories"]),
         ],
     )
-    def test_offers_only_what_applies(self, make, folders, sample, messages, process):
+    def test_offers_what_is_there(self, make, folders, sample, platforms):
         name = next(
             p.name for p in sorted(SAMPLES.iterdir()) if p.name.startswith(sample)
         )
         shutil.copytree(SAMPLES / name, folders.exports / name)
         (item,) = make().list_exports()
-        assert (item["messages"] is not None, item["can_process"]) == (
-            messages,
-            process,
-        )
+        assert item["messages"]["platforms"] == platforms
+        assert item["messages"]["estimated"] > 0
+        assert item["messages"]["added"] is None and not item["messages"]["is_complete"]
+        assert item["can_process"]
+
+    def test_added_before_everything_could_be_shown(self, make, folders):
+        name = "google-alexrivera-20251007"
+        shutil.copytree(SAMPLES / name, folders.exports / name)
+        manager = make()
+        run = wait_until_over(manager, importing(manager, name))
+        (item,) = manager.list_exports()
+        assert item["messages"]["added"] == run["messages"]["added"] > 0
+        assert item["messages"]["is_complete"]
+        with get_transaction() as conn:
+            conn.execute("DELETE FROM media_items")
+            conn.execute("DELETE FROM exports WHERE platform = 'google_photos'")
+        (item,) = manager.list_exports()
+        assert 0 < item["messages"]["added"] < run["messages"]["added"]
+        assert not item["messages"]["is_complete"]
 
     def test_without_media(self, make, folders):
         shutil.copytree(

@@ -16,7 +16,10 @@ class TestPlatformEnum:
     
     def test_platform_has_all_expected_values(self):
         """Test that Platform has all expected platform values."""
-        expected = {'imessage', 'google_chat', 'instagram', 'snapchat', 'vcard'}
+        expected = {
+            'imessage', 'google_chat', 'instagram', 'snapchat', 'vcard', 'discord',
+            'google_voice', 'google_photos', 'snapchat_memories', 'instagram_media',
+        }
         actual = {p.value for p in Platform}
         
         assert expected == actual

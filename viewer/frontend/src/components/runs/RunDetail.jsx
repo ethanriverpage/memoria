@@ -102,7 +102,7 @@ function MessagesGroup({ run }) {
   // At the top already if there is nothing else that could have failed
   const explanations = [run.process && messages.message, messages.error].filter(Boolean);
   return (
-    <Group title={isContacts ? 'Contacts' : 'Messages'}>
+    <Group title={isContacts ? 'Contacts' : 'Viewer'}>
       <Row
         label={isAdded && !isContacts ? 'Added to the viewer' : 'Add to the viewer'}
         detail={explanations.map((text) => <p key={text}>{text}</p>)}
@@ -321,7 +321,7 @@ function RunDetail({
       && (!run.messages || run.messages.state === 'succeeded');
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';
-    else if (run.messages?.state === 'running') headline = isContactsRun(run) ? 'Adding contacts' : 'Adding messages';
+    else if (run.messages?.state === 'running') headline = isContactsRun(run) ? 'Adding contacts' : 'Adding to the viewer';
     else if (run.state === 'running' && run.upload_of) headline = 'Uploading';
     else if (run.state === 'running' && run.upload) headline = 'Processing and uploading';
     if (!active) headline = describeOutcome(run);

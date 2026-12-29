@@ -1,7 +1,8 @@
 """Update the database after exports were moved to another folder.
 
-Attachments are not copied into the database: it has the paths of their files. So they
-have to be updated if the exports get another place. This never touches the files.
+Attachments, and other photos and videos, are not copied into the database: it has the
+paths of their files. So they have to be updated if the exports get another place. This
+never touches the files.
 """
 
 import os
@@ -72,22 +73,23 @@ def change_prefix(
         apply: Whether to change the paths, or only count them.
 
     Returns:
-        Counts for "attachments" and "exports"
+        Counts for "attachments", which includes other photos and videos, and "exports"
     """
     counts = {"attachments": PathCounts(), "exports": PathCounts()}
     changes: List[Tuple[str, str, str, str]] = []
-    for id, path, size in _select(db, "attachments", "source_path, size_bytes", old):
-        target = _replace(path, old, new)
-        found = _size(target)
-        if size is None:  # It was missing when it was imported
-            size = _size(Path(path))
-        if found is None:
-            counts["attachments"].missing += 1
-        elif found != size:
-            counts["attachments"].different += 1
-        else:
-            counts["attachments"].changed += 1
-            changes.append(("attachments", "source_path", str(target), id))
+    for table in ("attachments", "media_items"):
+        for id, path, size in _select(db, table, "source_path, size_bytes", old):
+            target = _replace(path, old, new)
+            found = _size(target)
+            if size is None:  # It was missing when it was imported
+                size = _size(Path(path))
+            if found is None:
+                counts["attachments"].missing += 1
+            elif found != size:
+                counts["attachments"].different += 1
+            else:
+                counts["attachments"].changed += 1
+                changes.append((table, "source_path", str(target), id))
     for id, path in _select(db, "exports", "full_path", old):
         target = _replace(path, old, new)
         if target.is_dir():
@@ -103,6 +105,9 @@ def change_prefix(
 
 def _select(db: sqlite3.Connection, table: str, columns: str, folder: Path) -> list:
     """List the rows with a path in a folder, or with that of the folder itself."""
+    # Databases from before a table was added get it when the site starts
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+        return []
     path = columns.split(",")[0]
     inside = str(folder).rstrip(os.sep) + os.sep
     return db.execute(

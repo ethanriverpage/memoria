@@ -35,7 +35,7 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
   const process = parts.process && withFiles.length > 0;
   const upload = parts.upload && process;
   const isSingle = remaining.length === 1;
-  const isContacts = withMessages.every((item) => item.messages.platform === 'contacts');
+  const isContacts = withMessages.every((item) => item.messages.platforms.includes('contacts'));
   // Not every export has something to do
   const chosen = remaining.filter((item) => (
     (messages && item.messages) || (process && item.can_process)
@@ -52,8 +52,8 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
     let isFirst = messages && replace;
     for (const [i, item] of chosen.entries()) {
       const addMessages = messages && Boolean(item.messages);
-      // Contacts are no replacement for messages
-      const replaceMessages = isFirst && addMessages && item.messages.platform !== 'contacts';
+      // Contacts are no replacement for what gets deleted
+      const replaceMessages = isFirst && addMessages && !item.messages.platforms.includes('contacts');
       const processFiles = process && item.can_process;
       try {
         started.push(await startRun(item.name, {
@@ -124,7 +124,7 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
           && `Processing makes a full copy. ${formatFileSize(status.free_space) || 'No space'} free.`}
       >
         {withMessages.length > 0 && renderPart(
-          'messages', messages, `Add ${isContacts ? 'contacts' : 'messages'} to the viewer`,
+          'messages', messages, isContacts ? 'Add contacts to the viewer' : 'Add to the viewer',
           countParts(withMessages.length, remaining.length)
         )}
         {withFiles.length > 0 && renderPart(
@@ -147,7 +147,7 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
                 onChange={(e) => setReplace(e.target.checked)}
               />
             )}
-            label="Delete existing messages first"
+            label="Empty the viewer first"
           />
         </Group>
       )}
@@ -155,7 +155,7 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
       {error && <Notice tone="error">{error}</Notice>}
       {confirming && (
         <ConfirmDialog
-          title="Delete existing messages?"
+          title="Empty the viewer?"
           confirmLabel="Delete and start"
           danger
           onConfirm={() => {
@@ -164,8 +164,8 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
           }}
           onClose={() => setConfirming(false)}
         >
-          The messages of all exports are deleted from the viewer. Contacts and your export files
-          are kept.
+          The messages, photos and videos of all exports are deleted from the viewer. Contacts and
+          your export files are kept.
         </ConfirmDialog>
       )}
     </Dialog>

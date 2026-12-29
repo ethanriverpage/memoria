@@ -8,7 +8,7 @@ import shutil
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional, Union
+from typing import Callable, Iterator, Optional, Union
 
 from common.preprocess import snapchat_zips
 from viewer.db import get_db_path
@@ -54,6 +54,37 @@ def unpacked_exports_folder() -> Path:
     return Path(get_db_path()).absolute().parent / "memoria-unpacked-exports"
 
 
+def unpack_zips(path: Path, unpack: Callable[[Path, Path], None], kind: str = "") -> Path:
+    """
+    Unpack the zips of an export, unless that was done before.
+    
+    The site keeps showing the files after the import, so they have to stay.
+    
+    Args:
+        path: Folder with the zips.
+        unpack: Gets that folder, and the one to unpack to.
+        kind: Tells apart what was unpacked from the same zips.
+    
+    Returns:
+        The folder with the files
+    """
+    folder = unpacked_exports_folder()
+    target = folder / f"{path.name}-{kind}{snapchat_zips.signature(path)}"
+    if target.is_dir():
+        return target
+    
+    make_private_folder(folder)
+    # Only a complete one gets the final name
+    unfinished = folder / f".{target.name}"
+    shutil.rmtree(unfinished, ignore_errors=True)
+    try:
+        unpack(path, unfinished)
+        unfinished.rename(target)
+    finally:
+        shutil.rmtree(unfinished, ignore_errors=True)
+    return target
+
+
 class SnapchatProcessor(BaseProcessor):
     """
     Processor for Snapchat data exports.
@@ -80,28 +111,6 @@ class SnapchatProcessor(BaseProcessor):
         if self._find_messages_dir(path) or snapchat_zips.has_messages(path):
             return True, 1.0
         return False, 0.0
-    
-    def _unpack(self, path: Path) -> Path:
-        """
-        Unpack the zips of an export, unless that was done before.
-        
-        The site keeps showing the files after the import, so they have to stay.
-        """
-        folder = unpacked_exports_folder()
-        target = folder / f"{path.name}-{snapchat_zips.signature(path)}"
-        if target.is_dir():
-            return target
-        
-        make_private_folder(folder)
-        # Only a complete one gets the final name
-        unfinished = folder / f".{target.name}"
-        shutil.rmtree(unfinished, ignore_errors=True)
-        try:
-            snapchat_zips.unpack_messages(path, unfinished)
-            unfinished.rename(target)
-        finally:
-            shutil.rmtree(unfinished, ignore_errors=True)
-        return target
     
     def _find_messages_dir(self, path: Path) -> Optional[Path]:
         """Find the folder holding json/ and chat_media/, if this is an export."""
@@ -160,7 +169,7 @@ class SnapchatProcessor(BaseProcessor):
     ) -> Iterator[Union[NormalizedConversation, NormalizedMessage]]:
         """Extract from Snapchat export."""
         if not self._find_messages_dir(path) and snapchat_zips.has_messages(path):
-            path = self._unpack(path)
+            path = unpack_zips(path, snapchat_zips.unpack_messages)
         messages_dir = self._find_messages_dir(path)
         if messages_dir is None:
             logger.error(f"No chat_history.json or snap_history.json found in {path}")

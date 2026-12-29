@@ -12,7 +12,7 @@ class ReimportHandler:
     Handles full reimport (wipe and rebuild) workflow.
     
     Full reimport:
-    1. Deletes all messages, conversations, attachments
+    1. Deletes all messages, conversations, attachments, photos and videos
     2. Preserves contacts (manual work)
     3. Re-runs import from scratch
     """
@@ -41,7 +41,12 @@ class ReimportHandler:
                 "SELECT COUNT(*) FROM conversation_participants"
             ).fetchone()[0]
             
+            stats['media_items'] = conn.execute(
+                "SELECT COUNT(*) FROM media_items"
+            ).fetchone()[0]
+            
             # Delete in correct order (respect foreign keys)
+            conn.execute("DELETE FROM media_items")
             conn.execute("DELETE FROM attachments")
             conn.execute("DELETE FROM messages")
             conn.execute("DELETE FROM conversation_participants")
@@ -62,7 +67,8 @@ class ReimportHandler:
         
         logger.info(
             f"Cleared message data: {stats['messages']} messages, "
-            f"{stats['conversations']} conversations, {stats['attachments']} attachments"
+            f"{stats['conversations']} conversations, {stats['attachments']} attachments, "
+            f"{stats['media_items']} other photos and videos"
         )
         
         return stats

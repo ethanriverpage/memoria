@@ -97,7 +97,7 @@ instagram-jane_doe-20251007/
 
 **Note**: Use the actual Instagram username, not your display name.
 
-[The web interface](Web-Runs#messages-and-contacts) imports messages from the same folder.
+[The web interface](Web-Runs#what-the-viewer-shows) imports messages, posts and stories from the same folder.
 
 ## Instagram Messages
 
@@ -482,7 +482,7 @@ The order of the imports doesn't matter. The names from the newest export are sh
 
 ### Repairing an Older Database
 
-Earlier versions added messages again if a name had changed. The viewer doesn't import Instagram exports into such a database until it is repaired. The run fails then, and names the command. Other platforms still work, and "Delete existing messages first" doesn't need the repair.
+Earlier versions added messages again if a name had changed. The viewer doesn't import Instagram exports into such a database until it is repaired. The run fails then, and names the command. Other platforms still work, and "Empty the viewer first" doesn't need the repair.
 
 1. Stop `memoria serve`. The repair refuses to start while the site runs or messages are being added.
 2. Count what would change. Only numbers are shown:

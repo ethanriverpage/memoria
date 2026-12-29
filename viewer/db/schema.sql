@@ -252,6 +252,41 @@ CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_mime ON attachments(mime_type);
 
 
+-- MEDIA ITEMS (photos and videos that don't belong to a message)
+
+CREATE TABLE IF NOT EXISTS media_items (
+    id TEXT PRIMARY KEY,                          -- UUID, never the same as one in attachments
+    platform TEXT NOT NULL,                       -- Platform enum value
+    export_id TEXT REFERENCES exports(id),        -- Which export this came from
+    
+    timestamp TEXT NOT NULL,                      -- ISO 8601 UTC
+    caption TEXT,
+    albums TEXT NOT NULL DEFAULT '[]',            -- JSON array of names
+    
+    source_path TEXT NOT NULL,                    -- Absolute path to file in export directory
+    original_filename TEXT,
+    mime_type TEXT,
+    size_bytes INTEGER,
+    
+    -- Dimensions (for images/video)
+    width INTEGER,
+    height INTEGER,
+    duration_ms INTEGER,
+    
+    thumbnail_data BLOB,                          -- Generated thumbnail (JPEG)
+    checksum TEXT NOT NULL,                       -- Hash of the content
+    
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    
+    -- The same file is often in several albums and exports
+    UNIQUE(platform, checksum)
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_items_timestamp ON media_items(timestamp);
+CREATE INDEX IF NOT EXISTS idx_media_items_export ON media_items(export_id);
+CREATE INDEX IF NOT EXISTS idx_media_items_path ON media_items(source_path);
+
+
 -- IMPORT LOG
 
 CREATE TABLE IF NOT EXISTS import_log (

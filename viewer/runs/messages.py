@@ -1,4 +1,4 @@
-"""The exports whose messages the site can read."""
+"""The exports whose messages, photos and videos the site can show."""
 
 import logging
 import os
@@ -13,6 +13,7 @@ import viewer.processors  # noqa: F401  # Registers them
 from viewer.db import get_connection
 from viewer.pipeline.coordinator import CONTACTS_FILE
 from viewer.processors.registry import get_registry
+from viewer.processors.types import ExportInfo
 from viewer.runs.exports import ExportError
 
 logger = logging.getLogger(__name__)
@@ -22,12 +23,12 @@ _SCAN_SECONDS = 300
 
 
 class MessageExport(NamedTuple):
-    """An export with messages, or the file with contacts next to the exports."""
+    """An export for the site, or the file with contacts next to the exports."""
 
     name: str  # Of its folder, unless several have the same one
     path: Path
-    platform: str
-    estimated: Optional[int]  # Messages, as far as that is known
+    platforms: Tuple[str, ...]  # A folder can have several, such as one from Google
+    estimated: Optional[int]  # Messages, photos and videos, as far as that is known
     nested_in: Optional[str]  # Folder that exports are sorted into, such as "imessage"
 
 
@@ -60,34 +61,36 @@ class MessageFolder:
         """Return an export.
 
         Raises:
-            ExportError: If there is none with this name that has messages
+            ExportError: If there is none with this name that has something to show
         """
         export = self.exports().get(name)
         if export is None or not export.path.exists():
             raise ExportError(
-                "NO_MESSAGES", "There are no messages in this export that can be added."
+                "NO_MESSAGES", "There is nothing in this export that can be added."
             )
         return export
 
     def _scan(self) -> Dict[str, MessageExport]:
-        found = get_registry().scan_import_directory(self.root)
-        times = Counter(export.path.name for export in found)
+        found: Dict[Path, List[ExportInfo]] = {}
+        for info in get_registry().scan_import_directory(self.root):
+            found.setdefault(info.path, []).append(info)
+        times = Counter(path.name for path in found)
         exports = {}
         contacts = self.root / CONTACTS_FILE
         if contacts.is_file():
             exports[CONTACTS_FILE] = MessageExport(
-                CONTACTS_FILE, contacts, CONTACTS, None, None
+                CONTACTS_FILE, contacts, (CONTACTS,), None, None
             )
-        for export in found:
-            relative = export.path.relative_to(self.root)
-            name = export.path.name
+        for path, infos in found.items():
+            relative = path.relative_to(self.root)
+            name = path.name
             if times[name] > 1:
                 name = relative.as_posix()
             exports[name] = MessageExport(
                 name,
-                export.path,
-                export.platform.value,
-                export.estimated_messages,
+                path,
+                tuple(info.platform.value for info in infos),
+                sum(info.estimated_messages for info in infos),
                 relative.parts[0] if len(relative.parts) > 1 else None,
             )
         return exports
@@ -105,8 +108,15 @@ class MessageFolder:
         return sorted(found)
 
 
-def count_added(exports: Dict[str, MessageExport]) -> Dict[str, int]:
-    """Return how many messages of each export the site has. Others are left out."""
+class Added(NamedTuple):
+    """What the site has of an export."""
+
+    count: int  # Messages, photos and videos. All contacts for a file with contacts
+    is_complete: bool  # Whether everything in it that the site can show was imported
+
+
+def count_added(exports: Dict[str, MessageExport]) -> Dict[str, Added]:
+    """Return how much of each export the site has. Others are left out."""
     try:
         with get_connection() as conn:
             rows = conn.execute(
@@ -117,16 +127,20 @@ def count_added(exports: Dict[str, MessageExport]) -> Dict[str, int]:
         logger.exception("Can't look up which exports were imported")
         return {}
     known = {(row["full_path"], row["platform"]): row["message_count"] for row in rows}
-    counts = {}
+    added = {}
     for name, export in exports.items():
-        if export.platform == CONTACTS:
+        if export.platforms == (CONTACTS,):
             if contacts:
-                counts[name] = contacts
+                added[name] = Added(contacts, True)
             continue
-        # Older imports could only read a Takeout folder itself
-        for path in (export.path, export.path / "Takeout"):
-            count = known.get((str(path), export.platform))
-            if count is not None:
-                counts[name] = count
-                break
-    return counts
+        counts = []
+        for platform in export.platforms:
+            # Older imports could only read a Takeout folder itself
+            for path in (export.path, export.path / "Takeout"):
+                count = known.get((str(path), platform))
+                if count is not None:
+                    counts.append(count)
+                    break
+        if counts:
+            added[name] = Added(sum(counts), len(counts) == len(export.platforms))
+    return added

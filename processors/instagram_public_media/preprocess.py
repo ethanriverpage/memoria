@@ -610,6 +610,19 @@ class InstagramPreprocessor(PreprocessorBase):
 
         return (media_type, posts)
 
+    def find_html_files(self) -> List[Tuple[str, str]]:
+        """List the names of the HTML files with posts, and the type of each."""
+        # Large accounts are split into numbered pages (posts_1.html, posts_2.html)
+        html_files: List[Tuple[str, str]] = []
+        for html_path in sorted(self.html_dir.glob("*.html")):
+            stem = html_path.stem
+            for basename, media_type in self.MEDIA_TYPES.items():
+                name = re.sub(r"_\d+$", "", basename)
+                if re.fullmatch(rf"{re.escape(name)}(_\d+)?", stem):
+                    html_files.append((stem, media_type))
+                    break
+        return html_files
+
     def create_metadata(self, _file_catalog: Dict[str, Path]) -> List[Dict]:
         """
         Main processing: parse all HTML files and create metadata
@@ -621,15 +634,7 @@ class InstagramPreprocessor(PreprocessorBase):
 
         logger.info("Processing HTML files (using %d threads)...", self.threads)
 
-        # Large accounts are split into numbered pages (posts_1.html, posts_2.html)
-        html_files: List[Tuple[str, str]] = []
-        for html_path in sorted(self.html_dir.glob("*.html")):
-            stem = html_path.stem
-            for basename, media_type in self.MEDIA_TYPES.items():
-                name = re.sub(r"_\d+$", "", basename)
-                if re.fullmatch(rf"{re.escape(name)}(_\d+)?", stem):
-                    html_files.append((stem, media_type))
-                    break
+        html_files = self.find_html_files()
 
         def on_html_error(tid: Any, e: Exception) -> None:
             self.log_message(

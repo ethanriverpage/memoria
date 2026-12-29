@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 
 from viewer.db import exclusive_database_access, get_connection, get_db_path, init_database
-from viewer.db.enums import ImportStatus
+from viewer.db.enums import MEDIA_PLATFORMS, ImportStatus
 from viewer.pipeline.coordinator import ImportCoordinator
 from viewer.pipeline.history import ImportHistoryManager
 from viewer.locks import Locked, database_job
@@ -329,7 +329,7 @@ def scan_exports(
     # Gather warnings
     warnings = []
     for e in exports:
-        if e.me_identity is None:
+        if e.me_identity is None and e.platform not in MEDIA_PLATFORMS:
             warnings.append(ImportWarning(
                 type="ambiguous_me",
                 platform=e.platform.value,
@@ -366,7 +366,7 @@ def start_import(
         # Gather warnings
         warnings = []
         for e in exports:
-            if e.me_identity is None:
+            if e.me_identity is None and e.platform not in MEDIA_PLATFORMS:
                 warnings.append(ImportWarning(
                     type="ambiguous_me",
                     platform=e.platform.value,

@@ -93,6 +93,11 @@
   overflow-wrap: anywhere;
 }
 
+.caption {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .context {
   position: relative;
   flex: 1 0 220px;

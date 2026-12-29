@@ -78,6 +78,8 @@ discord-johndoe-20251215/
 
 **Note**: Use your Discord username (not display name) and the date you downloaded the export.
 
+[The web interface](Web-Runs#what-the-viewer-shows) imports messages from the same folder. Only those that you sent, as the export has no others, and without their attachments, as it has only links to them.
+
 ---
 
 ## Export Structure
