@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, HTTPException, Response
 from pydantic import BaseModel
 
 from viewer.db import get_connection
+from viewer.processed import Key, ProcessedFile, find_processed, media_url, thumbnail_url
 from viewer.api.utils.http import date_bounds, in_clause, like_contains, split_list
 from viewer.api.utils.message_details import (
     AttachmentInfo,
@@ -107,6 +108,7 @@ _ATTACHMENTS = """
         a.width,
         a.height,
         a.duration_ms,
+        a.checksum,
         a.is_missing,
         m.id as message_id,
         m.timestamp,
@@ -144,6 +146,7 @@ _MEDIA_ITEMS = """
         a.width,
         a.height,
         a.duration_ms,
+        a.checksum,
         FALSE as is_missing,
         NULL as message_id,
         a.timestamp,
@@ -166,8 +169,14 @@ _MEDIA_ITEMS = """
 """
 
 
-def _describe(row: sqlite3.Row) -> Dict[str, Any]:
-    """Return the fields of a MediaItem."""
+def _find_processed(
+    conn: sqlite3.Connection, rows: List[sqlite3.Row]
+) -> Dict[Key, ProcessedFile]:
+    return find_processed(conn, [(row["platform"], row["checksum"]) for row in rows])
+
+
+def _describe(row: sqlite3.Row, processed: Dict[Key, ProcessedFile]) -> Dict[str, Any]:
+    """Return the fields of a MediaItem. processed is from _find_processed()."""
     # Contact info (for DM conversations - the other party)
     contact = None
     if row["contact_id"]:
@@ -195,7 +204,7 @@ def _describe(row: sqlite3.Row) -> Dict[str, Any]:
 
     # Always provide thumbnail_url for images/videos - they're generated on-demand
     mime_type = row["mime_type"] or ""
-    media_url = f"/api/media/attachments/{row['id']}"
+    url = media_url(row["id"], processed.get((row["platform"], row["checksum"])))
     return {
         "id": row["id"],
         "filename": row["original_filename"],
@@ -206,9 +215,9 @@ def _describe(row: sqlite3.Row) -> Dict[str, Any]:
         "duration_ms": row["duration_ms"],
         "is_video": mime_type.startswith("video/"),
         "thumbnail_url": (
-            f"{media_url}/thumbnail" if mime_type.startswith(("image/", "video/")) else None
+            thumbnail_url(url) if mime_type.startswith(("image/", "video/")) else None
         ),
-        "media_url": media_url,
+        "media_url": url,
         "timestamp": row["timestamp"],
         "platform": row["platform"],
         "message_id": row["message_id"],
@@ -294,7 +303,8 @@ def list_media(
 
         rows = conn.execute(query, params).fetchall()
 
-        items = [MediaItem(**_describe(row)) for row in rows]
+        processed = _find_processed(conn, rows)
+        items = [MediaItem(**_describe(row, processed)) for row in rows]
 
         return MediaListResponse(
             items=items,
@@ -364,8 +374,9 @@ def get_media_detail(attachment_id: str):
                 },
             )
 
+        processed = _find_processed(conn, [row])
         if row["message_id"] is None:
-            return MediaDetailResponse(**_describe(row), message_context=[])
+            return MediaDetailResponse(**_describe(row, processed), message_context=[])
 
         # Get message context (messages around the target message)
         # Select 5 messages before and 5 messages after the target, ensuring target is included
@@ -439,4 +450,4 @@ def get_media_detail(attachment_id: str):
             )
             message_context.append(ctx)
 
-        return MediaDetailResponse(**_describe(row), message_context=message_context)
+        return MediaDetailResponse(**_describe(row, processed), message_context=message_context)

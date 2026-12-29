@@ -14,6 +14,7 @@ from viewer.db.enums import MEDIA_PLATFORMS, ImportStatus
 from viewer.pipeline.coordinator import ImportCoordinator
 from viewer.pipeline.history import ImportHistoryManager
 from viewer.locks import Locked, database_job
+from viewer.playable import delete_playable
 from viewer.processors.registry import get_registry
 from viewer.processors.snapchat import unpacked_exports_folder
 
@@ -188,6 +189,7 @@ class ScanExportsResponse(BaseModel):
 
 @router.post("/api/import/clear", response_model=ClearDataResponse)
 def clear_data(
+    request: Request,
     coordinator: ImportCoordinator = Depends(get_import_coordinator),
 ):
     """Delete everything: messages, contacts, import history and settings."""
@@ -209,6 +211,7 @@ def clear_data(
                 init_database(db_path)
             # Only copies: the zips they are from are in the import folder
             shutil.rmtree(unpacked_exports_folder(), ignore_errors=True)
+            delete_playable()
         except TimeoutError as e:
             raise HTTPException(
                 status_code=503,
@@ -227,6 +230,10 @@ def clear_data(
                 detail=f"Failed to clear data: {str(e)}"
             ) from e
     
+    runs = getattr(request.app.state, "runs", None)
+    if isinstance(runs, RunManager):
+        # The output is still there, for messages that are added again
+        runs.link_outputs()
     logger.info("Cleared all data")
     return ClearDataResponse(
         success=True,

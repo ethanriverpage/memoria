@@ -28,6 +28,7 @@ from common.runs.uploads import is_processed_output, list_upload_only_albums
 from viewer.db import get_db_path
 from viewer.locks import Locked, file_lock
 from viewer.pipeline.coordinator import CONTACTS_FILE
+from viewer.processed import OutputLinker
 from viewer.runs import import_step
 from viewer.runs import store as states
 from viewer.runs.errors import RunError
@@ -159,6 +160,7 @@ class RunManager:
         older_output: Optional[Path] = None,
         matched_wait_seconds: float = MATCHED_WAIT_SECONDS,
         show_names: bool = False,
+        linked_output: Optional[Path] = None,
     ):
         """Prepare the manager. Nothing runs before start().
 
@@ -177,6 +179,8 @@ class RunManager:
             older_output: Folder with output of the command line, for its overlays.
             matched_wait_seconds: How long to wait for more videos with new overlays
                 before they are uploaded.
+            linked_output: Another folder with output whose files the site shows instead
+                of the originals (default: older_output).
             show_names: Whether names of files and logs can be asked for. Only for sites
                 with a password.
         """
@@ -195,6 +199,9 @@ class RunManager:
         self._stop_seconds = stop_seconds
 
         self._overlays = OverlayMatcher()
+        linked = linked_output or older_output
+        self._linked_output = linked.resolve() if linked else None
+        self._linker = OutputLinker()
         self._matched_wait_seconds = matched_wait_seconds
         self._matched_wait_until = 0.0
         self._lock = threading.RLock()
@@ -232,6 +239,8 @@ class RunManager:
         self._store = RunStore(self._data / "runs.db")
         self._stopping = False
         self._forget()
+        self._linker.start()
+        self.link_outputs()
         self._thread = threading.Thread(target=self._work, name="runs", daemon=True)
         self._thread.start()
 
@@ -247,12 +256,30 @@ class RunManager:
             self._thread = None
         if isinstance(self._child, import_step.ImportThread):
             self._child.cancel(wait=True)
+        self._linker.stop()
         if self._store:
             self._store.close()
             self._store = None
         if self._data_lock:
             self._data_lock.__exit__(None, None, None)
             self._data_lock = None
+
+    def link_outputs(self) -> None:
+        """Find the processed files in all outputs, for the site to show them."""
+        if self._linked_output:
+            self._linker.add(self._linked_output)
+        # Newer output goes last, as that is what is shown if there are several
+        for run in self._db.with_output():
+            self._link(run)
+
+    def _link(self, run: Run) -> None:
+        output = self._output_of(run)
+        # Files can be cut off if a run was stopped
+        is_complete = run.state == states.SUCCEEDED or (
+            run.state == states.FAILED and run.reason == "exports_failed"
+        )
+        if output and is_complete and not run.upload_of:
+            self._linker.add(output)
 
     # Requests
 
@@ -806,6 +833,8 @@ class RunManager:
                 self._require_unused_output(self._find(id))
             self._overlays.begin(output, case)
         made = self._overlays.save(output, case, chosen)
+        if made:
+            self._linker.add(output)
         if not made or not self._uploads_matched(id):
             return None
         try:
@@ -1527,6 +1556,7 @@ class RunManager:
         )
         if run.state == states.RUNNING:
             self._forget()
+        self._link(self._find(run.id))
         if upload[0] in _UPLOADED and state != states.CANCELLED:
             self._add_check(run.upload_of or run.id)
 

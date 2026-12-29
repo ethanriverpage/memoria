@@ -100,9 +100,10 @@ def main(argv: List[str]) -> int:
         )
         return 1
 
+    stop = _Stop()
     if args.status_id:
         # Ignored if the site was started in the background of a shell
-        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGINT, stop.request)
     action = "undo" if args.undo else "apply"
     if not args.apply:
         action = "preview_undo" if args.undo else "preview"
@@ -115,7 +116,8 @@ def main(argv: List[str]) -> int:
                 args.match_names,
             )
             try:
-                return _run(args, data, ImmichAPIClient(url, key, timeout=120), status)
+                immich = ImmichAPIClient(url, key, timeout=120)
+                return _run(args, data, immich, status, stop)
             except KeyboardInterrupt:
                 status.finish(states.CANCELLED)
                 print("Stopped. Captions that were already changed can be undone.")
@@ -125,8 +127,30 @@ def main(argv: List[str]) -> int:
         return 1
 
 
+class _Stop:
+    """Remembers that the site asked to stop.
+
+    Python drops the exception if the signal comes while it cleans up an object.
+    """
+
+    def __init__(self) -> None:
+        self._is_requested = False
+
+    def request(self, *_: object) -> None:
+        self._is_requested = True
+        raise KeyboardInterrupt
+
+    def check(self) -> None:
+        if self._is_requested:
+            raise KeyboardInterrupt
+
+
 def _run(
-    args: argparse.Namespace, data: Path, immich: ImmichAPIClient, status: StatusWriter
+    args: argparse.Namespace,
+    data: Path,
+    immich: ImmichAPIClient,
+    status: StatusWriter,
+    stop: _Stop,
 ) -> int:
     from viewer.captions.people import Directory
     from viewer.captions.sync import sync, undo
@@ -137,6 +161,7 @@ def _run(
         status.update(state=states.WAITING)
 
     def on_progress(result, done: int, total: int) -> None:
+        stop.check()
         status.update(done=done, total=total, changed=result.done)
 
     store = memory = None

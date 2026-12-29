@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 from tests.helpers.snapchat_overlays import make_unclear_export
+from viewer.db import get_connection
 from viewer.runs import overlays
 
 from .conftest import wait_for, wait_until_over
@@ -353,3 +354,19 @@ def test_a_failure_to_upload_keeps_the_match(
     monkeypatch.setattr(Path, "symlink_to", lambda *args: (_ for _ in ()).throw(OSError()))
     assert match(client, "older", first, [0, 1]) is None
     assert client.get("/api/runs/older/overlays").json()["cases"] == [second, third]
+
+
+def test_new_videos_are_shown_on_the_site(database, client, folders, run):
+    def linked():
+        with get_connection() as conn:
+            rows = conn.execute("SELECT path FROM processed_files WHERE overlay > ''")
+            return {row["path"] for row in rows}
+
+    def videos():
+        return {str(p) for p in (folders.output / run["output"]).rglob("*.mkv")}
+
+    before = videos()  # Those whose overlay was clear
+    url = f"/api/runs/{run['id']}/overlays/{cases_of(client, run)[0]['id']}"
+    assert client.post(url, json={"overlays": [1, None]}).status_code == 200
+    assert len(videos() - before) == 1
+    wait_for(lambda: linked() == videos())

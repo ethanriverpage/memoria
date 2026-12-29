@@ -287,6 +287,21 @@ CREATE INDEX IF NOT EXISTS idx_media_items_export ON media_items(export_id);
 CREATE INDEX IF NOT EXISTS idx_media_items_path ON media_items(source_path);
 
 
+-- PROCESSED FILES (what memoria made of the originals, by the hash of the original)
+
+CREATE TABLE IF NOT EXISTS processed_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,         -- Higher for output that was linked later
+    path TEXT NOT NULL UNIQUE,                    -- Absolute path to the processed file
+    output TEXT NOT NULL,                         -- Output folder that it is in
+    platform TEXT,                                -- Platform enum value, if it is known
+    checksum TEXT NOT NULL,                       -- Hash of the original, as in attachments
+    overlay TEXT                                  -- Hash of the overlay that was added
+);
+
+CREATE INDEX IF NOT EXISTS idx_processed_files_checksum ON processed_files(checksum);
+CREATE INDEX IF NOT EXISTS idx_processed_files_output ON processed_files(output);
+
+
 -- IMPORT LOG
 
 CREATE TABLE IF NOT EXISTS import_log (

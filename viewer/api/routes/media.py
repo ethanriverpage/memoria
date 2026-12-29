@@ -18,6 +18,8 @@ import pillow_heif
 
 from viewer.db import get_connection, get_transaction
 from viewer.api.utils.http import content_disposition
+from viewer.playable import UNPLAYABLE, ConversionError, make_playable
+from viewer.processed import ProcessedFile, find_processed
 
 # Register HEIF opener with Pillow
 pillow_heif.register_heif_opener()
@@ -48,29 +50,31 @@ AUDIO_FORMATS_NEED_CONVERSION = {
 
 @router.get("/api/media/attachments/{attachment_id}")
 def get_attachment(attachment_id: str):
-    """Serve an attachment file from its source location."""
+    """Serve the processed version of an attachment, or else the original."""
     
     with get_connection() as conn:
-        _, row = _find_file(conn, attachment_id, "source_path, mime_type, original_filename")
-        
+        _, row = _find_file(
+            conn, attachment_id, "source_path, mime_type, original_filename, checksum"
+        )
+        processed = _find_processed(conn, row)
+    
+    if processed:
+        path = Path(processed.path)
+        name = Path(row['original_filename'] or path.name).stem + path.suffix
+        response = _serve(path, _processed_mime_type(path, row['mime_type']), name)
+        if response:
+            return response
+    
     # source_path stores the absolute path to the file in the export directory
     if row['source_path']:
         file_path = Path(row['source_path'])
         if file_path.is_file():
             mime_type = row['mime_type'] or _guess_mime_type(file_path)
-            
-            # Convert HEIC/HEIF images to JPEG for browser compatibility
-            if mime_type in ('image/heic', 'image/heif'):
-                return _convert_heic_to_jpeg(file_path)
-            
-            # Convert CAF/AIFF audio to AAC for browser compatibility
-            if mime_type in AUDIO_FORMATS_NEED_CONVERSION or file_path.suffix.lower() == '.caf':
-                return _convert_audio_to_aac(file_path)
-            
-            return FileResponse(
-                path=str(file_path),
-                media_type=mime_type,
-                filename=row['original_filename'] or file_path.name,
+            name = row['original_filename'] or file_path.name
+            response = _serve(file_path, mime_type, name)
+            # Some players know formats that browsers don't
+            return response or FileResponse(
+                path=str(file_path), media_type=mime_type, filename=name
             )
     
     raise HTTPException(
@@ -90,12 +94,20 @@ def get_attachment_thumbnail(attachment_id: str):
     """Serve attachment thumbnail from database BLOB, generating on-demand if needed."""
     
     with get_connection() as conn:
-        table, row = _find_file(conn, attachment_id, "thumbnail_data, mime_type, source_path")
+        table, row = _find_file(
+            conn, attachment_id, "thumbnail_data, mime_type, source_path, checksum"
+        )
+        processed = None if row['thumbnail_data'] else _find_processed(conn, row)
         
     # Generating can take seconds, so the connection is already back in the pool
     thumbnail_data = row['thumbnail_data']
     if not thumbnail_data:
-        thumbnail_data = _generate_thumbnail(row['source_path'], row['mime_type'])
+        thumbnail_data = processed and _make_thumbnail(
+            Path(processed.path),
+            _processed_mime_type(Path(processed.path), row['mime_type']),
+        )
+        if not thumbnail_data:
+            thumbnail_data = _generate_thumbnail(row['source_path'], row['mime_type'])
         with get_transaction() as conn:
             conn.execute(
                 f"UPDATE {table} SET thumbnail_data = ? WHERE id = ?",
@@ -178,14 +190,19 @@ def _find_file(
     Look up an attachment, or a photo or video without a message.
     
     Returns:
-        The table that it is in, and the columns
+        The table that it is in, and the columns with its platform
     
     Raises:
         HTTPException: 404 if there is none with this ID
     """
-    for table in ("attachments", "media_items"):
+    platforms = {
+        "attachments": "(SELECT platform FROM messages WHERE id = message_id)",
+        "media_items": "platform",
+    }
+    for table, platform in platforms.items():
         row = conn.execute(
-            f"SELECT {columns} FROM {table} WHERE id = ?", (attachment_id,)
+            f"SELECT {columns}, {platform} AS platform FROM {table} WHERE id = ?",
+            (attachment_id,),
         ).fetchone()
         if row:
             return table, row
@@ -201,6 +218,43 @@ def _find_file(
     )
 
 
+def _find_processed(
+    conn: sqlite3.Connection, row: sqlite3.Row
+) -> Optional[ProcessedFile]:
+    """Return the processed version of a file from _find_file(), if it is there."""
+    key = (row['platform'], row['checksum'])
+    return find_processed(conn, [key], must_exist=True).get(key)
+
+
+def _processed_mime_type(path: Path, original: Optional[str]) -> str:
+    """Return the MIME type of a processed file. Its extension can be another one."""
+    mime_type = _guess_mime_type(path)
+    # These two are the same to browsers, but some only accept one of the names
+    if mime_type == 'video/quicktime' and original == 'video/mp4':
+        return original
+    return mime_type
+
+
+def _serve(path: Path, mime_type: str, name: str) -> Optional[Response]:
+    """Serve a file in a format that browsers know. None if that isn't possible."""
+    # Convert HEIC/HEIF images to JPEG for browser compatibility
+    if mime_type in ('image/heic', 'image/heif'):
+        return _convert_heic_to_jpeg(path)
+    
+    # Convert CAF/AIFF audio to AAC for browser compatibility
+    if mime_type in AUDIO_FORMATS_NEED_CONVERSION or path.suffix.lower() == '.caf':
+        return _convert_audio_to_aac(path)
+    
+    if path.suffix.lower() in UNPLAYABLE:
+        try:
+            path = make_playable(path)
+        except ConversionError as e:
+            logger.warning(f"Failed to convert {path.name}: {e}")
+            return None
+        mime_type, name = 'video/mp4', f"{Path(name).stem}.mp4"
+    return FileResponse(path=str(path), media_type=mime_type, filename=name)
+
+
 def _guess_mime_type(file_path: Path) -> str:
     """Guess MIME type from file extension when database doesn't have it."""
     extension_map = {
@@ -212,6 +266,7 @@ def _guess_mime_type(file_path: Path) -> str:
         '.wav': 'audio/x-wav',
         '.heic': 'image/heic',
         '.heif': 'image/heif',
+        '.mkv': 'video/x-matroska',  # Not every system knows it
     }
     mime_type = extension_map.get(file_path.suffix.lower())
     if mime_type:
@@ -364,12 +419,7 @@ def _generate_thumbnail(source_path: Optional[str], mime_type: Optional[str]) ->
         )
     
     mime_type = mime_type or _guess_mime_type(source_file)
-    thumbnail_data = None
-    if mime_type.startswith('image/'):
-        thumbnail_data = _generate_image_thumbnail(source_file)
-    elif mime_type.startswith('video/'):
-        thumbnail_data = _generate_video_thumbnail(source_file)
-    
+    thumbnail_data = _make_thumbnail(source_file, mime_type)
     if not thumbnail_data:
         raise HTTPException(
             status_code=404,
@@ -382,6 +432,15 @@ def _generate_thumbnail(source_path: Optional[str], mime_type: Optional[str]) ->
             }
         )
     return thumbnail_data
+
+
+def _make_thumbnail(path: Path, mime_type: str) -> Optional[bytes]:
+    """Make a JPEG thumbnail of an image or video, or return None."""
+    if mime_type.startswith('image/'):
+        return _generate_image_thumbnail(path)
+    if mime_type.startswith('video/'):
+        return _generate_video_thumbnail(path)
+    return None
 
 
 def _generate_image_thumbnail(source_path: Path) -> Optional[bytes]:
@@ -406,11 +465,14 @@ def _generate_video_thumbnail(source_path: Path) -> Optional[bytes]:
     Uses the frame at 1 second, or the first one for videos shorter than that.
     """
     width, height = THUMBNAIL_SIZE
+    # The second video of these is the original without its overlay
+    first = ['-map', '0:v:0'] if source_path.suffix.lower() == '.mkv' else []
     for seek in (['-ss', '1'], []):
         try:
             return _run_ffmpeg(
                 *seek,
                 '-i', str(source_path),
+                *first,
                 '-frames:v', '1',
                 '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease',
                 '-q:v', '2',
