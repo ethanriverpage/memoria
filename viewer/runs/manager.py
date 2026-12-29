@@ -28,7 +28,6 @@ from common.runs.uploads import is_processed_output, list_upload_only_albums
 from viewer.db import get_db_path
 from viewer.locks import Locked, file_lock
 from viewer.pipeline.coordinator import CONTACTS_FILE
-from viewer.pipeline.history import ImportHistoryManager
 from viewer.runs import import_step
 from viewer.runs import store as states
 from viewer.runs.errors import RunError
@@ -43,7 +42,7 @@ from viewer.runs.problems import (
 )
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
-from viewer.runs.store import Check, Run, RunStore, format_time, now
+from viewer.runs.store import Check, Run, RunStore, now
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +73,9 @@ MESSAGES = {
 
 _ADD_AGAIN = "Add the messages again. Those that are there already aren't added twice."
 IMPORT_MESSAGES = {
-    "repair_needed": "The viewer has Instagram messages from an older version, which "
-    "would be added again. Stop memoria serve, run memoria.py repair-instagram, and "
-    "start it again.",
+    "old_database": "The viewer has Instagram messages from an older version, which "
+    "would be added again. Add the messages of all exports again, and choose "
+    "\"Empty the viewer first\".",
     "did_not_start": "Try again, or restart the site.",
     "export_unavailable": "The export is no longer in the exports folder.",
     "import_failed": "Check that the export is complete and not damaged.",
@@ -231,8 +230,6 @@ class RunManager:
             raise DataFolderInUse from None
         self._data_lock = data_lock
         self._store = RunStore(self._data / "runs.db")
-        if self.messages:
-            self._take_over_earlier_imports()
         self._stopping = False
         self._forget()
         self._thread = threading.Thread(target=self._work, name="runs", daemon=True)
@@ -256,22 +253,6 @@ class RunManager:
         if self._data_lock:
             self._data_lock.__exit__(None, None, None)
             self._data_lock = None
-
-    def _take_over_earlier_imports(self) -> None:
-        """Add the imports from before they were runs, so that there is one history."""
-        for log in ImportHistoryManager().get_history(limit=-1):
-            if log.id.startswith("run_") or log.completed_at is None:
-                continue
-            paths = [Path(path) for path in log.export_paths]
-            names = [p.parent.name if p.name == "Takeout" else p.name for p in paths]
-            self._db.add_earlier_import(
-                f"run_{log.id.replace('-', '')[:12]}",
-                names,
-                import_step.end_state(log.status),
-                format_time(log.started_at),
-                format_time(log.completed_at),
-                import_step.summarize(log),
-            )
 
     # Requests
 
@@ -993,7 +974,7 @@ class RunManager:
             return None
         result = run.messages_result or {}
         error = result.get("error")
-        if run.messages_reason == "repair_needed":
+        if run.messages_reason == "old_database":
             error = None  # The message says it all
         if error and self.messages:  # Errors about files have their whole path
             error = error.replace(f"{self.messages.root}{os.sep}", "")
@@ -1046,10 +1027,6 @@ class RunManager:
     # Work in the background
 
     def _work(self) -> None:
-        try:
-            self._count_older_runs()
-        except Exception:
-            logger.exception("Counting the files of older runs failed")
         while not self._stopping:
             self._wake.clear()
             try:
@@ -1552,19 +1529,6 @@ class RunManager:
             self._forget()
         if upload[0] in _UPLOADED and state != states.CANCELLED:
             self._add_check(run.upload_of or run.id)
-
-    def _count_older_runs(self) -> None:
-        """Count the files that were set aside in runs from before this was stored."""
-        for run in self._db.without_set_aside():
-            if self._stopping:
-                return
-            output = self._output_of(run)
-            if output is None:
-                continue
-            counts = count_set_aside(output)
-            assert run.progress is not None
-            files = {**run.progress["files"], "set_aside": sum(counts.values())}
-            self._db.update(run.id, progress={**run.progress, "files": files})
 
     def _delete_temporary_files(self) -> None:
         """Delete what finished runs left in their own temporary folders."""

@@ -21,6 +21,7 @@ Run modes:
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,17 +32,17 @@ from typing import Any, Dict, Generator, List, Optional, Tuple
 import pytest
 
 
-# Configuration from environment
-ORIGINALS_PATH = Path(os.environ.get("ORIGINALS_PATH", "/mnt/media/originals"))
-TEST_DATASET_SOURCE = Path(
-    os.environ.get("TEST_DATASET_SOURCE", "/mnt/media/temp/test_dataset")
-)
-TEST_DATASET_PROCESSED = Path(
-    os.environ.get("TEST_DATASET_PROCESSED", "/mnt/media/temp/test_dataset_proc")
-)
-
 # Project root for running scripts
 PROJECT_ROOT = Path(__file__).parent.parent.parent
+
+# Configuration from environment
+ORIGINALS_PATH = Path(os.environ.get("ORIGINALS_PATH", PROJECT_ROOT / "originals"))
+TEST_DATASET_SOURCE = Path(
+    os.environ.get("TEST_DATASET_SOURCE", PROJECT_ROOT / "temp" / "test_dataset")
+)
+TEST_DATASET_PROCESSED = Path(
+    os.environ.get("TEST_DATASET_PROCESSED", PROJECT_ROOT / "temp" / "test_dataset_proc")
+)
 
 
 # Check for external tool availability
@@ -218,7 +219,7 @@ def dataset_paths(request) -> Generator[Tuple[Path, Path], None, None]:
 
     Environment variables:
     - TEST_SAMPLER_SEED: Optional seed for deterministic sampling
-    - ORIGINALS_PATH: Path to original exports (default: /mnt/media/originals)
+    - ORIGINALS_PATH: Path to original exports (default: originals)
 
     Returns:
         Tuple of (source_path, processed_path)
@@ -521,7 +522,7 @@ class TestSnapchatOutput:
         assert messages_found, "At least one Snapchat export should have messages"
 
     def test_memories_have_correct_naming(self, snapchat_exports):
-        """Memory files should follow snap-memories-username-YYYYMMDD naming."""
+        """Memory files should follow snap-username-memories-YYYYMMDD naming."""
         for export in snapchat_exports:
             memories_dir = export / "memories"
             if not memories_dir.exists():
@@ -533,9 +534,9 @@ class TestSnapchatOutput:
 
             for file_path in media_files[:5]:  # Sample
                 name = file_path.stem
-                # Should start with snap-memories-
-                assert name.startswith("snap-memories-"), (
-                    f"{file_path.name} should start with snap-memories-"
+                # The username can have dashes too
+                assert re.match(r"snap-.+-memories-\d{8}", name), (
+                    f"{file_path.name} should be snap-username-memories-YYYYMMDD"
                 )
 
 

@@ -218,42 +218,12 @@ class RunStore:
             assert run is not None
             return run
 
-    def _insert(self, columns: Dict[str, Any], or_what: str = "") -> None:
+    def _insert(self, columns: Dict[str, Any]) -> None:
         self._db.execute(
-            f"INSERT {or_what} INTO runs ({', '.join(columns)})"
+            f"INSERT INTO runs ({', '.join(columns)})"
             f" VALUES ({', '.join('?' * len(columns))})",
             tuple(columns.values()),
         )
-
-    def add_earlier_import(
-        self,
-        id: str,
-        exports: List[str],
-        state: str,
-        started_at: str,
-        finished_at: Optional[str],
-        result: Dict[str, Any],
-    ) -> None:
-        """Add an import from before imports were runs, unless it is there already."""
-        columns = {
-            "id": id,
-            "state": state,
-            "exports": json.dumps(exports),
-            "upload": False,
-            "output": "",
-            "created_at": started_at,
-            "started_at": started_at,
-            "finished_at": finished_at,
-            "upload_result": "not_requested",
-            "process": False,
-            "messages": True,
-            "messages_state": state,
-            "messages_started_at": started_at,
-            "messages_finished_at": finished_at,
-            "messages_result": json.dumps(result),
-        }
-        with self._lock:
-            self._insert(columns, "OR IGNORE")
 
     def update(self, id: str, **values: Any) -> None:
         """Change columns of a run."""
@@ -356,10 +326,6 @@ class RunStore:
             ).fetchone()
         return json.loads(row["files"]) if row else {}
 
-    def get_check(self, id: str) -> Optional[Check]:
-        checks = self._select_checks("WHERE id = ?", id)
-        return checks[0] if checks else None
-
     def active_checks(self) -> List[Check]:
         """List the checks that are not over, in the order they run."""
         return self._select_checks(
@@ -389,13 +355,6 @@ class RunStore:
             Check(**{**row, "counts": json.loads(row["counts"] or "null")})
             for row in map(dict, rows)
         ]
-
-    def without_set_aside(self) -> List[Run]:
-        """List finished runs that don't say how many files were set aside."""
-        return self._select(
-            "WHERE progress IS NOT NULL"
-            " AND json_type(progress, '$.files.set_aside') IS NULL"
-        )
 
     def last_by_export(self, part: str = "process") -> Dict[str, Run]:
         """Return the newest run of every export.

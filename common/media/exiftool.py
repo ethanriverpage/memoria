@@ -921,8 +921,8 @@ def _get_description_for_file(
         return default_description
 
     # Get canonical timestamp from merged metadata for:
-    # 1. Normalizing secondary timestamps (Bug 3 fix)
-    # 2. Suppressing redundant dates (Bug 4 fix)
+    # 1. Normalizing secondary timestamps
+    # 2. Suppressing redundant dates
     reference_timestamp: Optional[datetime] = None
     merged_meta = get_merged_metadata_for_hash(dedup_manifest, content_hash)
     if merged_meta:
@@ -935,13 +935,12 @@ def _get_description_for_file(
             except (ValueError, AttributeError):
                 pass
 
-    # Normalize secondary timestamps to canonical (Bug 3 fix)
+    # Normalize secondary timestamps to canonical
     if reference_timestamp is not None:
         for entry in secondary_sources:
             entry.timestamp = reference_timestamp
 
-    # Deduplicate using canonical helper (Bug 1 + Bug 2 fix)
-    # Uses _get_secondary_dedup_key() for stable pre-format deduplication
+    # Deduplicate using canonical helper
     deduplicated_sources = deduplicate_secondary_entries(
         secondary_sources, primary=primary_entry
     )

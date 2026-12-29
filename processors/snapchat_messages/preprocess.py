@@ -136,35 +136,6 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
             logger.error("Error loading chat_history.json: %s", e)
             return None
 
-    def extract_username(self, chat_history: Dict) -> str:
-        """Extract exporter's username from directory name or chat history"""
-        # Use override if provided (for consolidated exports)
-        if self.username_override:
-            logger.info(
-                "Using username from parent directory: %s", self.username_override
-            )
-            return self.username_override
-
-        # Method 1: From directory name using regex to handle both date formats
-        dir_name = self.export_path.name
-        # Pattern: snapchat-{username}-YYYY-MM-DD or snapchat-{username}-YYYYMMDD
-        match = re.match(r"snapchat-(.+?)-\d{4}-?\d{2}-?\d{2}", dir_name)
-        if match:
-            username = match.group(1)
-            logger.info("Extracted username from directory: %s", username)
-            return username
-
-        # Method 2: Find messages where IsSender is True
-        for messages in chat_history.values():
-            for message in messages:
-                if message.get("IsSender", False):
-                    username = message["From"]
-                    logger.info("Extracted username from IsSender: %s", username)
-                    return username
-
-        logger.warning("Could not extract username")
-        return "unknown"
-
     def _get_sender(self, message: Dict) -> str:
         """Return who sent a message: "me" for the owner of the export."""
         sender = message.get("From") or ""

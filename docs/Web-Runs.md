@@ -30,7 +30,7 @@ It lists every export once, with what the viewer has of it and what happened to 
 - After every upload, the page checks whether everything in the output really is in Immich, and shows the result in the run. **Check archive** does it again at any time. If files are missing, **Upload again** sends them, even if the upload itself had succeeded. See [the archive check](#the-archive-check).
 - A run shows its current step while it works, and then how each step went. Open it from the list at any time, also on another device.
 
-Imports from before this tab existed are in the list of runs too. **Settings > General > Delete all data** deletes messages, media, contacts, merges and settings. It keeps your exports, the output and the list of runs.
+**Settings > General > Delete all data** deletes messages, media, contacts, merges and settings. It keeps your exports, the output and the list of runs.
 
 ## Messages and contacts
 

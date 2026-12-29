@@ -38,9 +38,9 @@ setup(
     description="A comprehensive suite of tools for processing and organizing media exports from social media platforms",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    author="your_username",
+    author="Ethan River Page",
     author_email="ethan@ethanriver.page",
-    url="https://github.com/your_username/memoria",
+    url="https://github.com/ethanriverpage/memoria",
     packages=find_packages(
         include=[
             "common",
@@ -83,8 +83,8 @@ setup(
     ],
     keywords="social-media media-processing metadata exif photos videos instagram snapchat google-photos archiving",
     project_urls={
-        "Bug Reports": "https://github.com/your_username/memoria/issues",
-        "Source": "https://github.com/your_username/memoria",
-        "Documentation": "https://github.com/your_username/memoria#readme",
+        "Bug Reports": "https://github.com/ethanriverpage/memoria/issues",
+        "Source": "https://github.com/ethanriverpage/memoria",
+        "Documentation": "https://github.com/ethanriverpage/memoria#readme",
     },
 )

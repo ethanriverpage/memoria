@@ -365,4 +365,4 @@ def test_settings_are_saved_on_a_new_database(client):
     assert response.status_code == 200
     saved = client.get("/api/settings").json()
     assert saved["theme"] == "dark"
-    assert saved["sort_order"] == "recent"
+    assert saved["message_count_filter"] == "both"

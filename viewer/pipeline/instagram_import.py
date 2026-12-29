@@ -41,9 +41,9 @@ logger = logging.getLogger(__name__)
 
 INSTAGRAM = Platform.INSTAGRAM.value
 
-REPAIR_NEEDED = (
+OLD_DATABASE = (
     "This database has Instagram messages from an older version, which would be "
-    "added again. Run memoria.py repair-instagram first"
+    "added again. Import all exports again, and empty the viewer first"
 )
 
 # Added to the ID of a conversation between two accounts of the owner, for the
@@ -51,7 +51,7 @@ REPAIR_NEEDED = (
 OTHER_VIEW = ":2"
 
 
-def needs_repair(conn: sqlite3.Connection) -> bool:
+def has_old_messages(conn: sqlite3.Connection) -> bool:
     """Whether Instagram messages have IDs that this version can't continue."""
     folders = conn.execute(
         "SELECT platform_id FROM conversations WHERE platform = ?", (INSTAGRAM,)

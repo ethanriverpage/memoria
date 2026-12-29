@@ -411,17 +411,6 @@ class ImazingPreprocessor(PreprocessorBase):
         """
         return DetectionResult(username=self.owner_name, source="device_info")
 
-    def _generate_output_filename(self, source_path: Path) -> str:
-        """Generate output filename from source path.
-
-        Args:
-            source_path: Path to source file
-
-        Returns:
-            Output filename
-        """
-        return source_path.name
-
     def _detect_live_photo_pairs(
         self, media_files: List[Path]
     ) -> Dict[str, Dict[str, Path]]:

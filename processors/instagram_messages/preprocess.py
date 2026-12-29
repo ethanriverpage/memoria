@@ -62,14 +62,11 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
 
         if new_format_inbox.exists():
             self.messages_dir = new_format_inbox
-            self.is_legacy_format = False
         elif legacy_format_inbox.exists():
             self.messages_dir = legacy_format_inbox
-            self.is_legacy_format = True
         else:
             # Will fail validation with clear error
             self.messages_dir = new_format_inbox
-            self.is_legacy_format = False
 
         # Conversations outside the main inbox, such as those from non-followers
         requests_dir = self.messages_dir.parent / "message_requests"

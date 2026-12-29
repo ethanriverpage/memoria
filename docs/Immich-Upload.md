@@ -53,14 +53,14 @@ You can override these defaults by setting `IMMICH_IGNORE_PATTERNS` in your `.en
 Default (uploads enabled):
 
 ```bash
-python3 memoria.py /path/to/export -o /mnt/media/processed \
+python3 memoria.py /path/to/export -o /path/to/output \
   --immich-url http://immich.local:2283/api --immich-key <KEY>
 ```
 
 Using `.env` only:
 
 ```bash
-python3 memoria.py /path/to/export -o /mnt/media/processed
+python3 memoria.py /path/to/export -o /path/to/output
 ```
 
 Skip uploading:
@@ -117,14 +117,14 @@ Upload previously processed exports to Immich without re-processing.
 
 ```bash
 # Process with cross-processor dedup
-./memoria.py instagram-johndoe-20251027 -o /mnt/media/processed
+./memoria.py instagram-johndoe-20251027 -o /path/to/output
 
 # Later, upload using directory structure scanning
-./memoria.py --upload-only /mnt/media/processed
+./memoria.py --upload-only /path/to/output
 
 # The above scans the structure and finds:
-#   /mnt/media/processed/Instagram/johndoe/messages -> Instagram/johndoe/messages
-#   /mnt/media/processed/Instagram/johndoe/posts    -> Instagram/johndoe/posts
+#   /path/to/output/Instagram/johndoe/messages -> Instagram/johndoe/messages
+#   /path/to/output/Instagram/johndoe/posts    -> Instagram/johndoe/posts
 ```
 
 ### Directory Structure

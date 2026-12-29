@@ -100,7 +100,6 @@ class InstagramProcessor(BaseProcessor):
         self._current_conversation_deleted_id: Optional[str] = None
         self._current_conversation_deleted_display: Optional[str] = None
         # Cached "me" identifiers for the current export
-        self._me_username: Optional[str] = None
         self._me_display_name: Optional[str] = None
 
     @property
@@ -208,7 +207,6 @@ class InstagramProcessor(BaseProcessor):
             personal_information/personal_information.html
         """
         # This processor is shared, so forget the previous export's owner
-        self._me_username = None
         self._me_display_name = None
 
         # Try to extract from personal_information HTML (most reliable)
@@ -216,8 +214,7 @@ class InstagramProcessor(BaseProcessor):
 
         if me_info:
             username, display_name = me_info
-            # Cache both for use during message parsing
-            self._me_username = username
+            # Cache the name for use during message parsing
             self._me_display_name = display_name
             logger.info(
                 f"Found 'me' identity from personal_information: "
@@ -237,7 +234,6 @@ class InstagramProcessor(BaseProcessor):
 
         if match:
             username = self._normalize_username(match.group(1))
-            self._me_username = username
             logger.info(f"Found 'me' identity from folder name: username={username}")
             return MeIdentity(
                 platform=Platform.INSTAGRAM,
@@ -248,7 +244,6 @@ class InstagramProcessor(BaseProcessor):
         match = re.match(r"instagram_([^_]+)_\d+", folder_name, re.IGNORECASE)
         if match:
             username = self._normalize_username(match.group(1))
-            self._me_username = username
             return MeIdentity(
                 platform=Platform.INSTAGRAM,
                 identifier=username,

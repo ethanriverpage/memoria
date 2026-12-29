@@ -633,25 +633,3 @@ class ImmichAPIClient:
     # -------------------------------------------------------------------------
     # Asset Search (fallback)
     # -------------------------------------------------------------------------
-
-    def search_assets(
-        self, page: int = 1, size: int = 100
-    ) -> Dict[str, Any]:
-        """Search assets via metadata endpoint.
-
-        Fallback method if album details don't include assets.
-
-        Args:
-            page: Page number (1-indexed)
-            size: Page size
-
-        Returns:
-            Search results with 'assets' or 'items' key
-        """
-        response = self._request(
-            "POST",
-            "/search/metadata",
-            json={"page": page, "size": size},
-        )
-        return response.json()
-

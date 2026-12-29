@@ -449,7 +449,3 @@ class VCardExporter:
 
 
 # Module-level function for convenience
-def export_contacts(output_path: Optional[Path] = None) -> str:
-    """Export all contacts to vCard format."""
-    exporter = VCardExporter()
-    return exporter.export_all(output_path)

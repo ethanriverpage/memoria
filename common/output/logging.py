@@ -452,14 +452,6 @@ class ProcessorLogger:
         """
         self._logger.info("Export username: %s", username or "(not detected)")
 
-    def scanning_directory(self, path: str) -> None:
-        """Log directory scan start.
-
-        Args:
-            path: Path being scanned
-        """
-        self._logger.info("Scanning directory: %s", path)
-
     def found_files(self, count: int, file_type: str = "media") -> None:
         """Log number of files found.
 
@@ -539,20 +531,6 @@ class ProcessorLogger:
         else:
             self._logger.info("Copied %d files", success)
 
-    def created_files(self, success: int, needs_exif: int = 0) -> None:
-        """Log file creation results (for processors that create new files).
-
-        Args:
-            success: Number of successfully created files
-            needs_exif: Number of files needing EXIF processing
-        """
-        if needs_exif > 0:
-            self._logger.info(
-                "Created %d files (%d need EXIF processing)", success, needs_exif
-            )
-        else:
-            self._logger.info("Created %d files", success)
-
     # -------------------------------------------------------------------------
     # EXIF Operations
     # -------------------------------------------------------------------------
@@ -608,73 +586,9 @@ class ProcessorLogger:
         """
         self._logger.info("Loaded %d %s mappings", count, mapping_type)
 
-    def saved_metadata(self, path: str) -> None:
-        """Log metadata save completion.
-
-        Args:
-            path: Path where metadata was saved
-        """
-        self._logger.info("Saved metadata to %s", path)
-
-    def saved_log(self, path: str) -> None:
-        """Log preprocessing log save.
-
-        Args:
-            path: Path where log was saved
-        """
-        self._logger.info("Saved preprocessing log to %s", path)
-
-    def preprocessing_complete(self) -> None:
-        """Log preprocessing completion."""
-        self._logger.info("Preprocessing complete!")
-
     # -------------------------------------------------------------------------
     # Input/Output Directory Detection
     # -------------------------------------------------------------------------
-
-    def using_preprocessed(self, path: str) -> None:
-        """Log using already preprocessed directory.
-
-        Args:
-            path: Path to preprocessed directory
-        """
-        self._logger.info("Using preprocessed export: %s", path)
-
-    def using_cache(self, path: str) -> None:
-        """Log using preprocessing cache.
-
-        Args:
-            path: Path to cache directory
-        """
-        self._logger.info("Using preprocessing cache: %s", path)
-
-    def running_preprocessing(self) -> None:
-        """Log preprocessing start."""
-        self._logger.info("Running preprocessing...")
-
-    def preprocessing_to(self, path: str) -> None:
-        """Log preprocessing output path.
-
-        Args:
-            path: Path to preprocessing output
-        """
-        self._logger.info("Preprocessing to: %s", path)
-
-    def preprocessing_done(self, path: str) -> None:
-        """Log preprocessing completion with result path.
-
-        Args:
-            path: Path to preprocessed output
-        """
-        self._logger.info("Preprocessing complete. Using: %s", path)
-
-    def raw_export_detected(self, path: str) -> None:
-        """Log raw export detection.
-
-        Args:
-            path: Path to raw export
-        """
-        self._logger.info("Input directory is raw export: %s", path)
 
     def already_preprocessed(self, path: str) -> None:
         """Log already preprocessed detection.
@@ -706,15 +620,6 @@ class ProcessorLogger:
         """
         self._logger.error("Error processing %s: %s", filename, error)
 
-    def copy_error(self, filename: str, error: Exception) -> None:
-        """Log file copy error.
-
-        Args:
-            filename: Name of file that failed to copy
-            error: Exception that occurred
-        """
-        self._logger.error("Failed to copy %s: %s", filename, error)
-
     def parse_error(self, filename: str, error: Exception) -> None:
         """Log parse error.
 
@@ -736,14 +641,6 @@ class ProcessorLogger:
         else:
             self._logger.warning("Media file not found: %s", filename)
 
-    def no_metadata_for_file(self, filename: str) -> None:
-        """Log file with no matching metadata.
-
-        Args:
-            filename: Name of file without metadata
-        """
-        self._logger.warning("No metadata for file: %s", filename)
-
     # -------------------------------------------------------------------------
     # Debug Level Operations
     # -------------------------------------------------------------------------
@@ -760,20 +657,6 @@ class ProcessorLogger:
     def generating_filenames(self) -> None:
         """Log filename pre-generation at debug level."""
         self._logger.debug("Pre-generating filenames...")
-
-    def file_operation(self, operation: str, source: str, dest: str = "") -> None:
-        """Log file-level operation at debug level.
-
-        Args:
-            operation: Operation name (e.g., "Copying", "Moving")
-            source: Source file path
-            dest: Destination path (optional)
-        """
-        if dest:
-            self._logger.debug("%s %s -> %s", operation, source, dest)
-        else:
-            self._logger.debug("%s %s", operation, source)
-
 
 def get_processor_logger(name: str) -> ProcessorLogger:
     """Get a ProcessorLogger instance for standardized processor logging.

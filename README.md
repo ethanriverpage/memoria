@@ -7,8 +7,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.7+](https://img.shields.io/badge/python-3.7+-blue.svg)](https://www.python.org/downloads/)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![Platform Support](https://img.shields.io/badge/platform-linux%20%7C%20macOS%20%7C%20windows-lightgrey.svg)](https://github.com/your_username/memoria)
-[![GitHub Issues](https://img.shields.io/github/issues/your_username/memoria)](https://github.com/your_username/memoria/issues)
+[![Platform Support](https://img.shields.io/badge/platform-linux%20%7C%20macOS%20%7C%20windows-lightgrey.svg)](https://github.com/ethanriverpage/memoria)
+[![GitHub Issues](https://img.shields.io/github/issues/ethanriverpage/memoria)](https://github.com/ethanriverpage/memoria/issues)
 
 [Features](#key-features) • [Quick Start](#quick-start) • [Documentation](../../wiki) • [Platforms](#supported-platforms) • [Contributing](CONTRIBUTING.md)
 
@@ -151,12 +151,12 @@ Files are renamed with descriptive, sortable names that include platform, userna
 
 | Platform | Example Filename |
 |----------|------------------|
-| Google Chat | `gchat-john.doe-Family Chat-20230115.jpg` |
-| iMessage | `imessage-mac-14045551234-20230115.heic` |
-| Instagram Messages | `insta-messages-jane_doe-Best Friends-20230220.mp4` |
-| Snapchat Messages | `snap-messages-user123-john-20230310.jpg` |
-| Instagram Posts | `insta-posts-user123-20230405.jpg` |
-| Google Photos | `gphotos-john.doe-IMG_1234.jpg` |
+| Google Chat | `google-john.doe-chat-20230115.jpg` |
+| iMessage | `imessage-mac-20230115.heic` |
+| Instagram Messages | `insta-jane_doe-msgs-20230220.mp4` |
+| Snapchat Messages | `snap-user123-msgs-20230310.jpg` |
+| Instagram Posts | `insta-user123-posts-20230405.jpg` |
+| Google Photos | `google-john.doe-photos-20230115.jpg` |
 
 </details>
 
@@ -170,14 +170,14 @@ Processed files are organized by platform and service/media type:
 ```text
 platform-username-YYYYMMDD/
 ├── photos/                # Google Photos
-│   └── gphotos-john.doe-*.jpg
+│   └── google-john.doe-photos-*.jpg
 ├── chat/                  # Google Chat
-│   └── gchat-john.doe-*.jpg
+│   └── google-john.doe-chat-*.jpg
 ├── messages/              # iMessage/Instagram/Snapchat Messages
 │   └── imessage-mac-*.heic
-│   └── *-messages-*.jpg
+│   └── *-msgs-*.jpg
 └── memories/              # Snapchat Memories
-    └── snap-*.mp4
+    └── snap-*-memories-*.mp4
 ```
 
 **Additional Features**

@@ -182,7 +182,7 @@ Problems found while preprocessing are recorded in the preprocessing cache, whic
 
 ## Additional Failure Conditions Observed in Logs (Needs Policy)
 
-These are real patterns seen in `logs/media_processor_20251227_184304.log` that should be explicitly categorized:
+These are real patterns from real runs that should be explicitly categorized:
 
 ### A) Export contains no media files
 

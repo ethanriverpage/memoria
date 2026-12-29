@@ -380,7 +380,7 @@ Each `messages.json` file contains an array of message objects sent by the expor
 
 | Field | Type | Description | Example |
 |-------|------|-------------|---------|
-| `ID` | integer | Discord snowflake ID (unique message identifier) | `897870239797215243` |
+| `ID` | integer | Discord snowflake ID (unique message identifier) | `100000000000000001` |
 | `Timestamp` | string | UTC timestamp in `YYYY-MM-DD HH:MM:SS` format | `"2021-10-13 15:35:46"` |
 | `Contents` | string | Text content of the message | `"Check this out!"` |
 | `Attachments` | string | Space-separated CDN URLs for attachments | `"https://cdn.discordapp.com/..."` |
@@ -391,7 +391,7 @@ Each `messages.json` file contains an array of message objects sent by the expor
 
 ```json
 {
-  "ID": 897870239797215243,
+  "ID": 100000000000000001,
   "Timestamp": "2021-10-13 15:35:46",
   "Contents": "my only 10/10 i've watched so far",
   "Attachments": ""
@@ -402,10 +402,10 @@ Each `messages.json` file contains an array of message objects sent by the expor
 
 ```json
 {
-  "ID": 1419422247004934226,
+  "ID": 1000000000000000002,
   "Timestamp": "2025-09-21 20:37:15",
   "Contents": "",
-  "Attachments": "https://cdn.discordapp.com/attachments/458102099301892108/1419422246845288670/File.jpg?ex=0&is=6931a2d3&hm=..."
+  "Attachments": "https://cdn.discordapp.com/attachments/100000000000000003/1000000000000000004/File.jpg?ex=0&is=6931a2d3&hm=..."
 }
 ```
 
@@ -429,9 +429,9 @@ Each channel folder contains a `channel.json` file describing the channel type a
 
 ```json
 {
-  "id": "502291754930929684",
+  "id": "100000000000000005",
   "type": "DM",
-  "recipients": ["247424274304991233", "192775384276664320"]
+  "recipients": ["100000000000000006", "100000000000000007"]
 }
 ```
 
@@ -439,12 +439,12 @@ Each channel folder contains a `channel.json` file describing the channel type a
 
 ```json
 {
-  "id": "184324186284621824",
+  "id": "100000000000000008",
   "type": "GUILD_TEXT",
   "name": "offtopic",
   "guild": {
-    "id": "184315303323238400",
-    "name": "homelab."
+    "id": "100000000000000009",
+    "name": "Example Server"
   }
 }
 ```
@@ -455,10 +455,10 @@ Maps channel IDs to human-readable names:
 
 ```json
 {
-  "386213310258741249": "Unknown channel in Clone Hero",
-  "502291754930929684": "Direct Message with username#0",
-  "184324186284621824": "offtopic in homelab.",
-  "623392507828371479": "general in Tdarr"
+  "100000000000000010": "Unknown channel in Another Server",
+  "100000000000000005": "Direct Message with username#0",
+  "100000000000000008": "offtopic in Example Server",
+  "100000000000000011": "general in Third Server"
 }
 ```
 

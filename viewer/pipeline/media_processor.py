@@ -113,21 +113,6 @@ class MediaProcessor:
             logger.info("Found %d attachments that were missing", found)
         return found
 
-    def _populate_media_metadata(self, attachment: Attachment, file_path: Path) -> None:
-        """Populate attachment metadata based on file type."""
-        if not attachment.mime_type:
-            return
-            
-        if attachment.mime_type.startswith('image/'):
-            attachment.width, attachment.height = self._get_image_dimensions(file_path)
-        elif attachment.mime_type.startswith('video/'):
-            dims = self._get_video_dimensions(file_path)
-            if dims:
-                attachment.width, attachment.height = dims
-            attachment.duration_ms = self._get_video_duration(file_path)
-        elif attachment.mime_type.startswith('audio/'):
-            attachment.duration_ms = self._get_audio_duration(file_path)
-    
     def checksum(self, path: Path) -> str:
         """
         Calculate xxhash64 checksum of a file.

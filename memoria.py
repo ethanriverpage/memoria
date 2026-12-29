@@ -14,7 +14,6 @@ Usage:
     memoria.py serve
     memoria.py captions
     memoria.py update-paths OLD NEW
-    memoria.py repair-instagram
 """
 
 import argparse
@@ -74,10 +73,6 @@ def main():
         from viewer.update_paths import main as update_paths
 
         return update_paths(sys.argv[2:])
-    if sys.argv[1:2] == ["repair-instagram"]:
-        from viewer.repair_command import main as repair_instagram
-
-        return repair_instagram(sys.argv[2:])
 
     parser = argparse.ArgumentParser(
         description="Process media exports. Automatically detects and runs all applicable processors.",

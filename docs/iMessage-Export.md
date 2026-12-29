@@ -71,7 +71,7 @@ Examples:
 
 [The web interface](Web-Runs#messages-and-contacts) imports messages from the same folder, and never changes anything in it.
 
-The device identifier (e.g., `mac`, `iphone14`) is used in output filenames and Immich album names. Use only letters, digits and underscores in it (e.g., `m3_mbp`). If the folder name doesn't follow this pattern, the export is still processed, but the device shows as `unknown`.
+The device identifier (e.g., `mac`, `iphone14`) is used in output filenames and Immich album names. Use only letters, digits and underscores in it (e.g., `my_mac`). If the folder name doesn't follow this pattern, the export is still processed, but the device shows as `unknown`.
 
 ---
 
@@ -202,9 +202,8 @@ Place `contacts.vcf` in one of these locations (checked in order):
 
 1. Inside each export directory: `imessage-mac-YYYYMMDD/contacts.vcf`
 2. In the parent directory of exports: `exports/contacts.vcf`
-3. In a common location: `/mnt/media/originals/contacts.vcf`
 
-[The web interface](Web-Runs#messages-and-contacts) uses the first two when it imports messages.
+[The web interface](Web-Runs#messages-and-contacts) uses both when it imports messages.
 
 ### What Gets Matched
 

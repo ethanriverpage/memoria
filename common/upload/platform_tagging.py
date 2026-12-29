@@ -185,39 +185,6 @@ def iter_upload_files(
     yield from iter_all_files(path, ignore_patterns=ignore_patterns, skip_hidden=True)
 
 
-def build_platform_to_assets_map(
-    upload_path: Path,
-    album_name: str,
-    dedup_manifest: Optional[Dict[str, Any]],
-    ignore_patterns: Optional[List[str]] = None,
-) -> Dict[str, List[Path]]:
-    """Build mapping from platforms to local files.
-
-    Groups files by their platform tag(s). A file may appear under
-    multiple platforms if it's in a dedup group with multiple sources.
-
-    Args:
-        upload_path: Path containing uploaded files
-        album_name: Album name (for fallback platform detection)
-        dedup_manifest: Dedup manifest or None
-        ignore_patterns: Glob patterns to ignore
-
-    Returns:
-        Dict mapping platform name to list of file paths
-    """
-    platform_to_files: Dict[str, List[Path]] = {}
-
-    for file_path in iter_upload_files(upload_path, ignore_patterns):
-        platforms = platforms_for_file(file_path, dedup_manifest, album_name)
-
-        for platform in platforms:
-            if platform not in platform_to_files:
-                platform_to_files[platform] = []
-            platform_to_files[platform].append(file_path)
-
-    return platform_to_files
-
-
 # =============================================================================
 # Asset Matching (local files -> Immich asset IDs)
 # =============================================================================

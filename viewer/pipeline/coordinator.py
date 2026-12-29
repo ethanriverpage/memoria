@@ -30,10 +30,10 @@ from .deduplication import get_dedup_engine, DuplicateAction
 from .history import ImportHistoryManager
 from .identity_resolver import IdentityResolver
 from .instagram_import import (
-    REPAIR_NEEDED,
+    OLD_DATABASE,
     InstagramImporter,
     by_conversation,
-    needs_repair,
+    has_old_messages,
 )
 from .media_processor import MediaProcessor
 from .media_writer import MediaWriter
@@ -80,7 +80,6 @@ class ImportCoordinator:
 
         self._cancel_requested = False
         self._current_import_id: Optional[str] = None
-        self._current_export_id: Optional[str] = None
         self._lock = threading.Lock()
 
     @property
@@ -314,8 +313,8 @@ class ImportCoordinator:
 
         if export.platform == Platform.INSTAGRAM:
             with get_connection() as conn:
-                if needs_repair(conn):
-                    raise RuntimeError(REPAIR_NEEDED)
+                if has_old_messages(conn):
+                    raise RuntimeError(OLD_DATABASE)
 
         logger.info(f"Processing export: {export.path}")
         self.progress.set_current_export(str(export.path), export.platform.value)
@@ -328,7 +327,6 @@ class ImportCoordinator:
 
         # Register this export and get its ID for source tracking
         export_id = self._register_export(export)
-        self._current_export_id = export_id
 
         # Set up "me" identity
         if export.me_identity:
@@ -337,7 +335,6 @@ class ImportCoordinator:
         if export.platform == Platform.INSTAGRAM:
             self._process_instagram(export, processor, import_log, export_id, on_progress)
             self._update_export_message_count(export_id)
-            self._current_export_id = None
             return
 
         # Process records in batches
@@ -379,7 +376,6 @@ class ImportCoordinator:
 
         # Update export message count
         self._update_export_message_count(export_id)
-        self._current_export_id = None
 
     def _process_instagram(
         self,

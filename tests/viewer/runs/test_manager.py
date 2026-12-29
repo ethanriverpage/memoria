@@ -189,17 +189,6 @@ class TestEnd:
         assert run["progress"]["processors"][0]["files"]["set_aside"] == 1
         assert plain["files_set_aside"] == 0
 
-        # Runs from before this was stored are counted at the start
-        for item in (plain, run):
-            progress = item["progress"]
-            del progress["files"]["set_aside"]
-            manager._db.update(item["id"], progress=progress)
-        assert manager.last_runs()["b"]["files_set_aside"] == 0
-        manager.stop()
-        manager = make_manager()
-        wait_for(lambda: manager.last_runs()["b"]["files_set_aside"] == 1)
-        assert manager._db.without_set_aside() == []
-
     def test_events_of_others_and_late_events_are_ignored(self, manager, folders):
         run = manager.create([folders.export("a", "foreign")])
         run = wait_until_over(manager, run)

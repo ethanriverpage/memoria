@@ -312,20 +312,6 @@ class MessageWriter:
         self.discard_pending()
         self._conversation_cache.clear()
     
-    def clear_all(self) -> None:
-        """Clear all message data for full reimport."""
-        with get_transaction() as conn:
-            conn.execute("DELETE FROM media_items")
-            conn.execute("DELETE FROM attachments")
-            conn.execute("DELETE FROM messages")
-            conn.execute("DELETE FROM conversation_participants")
-            conn.execute("DELETE FROM conversations")
-            conn.execute("DELETE FROM exports")
-            # Keep contacts - preserve manual work
-            logger.info("Cleared all message data")
-        
-        self.clear_cache()
-    
     def save_import_log(self, import_log: ImportLog) -> None:
         """
         Save or update import log.
@@ -356,16 +342,6 @@ class MessageWriter:
                     import_log.error_message,
                 )
             )
-    
-    def update_conversation_stats(self, conversation_id: str) -> None:
-        """
-        Update denormalized stats for a conversation.
-        
-        Args:
-            conversation_id: Conversation to update
-        """
-        with get_transaction() as conn:
-            conn.execute(f"{CONVERSATION_STATS} WHERE id = ?", (conversation_id,))
     
     def update_all_conversation_stats(self) -> None:
         """Update denormalized stats for all conversations in a single query."""

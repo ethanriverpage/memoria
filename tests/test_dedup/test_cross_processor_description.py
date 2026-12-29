@@ -6,9 +6,7 @@ duplicates), the merged description containing provenance from all sources is:
 1. Correctly built by the description builder
 2. Actually written to output files via batch_write_metadata_requests
 
-BUG REFERENCE: docs/bugs/dedup-merged-description-not-wired.md
-The bug is that batch_write_metadata_requests() is called without the dedup_manifest
-parameter in processors/base.py, so merged descriptions are never applied.
+The second once failed, as processors/base.py didn't pass on the dedup_manifest.
 """
 
 from datetime import datetime
@@ -131,15 +129,15 @@ def cross_processor_catalogs() -> List[Dict[str, Any]]:
                     },
                 },
                 {
-                    "source_path": "/exports/imessage/m3_mbp/attachment_042.heic",
-                    "relative_path": "m3_mbp/attachment_042.heic",
+                    "source_path": "/exports/imessage/my_mac/attachment_042.heic",
+                    "relative_path": "my_mac/attachment_042.heic",
                     "content_hash": "00183fbb4f4f1212",  # Same hash - duplicate
                     "perceptual_hash": "ffffffff00000000",
                     "file_size": 2500000,
                     "dimensions": (4032, 3024),
                     "timestamp": "2024-01-20T15:46:00Z",  # Slightly later (sync)
                     "metadata": {
-                        "username": "m3_mbp",
+                        "username": "my_mac",
                         "sender": "Alice",
                         "conversation": "Family Group",
                         "content": "Check out this amazing view!",
@@ -447,7 +445,7 @@ class TestDescriptionBuilderIntegration:
             ),
             SourceEntry(
                 processor=PLATFORM_IMESSAGE,
-                username="m3_mbp",
+                username="my_mac",
                 sender="Bob",  # Different sender - distinct context
                 conversation="Work Chat",  # Different conversation
                 content="For the presentation",  # Different content
@@ -471,7 +469,7 @@ class TestDescriptionBuilderIntegration:
 
         # Verify secondary sources (each has distinct context)
         assert "+iMessage/iph13p:" in result
-        assert "+iMessage/m3_mbp:" in result
+        assert "+iMessage/my_mac:" in result
         assert "+Instagram/myinsta/messages:" in result
 
         # Verify context is included
@@ -764,7 +762,7 @@ class TestMultiProcessorDescriptionCoverage:
             (PLATFORM_GOOGLE, "user@gmail.com", "chat"),
             (PLATFORM_GOOGLE, "user@gmail.com", "voice"),
             (PLATFORM_IMESSAGE, "iph13p", ""),
-            (PLATFORM_IMESSAGE, "m3_mbp", ""),
+            (PLATFORM_IMESSAGE, "my_mac", ""),
             (PLATFORM_INSTAGRAM, "myinsta", SERVICE_MESSAGES),
             (PLATFORM_INSTAGRAM, "myinsta", "posts"),
             (PLATFORM_SNAPCHAT, "snapuser", SERVICE_MEMORIES),
@@ -860,7 +858,7 @@ class TestDescriptionContentPreservation:
 
 
 class TestDuplicateSecondaryEntriesFixes:
-    """Regression tests for docs/bugs/duplicate-secondary-entries.md.
+    """Regression tests for duplicate secondary entries in descriptions.
 
     Bug 1: Variable truncation breaks string-based deduplication
     Bug 2: Context-based deduplication is only applied relative to the primary
@@ -1361,7 +1359,7 @@ class TestDuplicateSecondaryEntriesFixes:
         )
 
     def test_deduplicate_secondary_entries_uses_canonical_helper(self):
-        """Verify deduplicate_secondary_entries uses _get_secondary_dedup_key semantics.
+        """Verify deduplicate_secondary_entries compares whole entries.
 
         This test ensures both build_image_description and exiftool path
         use the same canonical deduplication helper.

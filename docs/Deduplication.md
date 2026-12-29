@@ -172,10 +172,10 @@ pip install -r requirements.txt
 
 ### Filename Format
 
-Generated filenames no longer include album names:
+Generated filenames don't include album names:
 
-- **Format**: `gphotos-{user}-{date}.ext`
-- **Example**: `gphotos-johndoe-20230715_143000.jpg`
+- **Format**: `google-{user}-photos-{date}.ext`
+- **Example**: `google-johndoe-photos-20230715.jpg`
 
 ### EXIF Metadata
 
@@ -527,21 +527,21 @@ The `.` notation means "same as primary" for that path component, reducing visua
 **Different platforms** - full path required:
 
 ```text
-Source: Google/ethanriverpage/photos
+Source: Google/johndoe/photos
 +iMessage/iph13p: Jane in "Family Group": "Check out this photo!" (2024-01-15)
 ```
 
 **Same platform/username, different service** - use `././service`:
 
 ```text
-Source: Google/ethanriverpage/photos
+Source: Google/johndoe/photos
 +././chat: in "Work Team": "Here's the file" (2024-01-15)
 ```
 
 **Same platform, different username** - use `./username/service`:
 
 ```text
-Source: Google/ethanriverpage/photos
+Source: Google/johndoe/photos
 +./jane.doe/photos: (2024-01-15)
 ```
 
@@ -568,7 +568,7 @@ When secondary entries have partial context (e.g., sender but no conversation), 
 **True duplicates** (same source, same message details) - no secondary line:
 
 ```text
-Source: Google/ethanriverpage/photos
+Source: Google/johndoe/photos
 ```
 
 #### Deduplication Logic

@@ -627,7 +627,7 @@ class TestBuildImageDescription:
         """
         primary = SourceEntry(
             processor=PLATFORM_IMESSAGE,
-            username="m3_mbp",
+            username="my_mac",
             sender="Ansley Booth",
             conversation="DM with Ansley Booth",
         )
@@ -642,7 +642,7 @@ class TestBuildImageDescription:
         result = build_image_description(primary, secondary)
 
         # Primary source line
-        assert "Source: iMessage/m3_mbp" in result
+        assert "Source: iMessage/my_mac" in result
         # Primary context
         assert '  - Ansley Booth in "DM with Ansley Booth"' in result
         # Should NOT show the secondary - it's a partial match of the same message
@@ -655,7 +655,7 @@ class TestBuildImageDescription:
         """Test iMessage entries with different conversations are shown."""
         primary = SourceEntry(
             processor=PLATFORM_IMESSAGE,
-            username="m3_mbp",
+            username="my_mac",
             sender="Ansley Booth",
             conversation="DM with Ansley Booth",
         )
@@ -670,7 +670,7 @@ class TestBuildImageDescription:
         result = build_image_description(primary, secondary)
 
         # Primary source line
-        assert "Source: iMessage/m3_mbp" in result
+        assert "Source: iMessage/my_mac" in result
         # Primary context
         assert '  - Ansley Booth in "DM with Ansley Booth"' in result
         # Secondary should be shown because it has different conversation
@@ -1066,7 +1066,7 @@ class TestFilterSecondarySources:
         """
         primary = SourceEntry(
             processor=PLATFORM_IMESSAGE,
-            username="m3_mbp",
+            username="my_mac",
             sender="Ansley Booth",
             conversation="DM with Ansley Booth",
         )
@@ -1086,7 +1086,7 @@ class TestFilterSecondarySources:
         """Test iMessage with different sender is included."""
         primary = SourceEntry(
             processor=PLATFORM_IMESSAGE,
-            username="m3_mbp",
+            username="my_mac",
             sender="Ansley Booth",
             conversation="Group Chat",
         )
@@ -1106,7 +1106,7 @@ class TestFilterSecondarySources:
         """Test iMessage with different conversation is included."""
         primary = SourceEntry(
             processor=PLATFORM_IMESSAGE,
-            username="m3_mbp",
+            username="my_mac",
             sender="Ansley Booth",
             conversation="DM with Ansley Booth",
         )

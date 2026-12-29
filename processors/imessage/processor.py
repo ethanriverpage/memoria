@@ -558,7 +558,7 @@ def _extract_date_from_source_export(source_export: str) -> Optional[str]:
 
     Examples:
         "imessage-iph13p-20220426" -> "20220426"
-        "imessage-m3_mbp-20251202" -> "20251202"
+        "imessage-mac-20251202" -> "20251202"
 
     Args:
         source_export: Directory name like "imessage-{device}-YYYYMMDD"
@@ -583,7 +583,7 @@ def _extract_device_from_source_export(source_export: str) -> str:
 
     Examples:
         "imessage-iph13p-20220426" -> "iph13p"
-        "imessage-m3_mbp-20251202" -> "m3_mbp"
+        "imessage-mac-20251202" -> "mac"
 
     Args:
         source_export: Directory name like "imessage-{device}-YYYYMMDD"

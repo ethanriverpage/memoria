@@ -15,17 +15,13 @@ router = APIRouter()
 
 class SettingsResponse(BaseModel):
     """User settings."""
-    sort_order: str = "recent"
     theme: str = "system"
-    default_platform_filter: Optional[str] = None
     message_count_filter: str = "both"  # "both", "dm", "group"
 
 
 class SettingsUpdateRequest(BaseModel):
     """Request to update settings."""
-    sort_order: Optional[Literal["recent", "oldest", "alphabetical", "message_count"]] = None
     theme: Optional[Literal["system", "light", "dark"]] = None
-    default_platform_filter: Optional[str] = None  # null or empty clears it
     message_count_filter: Optional[Literal["both", "dm", "group"]] = None
 
 
@@ -48,9 +44,7 @@ def get_settings():
             return SettingsResponse()
         
         return SettingsResponse(
-            sort_order=row['sort_order'] or "recent",
             theme=row['theme'] or "system",
-            default_platform_filter=row['default_platform_filter'],
             message_count_filter=row['message_count_filter'] or "both",
         )
 
@@ -65,25 +59,17 @@ def update_settings(request: SettingsUpdateRequest):
         
         # Ensure row exists
         conn.execute("""
-            INSERT OR IGNORE INTO user_settings (id, sort_order, theme, default_platform_filter, message_count_filter)
-            VALUES (1, 'recent', 'system', NULL, 'both')
+            INSERT OR IGNORE INTO user_settings (id, theme, message_count_filter)
+            VALUES (1, 'system', 'both')
         """)
         
         # Build update
         updates = []
         params = []
         
-        if request.sort_order is not None:
-            updates.append("sort_order = ?")
-            params.append(request.sort_order)
-        
         if request.theme is not None:
             updates.append("theme = ?")
             params.append(request.theme)
-        
-        if "default_platform_filter" in request.model_fields_set:
-            updates.append("default_platform_filter = ?")
-            params.append(request.default_platform_filter or None)
         
         if request.message_count_filter is not None:
             updates.append("message_count_filter = ?")
@@ -107,9 +93,7 @@ def _ensure_settings_table(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS user_settings (
             id INTEGER PRIMARY KEY,
-            sort_order TEXT DEFAULT 'recent',
             theme TEXT DEFAULT 'system',
-            default_platform_filter TEXT,
             message_count_filter TEXT DEFAULT 'both',
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now'))

@@ -57,9 +57,9 @@ Processors use the `ProcessorLogger` class for consistent, single-line events (s
 ### Examples (DEBUG)
 
 - Instagram Public Media copy (Instaloader format):
-  - `proc=instagram_public_media src=2018-08-01_18-08-04_UTC.mp4 dest=insta-posts-ethantastic_-20180801.mp4 type=posts`
+  - `proc=instagram_public_media src=2018-08-01_18-08-04_UTC.mp4 dest=insta-johndoe-posts-20180801.mp4 type=posts`
 - Overlay decision:
-  - `proc=overlay video=2021-03-11_19-50-55.mp4 rotate=90 dims=1232x656->656x1232 bitrate=6.6Mbps encoder=hevc_vaapi overlay=memories_overlay.png out=snap-memories-ethriverpage-20110311.mkv`
+  - `proc=overlay video=2021-03-11_19-50-55.mp4 rotate=90 dims=1232x656->656x1232 bitrate=6.6Mbps encoder=hevc_vaapi overlay=memories_overlay.png out=snap-johndoe-memories-20210311.mkv`
 - Dedup validation summary:
   - `Dedup validation rejects: gps=1234 aspect=456`
 
@@ -103,7 +103,6 @@ log.exif_written(145)
 
 - `loading_metadata(path)` - Log metadata loading
 - `export_username(username)` - Log detected username
-- `scanning_directory(path)` - Log directory scan
 - `found_files(count, file_type)` - Log files found
 - `found_items(count, item_type)` - Log items found (generic)
 
@@ -115,7 +114,6 @@ log.exif_written(145)
 - `processing_start(output_dir)` - Log processing phase start
 - `using_workers(count)` - Log worker count (DEBUG level)
 - `copied_files(success, failed)` - Log copy results
-- `created_files(success, needs_exif)` - Log file creation results
 
 #### EXIF Operations
 
@@ -128,33 +126,22 @@ log.exif_written(145)
 - `downloading(count, item_type)` - Log download start
 - `parsing(item_type)` - Log parsing phase
 - `loaded_mappings(count, mapping_type)` - Log loaded mappings
-- `saved_metadata(path)` - Log metadata save
-- `preprocessing_complete()` - Log preprocessing done
 
 #### Directory Detection
 
-- `using_preprocessed(path)` - Log using preprocessed export
-- `using_cache(path)` - Log using cache
-- `running_preprocessing()` - Log preprocessing start
-- `preprocessing_to(path)` - Log preprocessing output path
-- `preprocessing_done(path)` - Log preprocessing completion
-- `raw_export_detected(path)` - Log raw export detection
 - `already_preprocessed(path)` - Log already preprocessed
 
 #### Errors and Warnings
 
 - `file_not_found(path, file_type)` - Log file not found
 - `processing_error(filename, error)` - Log processing error
-- `copy_error(filename, error)` - Log copy error
 - `parse_error(filename, error)` - Log parse error
 - `missing_file(filename, context)` - Log missing file warning
-- `no_metadata_for_file(filename)` - Log no metadata warning
 
 #### Debug Level
 
 - `detection_failed(processor_name, error)` - Log detection failure
 - `generating_filenames()` - Log filename pre-generation
-- `file_operation(operation, source, dest)` - Log file operations
 
 ### Accessing the Underlying Logger
 

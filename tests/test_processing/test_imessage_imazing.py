@@ -619,7 +619,7 @@ class TestImazingDescriptionBuilder:
                     "conversation_title": "John",
                     "sender": "Me",
                     "content": "Second",
-                    "source_export": "imessage-m3_mbp-20251202",
+                    "source_export": "imessage-my_mac-20251202",
                 },
             ],
         }
@@ -659,7 +659,7 @@ class TestImazingHelpers:
             _extract_date_from_source_export("imessage-iph13p-20220426") == "20220426"
         )
         assert (
-            _extract_date_from_source_export("imessage-m3_mbp-20251202") == "20251202"
+            _extract_date_from_source_export("imessage-my_mac-20251202") == "20251202"
         )
         assert _extract_date_from_source_export("invalid") is None
         assert _extract_date_from_source_export("") is None
@@ -675,7 +675,7 @@ class TestImazingHelpers:
             _extract_device_from_source_export("imessage-iph13p-20220426") == "iph13p"
         )
         assert (
-            _extract_device_from_source_export("imessage-m3_mbp-20251202") == "m3_mbp"
+            _extract_device_from_source_export("imessage-my_mac-20251202") == "my_mac"
         )
         assert _extract_device_from_source_export("invalid") == "unknown"
         assert _extract_device_from_source_export("") == "unknown"

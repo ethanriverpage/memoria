@@ -17,7 +17,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional, Union
+from typing import Union
 
 import magic
 
@@ -30,10 +30,10 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 # Pattern to match export directory names like:
-# - google-ethanriverpage-20250526
+# - google-johndoe-20250526
 # - iph17pm-messages-20251121
-# - snapchat-ethanriverpage-20251017_snapchat_messages_eeffbbd4
-# - discord-minmatic-20251204
+# - snapchat-johndoe-20251017_snapchat_messages_eeffbbd4
+# - discord-johndoe-20251204
 _EXPORT_NAME_PATTERN = re.compile(
     r"^[a-z0-9]+[-_][a-z0-9_]+-\d{8}(?:[-_].+)?$", re.IGNORECASE
 )
@@ -58,9 +58,9 @@ def short_path(path: Union[str, Path]) -> str:
         Shortened path string in format "export-name/filename" or just "filename"
 
     Examples:
-        >>> short_path("/mnt/media/originals/google-user-20250526/Photos/img.jpg")
+        >>> short_path("/media/originals/google-user-20250526/Photos/img.jpg")
         'google-user-20250526/img.jpg'
-        >>> short_path("/mnt/media/processed/iph17pm-messages-20251121/messages/file.mov")
+        >>> short_path("/media/processed/iph17pm-messages-20251121/messages/file.mov")
         'iph17pm-messages-20251121/file.mov'
         >>> short_path("/some/unknown/path/to/file.jpg")
         'file.jpg'
@@ -93,9 +93,9 @@ def get_export_name(path: Union[str, Path]) -> str:
         Export name if found, otherwise the path's final component
 
     Examples:
-        >>> get_export_name("/mnt/media/originals/google-user-20250526/Photos")
+        >>> get_export_name("/media/originals/google-user-20250526/Photos")
         'google-user-20250526'
-        >>> get_export_name("/mnt/media/pre/snap-user-20251017_snap_msgs_abc/media")
+        >>> get_export_name("/media/pre/snap-user-20251017_snap_msgs_abc/media")
         'snap-user-20251017_snap_msgs_abc'
     """
     path = Path(path)
@@ -343,12 +343,3 @@ def batch_correct_extensions(
         logger.info(f"Corrected {corrected_count} file extension(s)")
 
     return corrections
-
-
-def get_mime_type(file_path: Path) -> Optional[str]:
-    """Get the MIME type of a file using python-magic."""
-    try:
-        return magic.from_file(str(file_path), mime=True)
-    except Exception as e:
-        logger.debug(f"Failed to get MIME type for {file_path}: {e}")
-        return None

@@ -4,18 +4,11 @@ from functools import lru_cache
 from pathlib import Path
 import os
 
-from viewer.contacts.service import ContactService, get_contact_service
 from viewer.pipeline.coordinator import ImportCoordinator
 from viewer.pipeline.history import ImportHistoryManager
 
 # Import processors package to trigger registration
 import viewer.processors  # noqa: F401
-
-
-@lru_cache
-def get_contact_service_dep() -> ContactService:
-    """Get contact service singleton for dependency injection."""
-    return get_contact_service()
 
 
 @lru_cache

@@ -89,10 +89,10 @@ def test_export_is_complete_and_works_with_memoria(run, messages, export):
 
 
 def test_device_name_is_the_one_memoria_reads(run, export, tmp_path):
-    assert run("--device", "m3_mbp") == 0
-    folder = export.with_name(export.name.replace("mac", "m3_mbp"))
+    assert run("--device", "my_mac") == 0
+    folder = export.with_name(export.name.replace("mac", "my_mac"))
     preprocessor = IMessagePreprocessor([folder], tmp_path / "out")
-    assert preprocessor.detect_username().username == "m3_mbp"
+    assert preprocessor.detect_username().username == "my_mac"
 
 
 @pytest.mark.parametrize("name", ["m3-mbp", "my mac", "../mac", ""])

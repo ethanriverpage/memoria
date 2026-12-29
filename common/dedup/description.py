@@ -234,26 +234,6 @@ def _get_source_identity_key(entry: SourceEntry) -> tuple:
     return (entry.processor, entry.username, entry.service)
 
 
-def _get_secondary_dedup_key(entry: SourceEntry) -> tuple:
-    """Get a stable, hashable key for secondary entry deduplication.
-
-    Combines source identity with context to determine if two secondary entries
-    should be considered duplicates. This key is computed BEFORE formatting,
-    ensuring truncation budgets don't affect deduplication.
-
-    Args:
-        entry: Source entry.
-
-    Returns:
-        Tuple combining source identity and context for deduplication.
-    """
-    source_key = _get_source_identity_key(entry)
-    context_key = _get_context_key(entry)
-    # Note: timestamp is NOT included in the key because timestamps are
-    # normalized to the canonical merged timestamp (Bug 3 fix)
-    return source_key + context_key
-
-
 def deduplicate_secondary_entries(
     secondary: List[SourceEntry],
     primary: Optional[SourceEntry] = None,
@@ -261,9 +241,9 @@ def deduplicate_secondary_entries(
     """Deduplicate secondary entries using stable keys.
 
     This is the canonical deduplication helper for secondary entries. It:
-    - Uses `_get_secondary_dedup_key()` for stable, pre-format deduplication (Bug 1)
-    - Deduplicates entries among themselves by source identity (Bug 2)
-    - Does NOT include timestamp in dedup key (Bug 3 normalizes timestamps separately)
+    - Compares entries before they are formatted, as that can cut them off
+    - Deduplicates entries among themselves by source identity
+    - Ignores timestamps, which are normalized separately
     - Uses partial matching for consolidating processors (e.g., iMessage across devices)
 
     For entries with empty context, keeps one representative per source identity.
@@ -468,7 +448,7 @@ def _format_message_line(
         else:
             result = f'"{content}"'
 
-    # Add timestamp for secondary sources, unless it matches reference date (Bug 4 fix)
+    # Add timestamp for secondary sources, unless it matches reference date
     if is_secondary and entry.timestamp:
         entry_date_str = format_timestamp(entry.timestamp)
         ref_date_str = (
@@ -711,7 +691,7 @@ def format_secondary_source(
         truncated_content = truncate_text(content, msg_truncate)
         detail_parts.append(f'"{truncated_content}"')
 
-    # Add timestamp, unless it matches reference date (Bug 4 fix)
+    # Add timestamp, unless it matches reference date
     entry_date_str = format_timestamp(entry.timestamp)
     ref_date_str = format_timestamp(reference_timestamp) if reference_timestamp else ""
     if entry_date_str and entry_date_str != ref_date_str:
@@ -779,7 +759,7 @@ def _format_secondary_with_relative_path(
         truncated_content = truncate_text(content, msg_truncate)
         detail_parts.append(f'"{truncated_content}"')
 
-    # Add timestamp, unless it matches reference date (Bug 4 fix)
+    # Add timestamp, unless it matches reference date
     entry_date_str = format_timestamp(entry.timestamp)
     ref_date_str = format_timestamp(reference_timestamp) if reference_timestamp else ""
     if entry_date_str and entry_date_str != ref_date_str:
@@ -819,10 +799,10 @@ def build_image_description(
     - Same source, different message details: +details (no path, just message line)
 
     Format examples:
-        Source: Google/ethanriverpage/photos
+        Source: Google/johndoe/photos
         +iMessage/iph13p: Jane in "Family Group": "Check out this photo!" (2024-01-15)
 
-        Source: Google/ethanriverpage/photos
+        Source: Google/johndoe/photos
         +././chat: in "Work Team": "Here's the file" (2024-01-15)
 
         Source: Instagram/johndoe/messages
@@ -900,14 +880,13 @@ def build_image_description(
                     lines.append(message_line)
                     remaining -= len(message_line) + 5
 
-    # 5. Deduplicate different-source entries BEFORE formatting (Bug 1 + Bug 2 fix)
-    # Use canonical deduplicate_secondary_entries() helper with _get_secondary_dedup_key()
+    # 5. Deduplicate different-source entries BEFORE formatting
     deduplicated_different_source = deduplicate_secondary_entries(
         different_source_entries, primary=primary
     )
 
     # 6. Add deduplicated different-source entries with relative path notation
-    # Use fixed truncation budget (max_per_source) to avoid order-dependent dedup (Bug 1)
+    # Use fixed truncation budget (max_per_source) to avoid order-dependent dedup
     # But respect max_total by checking if the line fits before adding
     for entry in deduplicated_different_source:
         if remaining <= 0:

@@ -379,58 +379,10 @@ export async function setContactAsMe(contactId) {
 }
 
 /**
- * Upload a photo for a contact.
- * @param {string} contactId - Contact ID
- * @param {File} file - Image file to upload
- */
-export async function uploadContactPhoto(contactId, file) {
-  const formData = new FormData();
-  formData.append('file', file);
-  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}/photo`, {
-    method: 'POST',
-    body: formData,
-  });
-  return handleResponse(response);
-}
-
-/**
- * Update an identity's display name.
- * @param {string} identityId - Identity ID
- * @param {string} displayName - New display name
- */
-export async function updateIdentity(identityId, displayName) {
-  const response = await fetch(`${API_BASE_URL}/identities/${identityId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ display_name: displayName }),
-  });
-  return handleResponse(response);
-}
-
-/**
- * Recalculate message stats for all contacts.
- */
-export async function recalculateContactStats() {
-  const response = await fetch(`${API_BASE_URL}/contacts/recalculate-stats`, {
-    method: 'POST',
-  });
-  return handleResponse(response);
-}
-
-/**
  * Get suggested contact matches for merging.
  */
 export async function getSuggestedMatches() {
   const response = await fetch(`${API_BASE_URL}/contacts/suggested-matches`);
-  return handleResponse(response);
-}
-
-/**
- * Get suggested matches for a specific contact.
- * @param {string} contactId - Contact ID
- */
-export async function getContactSuggestedMatches(contactId) {
-  const response = await fetch(`${API_BASE_URL}/contacts/${contactId}/suggested-matches`);
   return handleResponse(response);
 }
 
@@ -530,14 +482,6 @@ export async function getMergeHistory(options = {}) {
   if (options.mergeType) params.append('merge_type', options.mergeType);
   
   const response = await fetch(`${API_BASE_URL}/merge-history?${params}`);
-  return handleResponse(response);
-}
-
-/**
- * Get export statistics (counts of what will be exported).
- */
-export async function getExportStats() {
-  const response = await fetch(`${API_BASE_URL}/contacts/export`);
   return handleResponse(response);
 }
 

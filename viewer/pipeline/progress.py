@@ -30,8 +30,6 @@ class ProgressTracker:
         self._contacts_created = 0
         
         # Index progress
-        self._index_current = 0
-        self._index_total = 0
     
     def set_phase(self, phase: str) -> None:
         """
@@ -96,23 +94,6 @@ class ProgressTracker:
             self._messages_added -= count
             self._messages_failed += count
     
-    def increment_contacts(self) -> None:
-        """Increment contacts created counter."""
-        with self._lock:
-            self._contacts_created += 1
-    
-    def set_index_progress(self, current: int, total: int) -> None:
-        """
-        Set indexing progress.
-        
-        Args:
-            current: Current chunks indexed
-            total: Total chunks to index
-        """
-        with self._lock:
-            self._index_current = current
-            self._index_total = total
-    
     def get_current(self) -> ImportProgress:
         """
         Get current progress snapshot.
@@ -133,8 +114,6 @@ class ProgressTracker:
                 messages_skipped=self._messages_skipped,
                 messages_failed=self._messages_failed,
                 contacts_created=self._contacts_created,
-                index_current=self._index_current,
-                index_total=self._index_total,
             )
     
     def reset(self) -> None:
@@ -151,6 +130,4 @@ class ProgressTracker:
             self._messages_skipped = 0
             self._messages_failed = 0
             self._contacts_created = 0
-            self._index_current = 0
-            self._index_total = 0
 
