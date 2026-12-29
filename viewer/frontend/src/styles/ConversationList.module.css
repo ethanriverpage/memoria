@@ -1,0 +1,38 @@
+.search {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Both choices have the same width */
+.search > [role='radiogroup'] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.dates {
+  display: flex;
+  gap: 8px;
+}
+
+.date {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.date input {
+  min-width: 0;
+  color: var(--text);
+}
+
+.match {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: var(--match);
+  color: var(--on-match);
+}
