@@ -8,6 +8,12 @@ from common.upload.details import Details, find_improvements, merge_descriptions
 
 CHAT = 'Source: Google/x/chat\n  - Ann in "One": "Hi"'
 
+SNAP = 'Source: Snapchat/jane_doe/messages\n  - {} in "DM with friend": "Hi"'
+SNAP_ME = '\n  - me in "DM with friend": "Hi"'
+INSTA = "Source: Instagram/jane_doe/messages"
+JANE, BO, ME = (f'\n  - {name} in "Trip": "Hi"' for name in ("Jane Doe", "Bo", "me"))
+BO_CHAT, ME_CHAT = (f'\n  - {name} in "Bo"' for name in ("Bo", "me"))
+
 
 @pytest.mark.parametrize(
     "current, other, result",
@@ -28,6 +34,20 @@ CHAT = 'Source: Google/x/chat\n  - Ann in "One": "Hi"'
             'Source: iMessage/a\n  - Ann in "Trip": "Hi"',
             None,
         ),
+        # The owner used to be there with their username or display name
+        (SNAP.format("Jane_doe"), SNAP.format("me"), None),
+        (SNAP.format("me"), SNAP.format("jane_doe"), None),
+        (SNAP.format("friend"), SNAP.format("me"), SNAP.format("friend") + SNAP_ME),
+        (INSTA + JANE, INSTA + ME, None),
+        (INSTA + ME, INSTA + JANE, None),
+        (INSTA + JANE, INSTA + ME + BO, INSTA + JANE + BO),
+        (INSTA + JANE + BO, INSTA + ME + BO, None),
+        # Someone else sent the same photo
+        (INSTA + BO, INSTA + ME + BO, INSTA + BO + ME),
+        (INSTA + BO_CHAT, INSTA + ME_CHAT, INSTA + BO_CHAT + ME_CHAT),
+        (INSTA + JANE, INSTA + ME_CHAT, INSTA + JANE + ME_CHAT),
+        # Another platform always had "me", or doesn't use it
+        (CHAT, CHAT.replace("Ann", "me"), CHAT + '\n  - me in "One": "Hi"'),
         # Written by the user or by a camera
         ("Our holiday", CHAT, "Our holiday"),
         (CHAT, "Our holiday", CHAT),

@@ -61,7 +61,7 @@ snapchat-username-YYYYMMDD/
 
 That is all. Use a separate folder for every export and account.
 
-Memoria never changes the ZIP files. While it processes them, it needs free space for the unpacked files in `PREPROCESSING_DIR`, in addition to the output. If you [add the messages to the viewer](Web-Runs#messages-and-contacts), which uses the same folder, it keeps an unpacked copy of the chat media in its data folder, as it goes on showing these files. "Delete all data" in the settings deletes that copy too.
+Memoria never changes the ZIP files. While it processes them, it needs free space for the unpacked files in `PREPROCESSING_DIR`, in addition to the output. If you [add the export to the viewer](Web-Runs#what-the-viewer-shows), which uses the same folder, it keeps an unpacked copy of the chat media and the Memories in its data folder, as it goes on showing these files. "Delete all data" in the settings deletes that copy too.
 
 The unpacked structures below work as well. If a folder has both, the unpacked files are used. If your browser unpacks downloads by itself, turn that off or download the files again: several unpacked ZIP files are not put together.
 
@@ -222,17 +222,13 @@ The raw Snapchat export's `chat_history.json` contains message entries in a dict
 
 ### Owner identity (`"me"`) and sender attribution
 
-Snapchat’s raw export includes enough information to consistently identify when a message was authored by the export owner:
+Messages that you sent have `"me"` as the sender, as in the other processors:
 
-- `IsSender`: `true` when **you** (the export owner) sent the message
-- `From`: sender username string (often the Snapchat username)
+- If `IsSender` is `true`, the sender is `"me"`
+- If `IsSender` is missing, the sender is `"me"` if `From` is the username of the export, ignoring case
+- Otherwise, the sender is the username in `From`
 
-Memoria’s desired behavior is to normalize export-owner messages to `"me"` for consistent cross-processor attribution. When implemented, this should follow:
-
-- If `IsSender` is `true`, treat sender as `"me"`
-- Otherwise, treat sender as the `From` value
-
-This isn't implemented yet. See `docs/bugs/snapchat-messages-me-attribution.md`.
+Files from before this was added have your username instead. If Immich has such a caption, uploading the file again keeps it, and doesn't add the same message with `"me"`.
 
 ### Embedded Metadata
 

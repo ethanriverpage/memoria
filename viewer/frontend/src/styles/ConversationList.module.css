@@ -1,0 +1,22 @@
+.search {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Both choices have the same width */
+.search > [role='radiogroup'] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.date {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.match {
+  composes: match from './ViewerInterface.module.css';
+}

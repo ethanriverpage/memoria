@@ -87,6 +87,7 @@ def media_in(path):
         p
         for p in path.rglob("*.*")
         if p.is_file() and "issues" not in p.parts and not p.name.startswith(".")
+        and p.suffix != ".caf"  # Immich doesn't take these
     ]
     return {m.hash for m in read_media(files, show_progress=False).values()}
 

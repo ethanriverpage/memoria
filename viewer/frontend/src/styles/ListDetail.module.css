@@ -94,6 +94,14 @@
   white-space: nowrap;
 }
 
+.wrap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .name {
   font-weight: 600;
 }

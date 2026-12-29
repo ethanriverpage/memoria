@@ -41,10 +41,10 @@ export const isContactsRun = ({ exports: names }) => (
   names.length > 0 && names.every((name) => name.toLowerCase().endsWith('.vcf'))
 );
 
-/** What was added to the viewer, such as "1,204 messages added". */
+/** What was added to the viewer, such as "1,204 added". */
 function describeAdded({ added, contacts_added: contacts, contacts_updated: updated }, isContacts) {
   if (isContacts && !contacts) return updated ? `${plural(updated, 'contact')} updated` : 'No new contacts';
-  if (added || !contacts) return added ? `${plural(added, 'message')} added` : 'No new messages';
+  if (added || !contacts) return added ? `${added.toLocaleString()} added` : 'Nothing new';
   return `${plural(contacts, 'contact')} added`;
 }
 
@@ -61,25 +61,25 @@ export function describeStatus(run) {
   if (isActive(run)) {
     const status = describeFilesStatus(run);
     return messages.state === 'running' && !run.cancelling
-      ? { ...status, label: isContactsRun(run) ? 'Adding contacts' : 'Adding messages' } : status;
+      ? { ...status, label: isContactsRun(run) ? 'Adding contacts' : 'Adding to the viewer' } : status;
   }
   if (!run.process) return describeMessages(messages, isContactsRun(run));
   // Neither part may hide how the other one went
   const status = describeFilesStatus(run);
   if (isUnfinished(messages) && run.state !== 'failed') {
-    return { label: `${status.label}, messages failed`, icon: 'alert', tone: 'danger' };
+    return { label: `${status.label}, not added to the viewer`, icon: 'alert', tone: 'danger' };
   }
   if (run.state === 'succeeded' && messages.failed) {
     return { label: `${status.label}, ${describeFailed(messages)}`, icon: 'alert', tone: status.tone === 'danger' ? 'danger' : undefined };
   }
   if (run.state === 'succeeded' || messages.state !== 'succeeded') return status;
   const label = run.state === 'failed' ? 'Processing failed' : status.label;
-  return { ...status, label: `${label}, messages added` };
+  return { ...status, label: `${label}, added to the viewer` };
 }
 
-const describeFailed = ({ failed }) => `${plural(failed, 'message')} failed`;
+const describeFailed = ({ failed }) => `${failed.toLocaleString()} not added to the viewer`;
 
-/** The same for the messages alone, or for the contacts of a file with contacts. */
+/** The same for the viewer alone, or for the contacts of a file with contacts. */
 export function describeMessages(messages, isContacts = false) {
   const status = STATES[messages.state];
   if (messages.state === 'running') return { ...status, label: 'Adding' };
@@ -90,16 +90,21 @@ export function describeMessages(messages, isContacts = false) {
     : { ...status, label };
 }
 
-/** How the messages of an export are doing, from the list of exports. */
-export function describeExportMessages({ platform, added, last_run: lastRun }) {
+/** What the viewer has of an export, from the list of exports. */
+export function describeExportMessages({
+  platforms, added, is_complete: isComplete, last_run: lastRun,
+}) {
+  const isContacts = platforms.includes('contacts');
   const last = lastRun?.messages;
   if (last && (isActive(last) || isUnfinished(last))) return describeMessages(last);
   // The number of contacts says nothing about this file
-  const isAdded = added !== null && (platform !== 'contacts' || last?.state === 'succeeded');
+  const isAdded = added !== null && (!isContacts || last?.state === 'succeeded');
   if (!isAdded) return last?.state === 'cancelled' ? describeMessages(last) : { label: 'Not added' };
   let label = added ? `${added.toLocaleString()} added` : 'Nothing new';
   if (last?.failed) return { label: `${label}, ${last.failed.toLocaleString()} failed`, icon: 'alert' };
-  if (platform === 'contacts') label = 'Added';
+  if (isContacts) label = 'Added';
+  // It was added by a version that couldn't show everything in it
+  if (!isComplete && last?.state !== 'cancelled') return { label: `${label}, more available` };
   return last?.state === 'cancelled'
     ? { ...STATES.cancelled, label: `${label}, cancelled` } : { ...STATES.succeeded, label };
 }
@@ -208,16 +213,16 @@ export function describeOutcome(run) {
       return run.started_at ? STATES[run.state].label : 'Cancelled before it started';
     }
     return FAILURES[run.reason]
-      || `The ${isContactsRun(run) ? 'contacts' : 'messages'} couldn't be added`;
+      || (isContactsRun(run) ? "The contacts couldn't be added" : "Couldn't add it to the viewer");
   }
   let outcome = describeFilesOutcome(run);
   // Such as an export that is gone
   if (isUnfinished(messages) && run.reason && messages.reason === run.reason) return outcome;
   if (outcome === "Couldn't start") outcome = "Couldn't process the files";
-  if (isUnfinished(messages)) return `${outcome}, messages not added`;
+  if (isUnfinished(messages)) return `${outcome}, not added to the viewer`;
   if (run.state === 'succeeded' && messages.failed) return `${outcome}, ${describeFailed(messages)}`;
   return run.state !== 'succeeded' && messages.state === 'succeeded'
-    ? `${outcome}, messages added` : outcome;
+    ? `${outcome}, added to the viewer` : outcome;
 }
 
 function describeFilesOutcome(run) {
@@ -323,12 +328,18 @@ export function describeCheck({ state, status, reason, counts }) {
   };
 }
 
-/** What a check found besides its main result. */
+/** The files that the main result of a check is about, if any: missing or unreadable. */
+export function getCheckKind({ status, counts }) {
+  if (status === 'missing') return 'missing';
+  return status === 'unchecked' && counts?.unreadable ? 'unreadable' : null;
+}
+
+/** What a check found besides its main result. Files with a kind can be listed. */
 export function listCheckDetails(counts) {
   return [
     { label: "In Immich's trash", count: counts.in_trash },
-    { label: "Couldn't be read", count: counts.missing ? counts.unreadable : 0 },
-    { label: 'Not in the album', count: counts.not_in_album },
+    { label: "Couldn't be read", kind: 'unreadable', count: counts.missing ? counts.unreadable : 0 },
+    { label: 'Not in the album', kind: 'not_in_album', count: counts.not_in_album },
     { label: 'Album not checked', count: counts.album_unknown },
     { label: "Of a type that Immich doesn't take", count: counts.unsupported },
   ].filter(({ count }) => count > 0);
@@ -355,22 +366,22 @@ export function explainOutcome(run) {
 const PHASES = {
   waiting: 'Waiting for the database',
   scanning: 'Looking through the export',
-  clearing: 'Deleting old messages',
+  clearing: 'Emptying the viewer',
   loading_cache: 'Preparing',
-  importing: 'Adding messages',
+  importing: 'Adding to the viewer',
   finalizing: 'Finishing up',
   matching_contacts: 'Matching contacts',
   importing_contacts: 'Adding contacts',
   complete: 'Finishing up',
 };
 
-/** What to do with the exports of a run, such as "Add messages and process". */
+/** What to do with the exports of a run, such as "Add to the viewer and process". */
 export function describeTask(run) {
   if (run.upload_of) return run.upload_of === run.id ? 'Upload' : 'Upload again';
   const files = run.upload ? 'Process and upload' : 'Process only';
   if (!run.messages) return files;
-  if (!run.process) return isContactsRun(run) ? 'Add contacts' : 'Add messages';
-  return run.upload ? 'Add messages, process and upload' : 'Add messages and process';
+  if (!run.process) return isContactsRun(run) ? 'Add contacts' : 'Add to the viewer';
+  return run.upload ? 'Add to the viewer, process and upload' : 'Add to the viewer and process';
 }
 
 /** What a run is doing now: {title, done, total, announcement}. Titles change often. */
@@ -383,7 +394,7 @@ export function describeActivity(run) {
       title: PHASES[phase] || 'Preparing',
       // The total is an estimate, which some exports don't have
       ...(phase === 'importing' && { done, total: Math.max(total, done) }),
-      announcement: isContactsRun(run) ? 'Adding contacts' : 'Adding messages',
+      announcement: isContactsRun(run) ? 'Adding contacts' : 'Adding to the viewer',
     };
   }
   const { current, uploads } = run.progress;
@@ -404,11 +415,30 @@ export function describeActivity(run) {
   return { title: 'Preparing', announcement: 'Preparing' };
 }
 
+/** Paths by folder: [{folder, files: [{name, count}]}]. The folder is '' if it isn't known. */
+export function groupFiles(paths) {
+  const folders = new Map();
+  for (const path of paths) {
+    const end = path.lastIndexOf('/');
+    const folder = path.slice(0, Math.max(end, 0));
+    const name = path.slice(end + 1);
+    if (!folders.has(folder)) folders.set(folder, new Map());
+    const names = folders.get(folder);
+    names.set(name, (names.get(name) || 0) + 1);
+  }
+  return [...folders].map(([folder, names]) => ({
+    folder,
+    files: [...names].map(([name, count]) => ({ name, count })),
+  }));
+}
+
 /** Add up problems with the same reason, most frequent first. */
 export function groupProblems(problems) {
   const groups = new Map();
-  for (const { reason, count, processors } of problems) {
-    const group = groups.get(reason) || { reason, count: 0, processors: [] };
+  for (const { kind, reason, count, processors } of problems) {
+    const group = groups.get(reason) || { reason, count: 0, processors: [], hasFiles: false };
+    // The others are about a whole export
+    group.hasFiles ||= kind !== 'failed_export';
     group.count += count;
     group.processors = [...new Set([...group.processors, ...processors])];
     groups.set(reason, group);

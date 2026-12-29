@@ -1,17 +1,31 @@
 """Base processor protocol and abstract class."""
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional, Protocol, Union, runtime_checkable
 
+from common.files.types import ALL_MEDIA_EXTENSIONS
+from common.text.parse import parse_timestamp_flexible
 from viewer.contacts.normalizer import get_normalizer
 from viewer.db.enums import IdentityType
 
 from .types import (
     NormalizedMessage,
     NormalizedConversation,
+    NormalizedMediaItem,
     MeIdentity,
 )
+
+
+def parse_utc(text: Optional[str]) -> Optional[datetime]:
+    """Parse a time in a common format, which is in UTC unless it says otherwise."""
+    found = parse_timestamp_flexible(text) if text else None
+    if found is None:
+        return None
+    if found.tzinfo is None:
+        return found.replace(tzinfo=timezone.utc)
+    return found.astimezone(timezone.utc)
 
 
 @runtime_checkable
@@ -128,3 +142,21 @@ class BaseProcessor(ABC):
         }
         return mime_map.get(ext)
 
+
+class BaseMediaProcessor(BaseProcessor):
+    """Base class for exports with photos and videos that don't belong to messages."""
+    
+    @abstractmethod
+    def extract(self, path: Path) -> Iterator[NormalizedMediaItem]:
+        """Extract the photos and videos. Their files can be missing."""
+        pass
+    
+    def get_me_identity(self, path: Path) -> MeIdentity | None:
+        """Nobody sent these, so it doesn't matter who the owner is."""
+        return None
+    
+    @staticmethod
+    def _is_media(path: Path) -> bool:
+        return (
+            path.suffix.lower() in ALL_MEDIA_EXTENSIONS and not path.name.startswith(".")
+        )

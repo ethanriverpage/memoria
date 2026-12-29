@@ -8,11 +8,19 @@ import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
 _SOURCE = "Source: "
+# Exports whose owner is "me" in messages, but used to be there with their name
+_OWNED_SOURCE = re.compile(
+    r"Source: (?P<platform>Instagram|Snapchat)/(?P<username>[^/]+)/messages$"
+)
+# Not those that were combined from another source, such as "+iMessage/mac: Ann in"
+_MESSAGE = re.compile(
+    r'(?P<start>- |\+(?![^"]*: ))(?P<sender>[^"]*?)(?P<rest> in ".*)$'
+)
 _Block = Tuple[str, List[str]]  # A source, and what is known from it
 
 
@@ -136,7 +144,10 @@ def pair_lines(original: str, shown: str) -> Dict[Tuple[str, str], str]:
 def replace_lines(description: str, pairs: Dict[Tuple[str, str], str]) -> str:
     """Replace the lines of a description that pair_lines() found."""
     return _join(
-        (source, [pairs.get((_squeeze(source), _squeeze(line)), line) for line in lines])
+        (
+            source,
+            [pairs.get((_squeeze(source), _squeeze(line)), line) for line in lines],
+        )
         for source, lines in _split(description)
     )
 
@@ -152,8 +163,10 @@ def _add(blocks: List[_Block], other: str) -> List[_Block]:
             blocks.append((source, lines))
             added.append((source, list(lines)))
             continue
-        known = {_message_key(line) for _, some in same for line in some}
-        missing = [line for line in lines if _message_key(line) not in known]
+        before = [line for _, some in same for line in some]
+        known = {_message_key(line, source) for line in before}
+        known |= _find_renamed_owner(source, before, lines)
+        missing = [line for line in lines if _message_key(line, source) not in known]
         if missing:
             same[0][1].extend(missing)
             added.append((source, missing))
@@ -175,9 +188,57 @@ def _split(description: str) -> List[_Block]:
     return blocks
 
 
-def _message_key(line: str) -> str:
-    """Return what to compare. Some groups used to be written as "DM with" too."""
-    return _squeeze(line).replace('in "DM with ', 'in "', 1)
+def _message_key(line: str, source: str) -> str:
+    """Return what to compare.
+
+    Some groups used to be written as "DM with" too, and the owner of an Instagram or
+    Snapchat export with their name instead of "me".
+    """
+    key = _squeeze(line).replace('in "DM with ', 'in "', 1)
+    owner = _OWNED_SOURCE.match(_squeeze(source))
+    message = _MESSAGE.match(key)
+    if owner and message and message["sender"].lower() == owner["username"].lower():
+        return f'{message["start"]}me{message["rest"]}'
+    return key
+
+
+def _find_renamed_owner(
+    source: str, before: Iterable[str], lines: Iterable[str]
+) -> Set[str]:
+    """Find messages that have "me" on one side, and the owner's name on the other.
+
+    Instagram captions used to have the display name of the owner, which isn't in the
+    source. It must be the only sender that the side with "me" doesn't know. The other
+    person of a chat can't be the owner, and the chat is named after them.
+
+    Returns:
+        Keys of those from lines, which are not new
+    """
+    owner = _OWNED_SOURCE.match(_squeeze(source))
+    if not owner or owner["platform"] != "Instagram":
+        return set()
+
+    def senders(side: Iterable[str]) -> Dict[Tuple[str, str], Set[str]]:
+        found: Dict[Tuple[str, str], Set[str]] = {}
+        for line in side:
+            message = _MESSAGE.match(_message_key(line, source))
+            if message:
+                key = message["start"], message["rest"]
+                found.setdefault(key, set()).add(message["sender"])
+        return found
+
+    old, new = senders(before), senders(lines)
+    same = set()
+    for start, rest in old.keys() & new.keys():
+        ours, theirs = old[start, rest], new[start, rest]
+        if ("me" in ours) == ("me" in theirs):
+            continue
+        with_me, without = (ours, theirs) if "me" in ours else (theirs, ours)
+        names = {n for n in without - with_me if not rest.startswith(f' in "{n}"')}
+        if len(names) == 1:
+            sender = "me" if with_me is theirs else names.pop()
+            same.add(f"{start}{sender}{rest}")
+    return same
 
 
 def _squeeze(text: str) -> str:

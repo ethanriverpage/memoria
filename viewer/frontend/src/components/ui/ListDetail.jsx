@@ -62,8 +62,14 @@ export function PagedRows({ list, noun, empty, before, renderRow }) {
   return <div className={styles.scroller} data-scroller>{before}{content}</div>;
 }
 
-/** A row with an avatar and two lines of text. */
-export function ListRow({ avatar, name, time, subtitle, platforms, selected, onClick }) {
+/**
+ * A row with an avatar, a name and a subtitle.
+ *
+ * @param {boolean} wrap - Let the subtitle have two lines instead of one
+ */
+export function ListRow({
+  avatar, name, time, subtitle, platforms, selected, onClick, wrap = false,
+}) {
   return (
     <button
       type="button"
@@ -78,7 +84,9 @@ export function ListRow({ avatar, name, time, subtitle, platforms, selected, onC
           {time && <span className={styles.time}>{time}</span>}
         </span>
         <span className={styles.line}>
-          <span className={styles.subtitle}>{subtitle}</span>
+          <span className={`${styles.subtitle} ${wrap ? styles.wrap : ''}`}>
+            {subtitle}
+          </span>
           <PlatformBadge platforms={platforms} />
         </span>
       </span>

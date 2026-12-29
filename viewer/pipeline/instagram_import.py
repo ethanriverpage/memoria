@@ -43,7 +43,7 @@ INSTAGRAM = Platform.INSTAGRAM.value
 
 OLD_DATABASE = (
     "This database has Instagram messages from an older version, which would be "
-    "added again. Import all exports again, and delete the existing messages first"
+    "added again. Import all exports again, and empty the viewer first"
 )
 
 # Added to the ID of a conversation between two accounts of the owner, for the

@@ -181,6 +181,31 @@ def test_search_highlight_is_safe_html(client):
     assert "&lt;b&gt;<mark>noon</mark>&lt;/b&gt;" in item["highlight"]
 
 
+def test_search_results_say_who_and_where(client):
+    with get_transaction() as conn:
+        conn.executescript(
+            """
+            UPDATE contacts SET photo_data = x'00' WHERE id = 'alex';
+            INSERT INTO messages (id, platform, conversation_id, sender_identity_id, timestamp,
+                                  message_type, text, is_from_me) VALUES
+                ('w1', 'imessage', 'c-group', 'i-alex', '2024-05-01T00:00:00+00:00', 'text',
+                 'waterfall', 0),
+                ('w2', 'imessage', 'c-alex', 'i-me', '2024-05-02T00:00:00+00:00', 'text',
+                 'waterfall', 1);
+            """
+        )
+    mine, group = client.get("/api/search?q=waterfall").json()["items"]
+    assert (mine["message_id"], mine["is_from_me"]) == ("w2", True)
+    assert mine["conversation"]["type"] == "direct"
+    # Whom I wrote to, not me
+    assert mine["conversation"]["contact_name"] == "Alex Rivera"
+    assert mine["conversation"]["contact_photo_url"] == "/api/media/contacts/alex/photo"
+    assert (group["contact_name"], group["is_from_me"]) == ("Alex Rivera", False)
+    assert group["conversation"]["type"] == "group"
+    assert group["conversation"]["group_name"] == "Hiking 100%"
+    assert group["conversation"]["participants"] == ["Alex Rivera"]
+
+
 def test_end_date_includes_the_whole_day(client, tmp_path):
     Image.new("RGB", (4, 4)).save(tmp_path / "a.jpg")
     add_attachment(tmp_path / "a.jpg", "image/jpeg")

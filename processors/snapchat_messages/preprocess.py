@@ -136,6 +136,15 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
             logger.error("Error loading chat_history.json: %s", e)
             return None
 
+    def _get_sender(self, message: Dict) -> str:
+        """Return who sent a message: "me" for the owner of the export."""
+        sender = message.get("From") or ""
+        is_owner = message.get("IsSender")
+        if is_owner is None:
+            username = self.detect_username().username
+            is_owner = sender.casefold() == username.casefold() != "unknown"
+        return "me" if is_owner else sender
+
     def classify_file(self, filename: str) -> str:
         """Classify file by type based on filename pattern"""
         # Skip system files
@@ -421,7 +430,7 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
                     "conversation_id": conversation_id,
                     "conversation_type": conversation_type,
                     "conversation_title": conversation_title,
-                    "sender": message.get("From", ""),
+                    "sender": self._get_sender(message),
                     "media_type": message.get("Media Type", ""),
                     "created": created_normalized,
                     "content": message.get("Content", ""),
@@ -586,7 +595,7 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
                         reason=f"Media ID '{media_id}' referenced but file not found",
                         context={
                             "timestamp": message.get("Created", ""),
-                            "sender": message.get("From", ""),
+                            "sender": self._get_sender(message),
                             "content": message.get("Content", ""),
                             "matched_files_count": len(media_files),
                             "expected_files_count": len(media_ids),
@@ -700,7 +709,7 @@ class SnapchatMessagesPreprocessor(PreprocessorBase):
                 "conversation_id": conversation_id,
                 "conversation_type": conversation_type,
                 "conversation_title": conversation_title,
-                "sender": message.get("From", ""),
+                "sender": self._get_sender(message),
                 "content": message.get("Content", ""),
                 "is_sender": message.get("IsSender", False),
                 "created": date_normalized,

@@ -221,6 +221,30 @@ export async function listConversations(search = '', limit = 50, sort = 'recent'
   };
 }
 
+/**
+ * Search the messages of all conversations, newest first.
+ * @param {string} query - Words to find in any order, or a "phrase" in quotes
+ * @param {Object} options
+ * @param {string} options.platform - Only these platforms (comma-separated)
+ * @param {string} options.contactId - Only conversations with this contact
+ * @param {string} options.after - Only from this time on (ISO 8601)
+ * @param {string} options.before - Only until this time (ISO 8601)
+ * @param {string} options.cursor - next_cursor of the previous page
+ * @param {number} options.limit
+ * @returns {Promise<{items: Array, total: number, next_cursor: string|null}>}
+ */
+export async function searchMessages(query, options = {}) {
+  const params = new URLSearchParams({ q: query, limit: String(options.limit || 50) });
+  if (options.platform) params.append('platform', options.platform);
+  if (options.contactId) params.append('contact_id', options.contactId);
+  if (options.after) params.append('after', options.after);
+  if (options.before) params.append('before', options.before);
+  if (options.cursor) params.append('cursor', options.cursor);
+
+  const data = await handleResponse(await fetch(`${API_BASE_URL}/search?${params}`));
+  return { ...data, items: data.items.map((item) => ({ ...item, id: item.message_id })) };
+}
+
 // ============================================================================
 // Stats & Health
 // ============================================================================
@@ -619,6 +643,27 @@ export async function getRun(id) {
 export async function getRunProblems(id) {
   return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems`));
 }
+
+/** A page of the files with a problem: {total, files, unnamed}. Needs `shows_files` of the run. */
+export async function getProblemFiles(id, reason, { limit, offset }) {
+  const params = new URLSearchParams({ reason, limit: String(limit), offset: String(offset) });
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems/files?${params}`
+  ));
+}
+
+/**
+ * A page of the files that the archive check didn't find: {total, files}.
+ * @param {'missing'|'unreadable'|'not_in_album'} kind
+ */
+export async function getCheckFiles(id, kind, { limit, offset }) {
+  const params = new URLSearchParams({ kind, limit: String(limit), offset: String(offset) });
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/check/files?${params}`
+  ));
+}
+
+export const getRunLogUrl = (id) => `${API_BASE_URL}/runs/${encodeURIComponent(id)}/log`;
 
 /** In place of the ID of a run, for the overlays in output of the command line. */
 export const OLDER_OUTPUT = 'older';

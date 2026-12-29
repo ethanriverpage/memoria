@@ -191,6 +191,12 @@ Examples:
         "Immich. Changes nothing. Add -v to list the files that are missing",
     )
     parser.add_argument(
+        "--check-names",
+        metavar="PATH",
+        help="With --check-uploaded: write the names of the files that are missing, "
+        "couldn't be checked or are not in their album to this file, as JSON",
+    )
+    parser.add_argument(
         "--find-copies",
         metavar="PATH",
         help="Count the extra copies that Immich has of the same photos and videos in "
@@ -282,6 +288,8 @@ Examples:
             f"{chosen[0]} only takes a folder with processed output. It can't be combined "
             "with other folders or --skip-upload"
         )
+    if args.check_names and not args.check_uploaded:
+        parser.error("--check-names needs --check-uploaded")
     if args.move_to_trash is not None and not args.find_copies:
         parser.error("--move-to-trash needs --find-copies")
     if args.move_to_trash is not None and args.move_to_trash < 1:
@@ -368,6 +376,7 @@ Examples:
         upload_only=args.upload_only,
         remember_uploaded=args.remember_uploaded,
         check_uploaded=args.check_uploaded,
+        check_names=args.check_names,
         find_copies=args.find_copies,
         move_to_trash=args.move_to_trash,
         output=args.output,

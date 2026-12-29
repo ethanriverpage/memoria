@@ -29,7 +29,7 @@ from common.files.written import Source, listed_sources
 from common.files.timestamps import update_file_timestamps
 from common.files.utils import copy_file, short_path
 from common.media.exiftool import (
-    DEFAULT_PREAMBLE,
+    PREAMBLE_WITH_IGNORE_ERRORS,
     DescriptionWriteSpec,
     MetadataWriteRequest,
     build_datetime_tags,
@@ -767,7 +767,7 @@ def _build_metadata_requests(
         requests.append(
             MetadataWriteRequest(
                 file_path=file_path,
-                arg_preamble=DEFAULT_PREAMBLE,
+                arg_preamble=PREAMBLE_WITH_IGNORE_ERRORS,
                 datetime_tags=datetime_tags,
                 gps=None,
                 description=DescriptionWriteSpec(

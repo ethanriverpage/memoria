@@ -726,7 +726,7 @@ def test_database_of_an_older_version(archive):
 
     log = archive.run(path)
     assert log.messages_added == 0
-    assert "delete the existing messages first" in log.error_message
+    assert "empty the viewer first" in log.error_message
 
     log = archive.run(path, full_reimport=True)
     assert (log.messages_added, log.error_message) == (1, None)

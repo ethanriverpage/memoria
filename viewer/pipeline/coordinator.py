@@ -23,6 +23,7 @@ from viewer.processors.types import (
     ExportInfo,
     ImportProgress,
     NormalizedConversation,
+    NormalizedMediaItem,
     NormalizedMessage,
 )
 from .deduplication import get_dedup_engine, DuplicateAction
@@ -35,6 +36,7 @@ from .instagram_import import (
     has_old_messages,
 )
 from .media_processor import MediaProcessor
+from .media_writer import MediaWriter
 from .message_writer import MessageWriter
 from .moving import is_same_export
 from .progress import ProgressTracker
@@ -66,6 +68,7 @@ class ImportCoordinator:
         self.registry = get_registry()
         self.identity_resolver = IdentityResolver()
         self.media_processor = MediaProcessor()
+        self.media_writer = MediaWriter(self.media_processor)
         self.message_writer = MessageWriter()
         self.progress = ProgressTracker()
 
@@ -164,8 +167,10 @@ class ImportCoordinator:
         vcf_paths = [self.import_root / CONTACTS_FILE]
         if export_paths is not None and str(vcf_paths[0]) not in export_paths:
             vcf_paths = []  # Not selected
+        # A folder is listed once per platform that it has
+        folders = list(dict.fromkeys(export.path for export in exports))
         # Exports are sorted, so the same name wins every time if files disagree
-        vcf_paths += [export.path / CONTACTS_FILE for export in exports]
+        vcf_paths += [folder / CONTACTS_FILE for folder in folders]
         vcf_paths = [path for path in vcf_paths if path.is_file()]
 
         if not exports and not vcf_paths:
@@ -179,7 +184,7 @@ class ImportCoordinator:
         total_messages = sum(e.estimated_messages for e in exports)
         self.progress.set_totals(len(exports), total_messages)
 
-        import_log.export_paths = [str(e.path) for e in exports]
+        import_log.export_paths = [str(folder) for folder in folders]
 
         if dry_run:
             import_log.status = ImportStatus.COMPLETED
@@ -187,7 +192,7 @@ class ImportCoordinator:
             return import_log
 
         chosen = {path for path in export_paths or [] if not Path(path).is_file()}
-        if full_reimport and (not exports or len(exports) < len(chosen)):
+        if full_reimport and (not exports or len(folders) < len(chosen)):
             import_log.status = ImportStatus.FAILED
             import_log.completed_at = datetime.now(timezone.utc)
             import_log.error_message = (
@@ -242,6 +247,7 @@ class ImportCoordinator:
             self._save_import_log(import_log)
 
             errors: list[str] = []
+            failed_folders: set[Path] = set()
             for export in exports:
                 if self._cancel_requested:
                     break
@@ -252,6 +258,7 @@ class ImportCoordinator:
                 except Exception as e:
                     logger.exception(f"Failed to import {export.path}")
                     errors.append(f"{export.path.name}: {e}")
+                    failed_folders.add(export.path)
                     self._commit_pending(import_log)
                 self.progress.complete_export()
 
@@ -259,6 +266,7 @@ class ImportCoordinator:
             # conversations need stats, participants and contacts too
             self.progress.set_phase("finalizing")
             self._notify_progress(on_progress)
+            self.media_processor.recheck_missing()
             self.message_writer.link_unresolved_reactions()
             self.message_writer.update_all_conversation_stats()
             self.message_writer.populate_conversation_participants()
@@ -272,7 +280,7 @@ class ImportCoordinator:
 
             if self._cancel_requested:
                 import_log.status = ImportStatus.CANCELLED
-            elif (errors or contact_errors) and len(errors) == len(exports):
+            elif (errors or contact_errors) and len(failed_folders) == len(folders):
                 import_log.status = ImportStatus.FAILED
             else:
                 import_log.status = ImportStatus.COMPLETED
@@ -331,6 +339,7 @@ class ImportCoordinator:
 
         # Process records in batches
         batch: list[NormalizedMessage] = []
+        media: list[NormalizedMediaItem] = []
         conversations_seen: set[str] = set()
 
         for record in processor.extract(export.path):
@@ -351,9 +360,19 @@ class ImportCoordinator:
                     batch = []
                     self._notify_progress(on_progress)
 
+            elif isinstance(record, NormalizedMediaItem):
+                media.append(record)
+
+                if len(media) >= self.media_writer.BATCH_SIZE:
+                    self._count(import_log, *self.media_writer.write(media, export_id))
+                    media = []
+                    self._notify_progress(on_progress)
+
         # Process remaining batch, including messages read before a cancel
         if batch:
             self._process_batch(batch, import_log, export_id)
+        if media:
+            self._count(import_log, *self.media_writer.write(media, export_id))
 
         # Update export message count
         self._update_export_message_count(export_id)
@@ -386,18 +405,24 @@ class ImportCoordinator:
                 logger.exception("Failed to import an Instagram conversation")
                 self.message_writer.discard_pending()
                 added, skipped, failed = 0, 0, len(messages)
-            import_log.messages_added += added
-            import_log.messages_skipped += skipped
-            import_log.messages_failed += failed
-            for count, increment in (
-                (added, self.progress.increment_added),
-                (skipped, self.progress.increment_skipped),
-                (failed, self.progress.increment_failed),
-            ):
-                for _ in range(count):
-                    increment()
+            self._count(import_log, added, skipped, failed)
             self._notify_progress(on_progress)
         importer.finish()
+
+    def _count(
+        self, import_log: ImportLog, added: int, skipped: int, failed: int
+    ) -> None:
+        """Count messages, or photos and videos, that were written together."""
+        import_log.messages_added += added
+        import_log.messages_skipped += skipped
+        import_log.messages_failed += failed
+        for count, increment in (
+            (added, self.progress.increment_added),
+            (skipped, self.progress.increment_skipped),
+            (failed, self.progress.increment_failed),
+        ):
+            for _ in range(count):
+                increment()
 
     def _process_batch(
         self,
@@ -584,11 +609,11 @@ class ImportCoordinator:
         platform = export.platform.value
         # Named after the folder, or something longer if that name is
         # already taken by a different export
-        names = (
+        names = [
             export.path.name,
             f"{export.path.parent.name}/{export.path.name}",
             full_path,
-        )
+        ]
 
         with get_transaction() as conn:
             # Older imports could only read a Takeout folder itself
@@ -625,6 +650,10 @@ class ImportCoordinator:
                     self._update_export(conn, export_id, name, full_path)
                     logger.debug(f"Found existing export: {name} -> {export_id}")
                     break
+
+                if row["full_path"] == full_path:
+                    # The same folder, for something else that is in it
+                    names.insert(names.index(name) + 1, f"{name} ({platform})")
             else:
                 raise RuntimeError(f"Could not register export {full_path}")
 
@@ -643,16 +672,16 @@ class ImportCoordinator:
         )
 
     def _update_export_message_count(self, export_id: str) -> None:
-        """Update the message_count for an export based on actual messages."""
+        """Update how many messages, or photos and videos, came from an export."""
         with get_transaction() as conn:
             conn.execute(
                 """
-                UPDATE exports SET message_count = (
-                    SELECT COUNT(*) FROM messages WHERE export_id = ?
-                )
+                UPDATE exports SET message_count =
+                    (SELECT COUNT(*) FROM messages WHERE export_id = ?)
+                    + (SELECT COUNT(*) FROM media_items WHERE export_id = ?)
                 WHERE id = ?
                 """,
-                (export_id, export_id),
+                (export_id, export_id, export_id),
             )
 
     def _notify_progress(

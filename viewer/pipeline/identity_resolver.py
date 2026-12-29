@@ -127,7 +127,9 @@ class IdentityResolver:
     ) -> tuple[str, IdentityType]:
         """Normalize an identifier, which some platforms only have one kind of."""
         # A username made of digits is not a phone number
-        username_only = platform in (Platform.INSTAGRAM, Platform.SNAPCHAT)
+        username_only = platform in (
+            Platform.INSTAGRAM, Platform.SNAPCHAT, Platform.DISCORD
+        )
         return self._normalizer.normalize(
             identifier, IdentityType.USERNAME if username_only else None
         )

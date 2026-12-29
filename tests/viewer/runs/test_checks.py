@@ -121,6 +121,24 @@ class TestResults:
         }
         assert manager.upload_again(run["id"])["upload_of"] == run["id"]
 
+    def test_names_of_missing_files(self, manager, set_mode, uploaded):
+        assert uploaded["check"]["has_files"]
+        assert manager.check_files(uploaded["id"], "missing") == []
+        set_mode("2")
+        run = wait_until_checked(manager, manager.start_check(uploaded["id"]))
+        names = [f"iMessage/x/messages/{i}.jpg" for i in range(2)]
+        assert run["check"]["has_files"]
+        assert manager.check_files(run["id"], "missing") == names
+        assert manager.check_files(run["id"], "unreadable") == []
+        # They stay as long as the numbers do
+        set_mode("unavailable")
+        run = wait_until_checked(manager, manager.start_check(uploaded["id"]))
+        assert (run["check"]["has_files"], run["earlier_check"]["has_files"]) == (False, True)
+        assert manager.check_files(run["id"], "missing") == names
+        set_mode("1")
+        wait_until_checked(manager, manager.start_check(uploaded["id"]))
+        assert manager.check_files(run["id"], "missing") == names[:1]
+
     def test_no_answer_is_not_missing(self, manager, set_mode, uploaded):
         set_mode("unavailable")
         run = wait_until_checked(manager, manager.start_check(uploaded["id"]))
@@ -332,4 +350,7 @@ def test_api(manager, uploaded, set_mode):
     wait_until_checked(manager, uploaded)
     answer = client.get(f"/api/runs/{uploaded['id']}")
     assert answer.json()["check"]["counts"]["missing"] == 2
-    assert "file.jpg" not in answer.text and str(manager._output) not in answer.text
+    assert ".jpg" not in answer.text and str(manager._output) not in answer.text
+    answer = client.get(f"{path}/files", params={"kind": "missing", "limit": 1}).json()
+    assert answer == {"total": 2, "files": ["iMessage/x/messages/0.jpg"]}
+    assert client.get(f"{path}/files", params={"kind": "found"}).status_code == 422

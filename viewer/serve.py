@@ -131,6 +131,8 @@ def _set_up_runs(
         detached=sys.platform != "win32",
         # Without a password, nobody should be able to change files
         older_output=older_output if login else None,
+        # And nobody should read the names of files
+        show_names=login,
     )
 
 

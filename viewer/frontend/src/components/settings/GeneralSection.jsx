@@ -91,7 +91,7 @@ function GeneralSection({ dataVersion, onDataChange }) {
       <Group>
         <Row
           label="Delete all data"
-          detail="Messages, contacts, merges and settings"
+          detail="Messages, media, contacts, merges and settings"
           value={(
             <Button variant="dangerPlain" onClick={() => setDeleting(true)}>Delete</Button>
           )}

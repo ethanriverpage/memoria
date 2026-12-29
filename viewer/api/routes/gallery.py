@@ -1,5 +1,7 @@
 """Media gallery endpoints for unified media browsing."""
 
+import json
+import sqlite3
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Query, HTTPException, Response
 from pydantic import BaseModel
@@ -47,13 +49,15 @@ class MediaItem(BaseModel):
     media_url: str
     timestamp: str
     platform: str
-    message_id: str
-    conversation_id: str
+    message_id: Optional[str]  # None if it doesn't belong to a message
+    conversation_id: Optional[str]
     conversation_name: Optional[str]
     is_group: bool
     contact: Optional[ContactInfo]
     sender: Optional[SenderInfo]  # Who sent this media (for group chats)
     is_from_me: bool
+    caption: Optional[str] = None  # Only without a message, as are the albums
+    albums: List[str] = []
 
 
 class MediaListResponse(BaseModel):
@@ -91,6 +95,135 @@ class MediaStatsResponse(BaseModel):
 
 
 # =============================================================================
+# QUERIES
+# =============================================================================
+
+_ATTACHMENTS = """
+    SELECT 
+        a.id,
+        a.original_filename,
+        a.mime_type,
+        a.size_bytes,
+        a.width,
+        a.height,
+        a.duration_ms,
+        a.is_missing,
+        m.id as message_id,
+        m.timestamp,
+        m.is_from_me,
+        m.platform,
+        m.conversation_id,
+        c.name as conversation_name,
+        c.is_group,
+        c.contact_id,
+        ct.display_name as contact_display_name,
+        ct.photo_data IS NOT NULL as has_photo,
+        -- Sender info (for group chats)
+        sender_ci.contact_id as sender_contact_id,
+        sender_ct.display_name as sender_contact_name,
+        sender_ci.display_name as sender_name,
+        sender_ci.identity_value as sender_identity,
+        sender_ct.photo_data IS NOT NULL as sender_has_photo,
+        NULL as caption,
+        NULL as albums
+    FROM attachments a
+    JOIN messages m ON a.message_id = m.id
+    JOIN conversations c ON m.conversation_id = c.id
+    LEFT JOIN contacts ct ON c.contact_id = ct.id
+    LEFT JOIN contact_identities sender_ci ON m.sender_identity_id = sender_ci.id
+    LEFT JOIN contacts sender_ct ON sender_ci.contact_id = sender_ct.id
+"""
+
+# Photos and videos without a message, with the same columns
+_MEDIA_ITEMS = """
+    SELECT 
+        a.id,
+        a.original_filename,
+        a.mime_type,
+        a.size_bytes,
+        a.width,
+        a.height,
+        a.duration_ms,
+        FALSE as is_missing,
+        NULL as message_id,
+        a.timestamp,
+        TRUE as is_from_me,
+        a.platform,
+        NULL as conversation_id,
+        NULL as conversation_name,
+        FALSE as is_group,
+        NULL as contact_id,
+        NULL as contact_display_name,
+        FALSE as has_photo,
+        NULL as sender_contact_id,
+        NULL as sender_contact_name,
+        NULL as sender_name,
+        NULL as sender_identity,
+        FALSE as sender_has_photo,
+        a.caption,
+        a.albums
+    FROM media_items a
+"""
+
+
+def _describe(row: sqlite3.Row) -> Dict[str, Any]:
+    """Return the fields of a MediaItem."""
+    # Contact info (for DM conversations - the other party)
+    contact = None
+    if row["contact_id"]:
+        contact = ContactInfo(
+            id=row["contact_id"],
+            display_name=row["contact_display_name"],
+            photo_url=(
+                f"/api/media/contacts/{row['contact_id']}/photo" if row["has_photo"] else None
+            ),
+        )
+
+    # Sender info (who actually sent this message - useful for groups)
+    sender = None
+    sender_name = row["sender_contact_name"] or row["sender_name"] or row["sender_identity"]
+    if row["sender_contact_id"] and sender_name:
+        sender = SenderInfo(
+            id=row["sender_contact_id"],
+            display_name=sender_name,
+            photo_url=(
+                f"/api/media/contacts/{row['sender_contact_id']}/photo"
+                if row["sender_has_photo"]
+                else None
+            ),
+        )
+
+    # Always provide thumbnail_url for images/videos - they're generated on-demand
+    mime_type = row["mime_type"] or ""
+    media_url = f"/api/media/attachments/{row['id']}"
+    return {
+        "id": row["id"],
+        "filename": row["original_filename"],
+        "mime_type": row["mime_type"],
+        "size_bytes": row["size_bytes"],
+        "width": row["width"],
+        "height": row["height"],
+        "duration_ms": row["duration_ms"],
+        "is_video": mime_type.startswith("video/"),
+        "thumbnail_url": (
+            f"{media_url}/thumbnail" if mime_type.startswith(("image/", "video/")) else None
+        ),
+        "media_url": media_url,
+        "timestamp": row["timestamp"],
+        "platform": row["platform"],
+        "message_id": row["message_id"],
+        "conversation_id": row["conversation_id"],
+        "conversation_name": row["conversation_name"],
+        "is_group": bool(row["is_group"]),
+        "contact": contact,
+        "sender": sender,
+        "is_from_me": bool(row["is_from_me"]),
+        "caption": row["caption"],
+        "albums": json.loads(row["albums"] or "[]"),
+    }
+
+
+# =============================================================================
 # ENDPOINTS
 # =============================================================================
 
@@ -112,66 +245,42 @@ def list_media(
     """List media items with filtering and pagination."""
 
     with get_connection() as conn:
-        # Build query - include sender info for group chats
-        query = """
-            SELECT 
-                a.id,
-                a.original_filename,
-                a.mime_type,
-                a.size_bytes,
-                a.width,
-                a.height,
-                a.duration_ms,
-                m.id as message_id,
-                m.timestamp,
-                m.is_from_me,
-                m.platform,
-                m.conversation_id,
-                c.name as conversation_name,
-                c.is_group,
-                c.contact_id,
-                ct.display_name as contact_display_name,
-                ct.photo_data IS NOT NULL as has_photo,
-                -- Sender info (for group chats)
-                sender_ci.contact_id as sender_contact_id,
-                COALESCE(
-                    NULLIF(sender_ct.display_name, ''), sender_ci.display_name, sender_ci.identity_value
-                ) as sender_display_name,
-                sender_ct.photo_data IS NOT NULL as sender_has_photo
-            FROM attachments a
-            JOIN messages m ON a.message_id = m.id
-            JOIN conversations c ON m.conversation_id = c.id
-            LEFT JOIN contacts ct ON c.contact_id = ct.id
-            LEFT JOIN contact_identities sender_ci ON m.sender_identity_id = sender_ci.id
-            LEFT JOIN contacts sender_ct ON sender_ci.contact_id = sender_ct.id
-            WHERE a.is_missing = FALSE
-              AND (a.mime_type LIKE 'image/%' OR a.mime_type LIKE 'video/%')
+        parts = [_ATTACHMENTS]
+        # Others have no contact and no names
+        if not contact_id and not search:
+            parts.append(_MEDIA_ITEMS)
+        query = f"""
+            SELECT * FROM ({" UNION ALL ".join(parts)})
+            WHERE is_missing = FALSE
+              AND (mime_type LIKE 'image/%' OR mime_type LIKE 'video/%')
         """
         params = []
 
         # Apply filters
         platforms = split_list(platform)
         if platforms:
-            query += f" AND {in_clause('m.platform', platforms)}"
+            query += f" AND {in_clause('platform', platforms)}"
             params.extend(platforms)
 
         if type == "photo":
-            query += " AND a.mime_type LIKE 'image/%'"
+            query += " AND mime_type LIKE 'image/%'"
         elif type == "video":
-            query += " AND a.mime_type LIKE 'video/%'"
+            query += " AND mime_type LIKE 'video/%'"
 
         if contact_id:
-            query += " AND c.contact_id = ?"
+            query += " AND contact_id = ?"
             params.append(contact_id)
 
         if search:
-            names = ("ct.display_name", "c.name", "sender_ct.display_name", "sender_ci.display_name")
+            names = (
+                "contact_display_name", "conversation_name", "sender_contact_name", "sender_name"
+            )
             query += f" AND ({' OR '.join(f'{name} LIKE ? ESCAPE ?' for name in names)})"
             for _ in names:
                 params.extend([like_contains(search), "\\"])
 
         for operator, timestamp in date_bounds(date_from, date_to):
-            query += f" AND m.timestamp {operator} ?"
+            query += f" AND timestamp {operator} ?"
             params.append(timestamp)
 
         # Count total
@@ -180,72 +289,12 @@ def list_media(
 
         # Sort and paginate
         order = "DESC" if sort == "newest" else "ASC"
-        query += f" ORDER BY m.timestamp {order}, a.id {order} LIMIT ? OFFSET ?"
+        query += f" ORDER BY timestamp {order}, id {order} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
 
         rows = conn.execute(query, params).fetchall()
 
-        items = []
-        for row in rows:
-            is_video = (row["mime_type"] or "").startswith("video/")
-
-            # Contact info (for DM conversations - the other party)
-            contact = None
-            if row["contact_id"]:
-                contact = ContactInfo(
-                    id=row["contact_id"],
-                    display_name=row["contact_display_name"],
-                    photo_url=(
-                        f"/api/media/contacts/{row['contact_id']}/photo"
-                        if row["has_photo"]
-                        else None
-                    ),
-                )
-
-            # Sender info (who actually sent this message - useful for groups)
-            sender = None
-            if row["sender_contact_id"] and row["sender_display_name"]:
-                sender = SenderInfo(
-                    id=row["sender_contact_id"],
-                    display_name=row["sender_display_name"],
-                    photo_url=(
-                        f"/api/media/contacts/{row['sender_contact_id']}/photo"
-                        if row["sender_has_photo"]
-                        else None
-                    ),
-                )
-
-            # Always provide thumbnail_url for images/videos - they're generated on-demand
-            mime_type = row["mime_type"] or ""
-            can_thumbnail = mime_type.startswith("image/") or mime_type.startswith("video/")
-            
-            items.append(
-                MediaItem(
-                    id=row["id"],
-                    filename=row["original_filename"],
-                    mime_type=row["mime_type"],
-                    size_bytes=row["size_bytes"],
-                    width=row["width"],
-                    height=row["height"],
-                    duration_ms=row["duration_ms"],
-                    is_video=is_video,
-                    thumbnail_url=(
-                        f"/api/media/attachments/{row['id']}/thumbnail"
-                        if can_thumbnail
-                        else None
-                    ),
-                    media_url=f"/api/media/attachments/{row['id']}",
-                    timestamp=row["timestamp"],
-                    platform=row["platform"],
-                    message_id=row["message_id"],
-                    conversation_id=row["conversation_id"],
-                    conversation_name=row["conversation_name"],
-                    is_group=bool(row["is_group"]),
-                    contact=contact,
-                    sender=sender,
-                    is_from_me=bool(row["is_from_me"]),
-                )
-            )
+        items = [MediaItem(**_describe(row)) for row in rows]
 
         return MediaListResponse(
             items=items,
@@ -262,46 +311,29 @@ def get_media_stats(response: Response):
     response.headers["Cache-Control"] = "no-store"
 
     with get_connection() as conn:
-        # Total count
-        total = conn.execute(
+        rows = conn.execute(
             """
-            SELECT COUNT(*) as count 
-            FROM attachments a
-            JOIN messages m ON a.message_id = m.id
-            WHERE a.is_missing = FALSE
-              AND (a.mime_type LIKE 'image/%' OR a.mime_type LIKE 'video/%')
-        """
-        ).fetchone()["count"]
-
-        # By platform
-        platform_rows = conn.execute(
-            """
-            SELECT m.platform, COUNT(*) as count
-            FROM attachments a
-            JOIN messages m ON a.message_id = m.id
-            WHERE a.is_missing = FALSE
-              AND (a.mime_type LIKE 'image/%' OR a.mime_type LIKE 'video/%')
-            GROUP BY m.platform
+            SELECT platform, substr(mime_type, 1, 6) = 'video/' as is_video, COUNT(*) as count
+            FROM (
+                SELECT m.platform, a.mime_type
+                FROM attachments a
+                JOIN messages m ON a.message_id = m.id
+                WHERE a.is_missing = FALSE
+                UNION ALL
+                SELECT platform, mime_type FROM media_items
+            )
+            WHERE mime_type LIKE 'image/%' OR mime_type LIKE 'video/%'
+            GROUP BY 1, 2
         """
         ).fetchall()
-        by_platform = {row["platform"]: row["count"] for row in platform_rows}
-
-        # By type
-        type_rows = conn.execute(
-            """
-            SELECT 
-                CASE 
-                    WHEN a.mime_type LIKE 'image/%' THEN 'photo'
-                    WHEN a.mime_type LIKE 'video/%' THEN 'video'
-                END as media_type,
-                COUNT(*) as count
-            FROM attachments a
-            WHERE a.is_missing = FALSE
-              AND (a.mime_type LIKE 'image/%' OR a.mime_type LIKE 'video/%')
-            GROUP BY media_type
-        """
-        ).fetchall()
-        by_type = {row["media_type"]: row["count"] for row in type_rows}
+        total = 0
+        by_platform: Dict[str, int] = {}
+        by_type: Dict[str, int] = {}
+        for row in rows:
+            kind = "video" if row["is_video"] else "photo"
+            total += row["count"]
+            by_platform[row["platform"]] = by_platform.get(row["platform"], 0) + row["count"]
+            by_type[kind] = by_type.get(kind, 0) + row["count"]
 
         return MediaStatsResponse(
             total=total,
@@ -316,42 +348,9 @@ def get_media_detail(attachment_id: str):
 
     with get_connection() as conn:
         # Get the attachment and related data
-        row = conn.execute(
-            """
-            SELECT 
-                a.id,
-                a.original_filename,
-                a.mime_type,
-                a.size_bytes,
-                a.width,
-                a.height,
-                a.duration_ms,
-                m.id as message_id,
-                m.timestamp,
-                m.is_from_me,
-                m.platform,
-                m.conversation_id,
-                c.name as conversation_name,
-                c.is_group,
-                c.contact_id,
-                ct.display_name as contact_display_name,
-                ct.photo_data IS NOT NULL as has_photo,
-                -- Sender info (for group chats)
-                sender_ci.contact_id as sender_contact_id,
-                COALESCE(
-                    NULLIF(sender_ct.display_name, ''), sender_ci.display_name, sender_ci.identity_value
-                ) as sender_display_name,
-                sender_ct.photo_data IS NOT NULL as sender_has_photo
-            FROM attachments a
-            JOIN messages m ON a.message_id = m.id
-            JOIN conversations c ON m.conversation_id = c.id
-            LEFT JOIN contacts ct ON c.contact_id = ct.id
-            LEFT JOIN contact_identities sender_ci ON m.sender_identity_id = sender_ci.id
-            LEFT JOIN contacts sender_ct ON sender_ci.contact_id = sender_ct.id
-            WHERE a.id = ?
-        """,
-            (attachment_id,),
-        ).fetchone()
+        row = None
+        for part in (_ATTACHMENTS, _MEDIA_ITEMS):
+            row = row or conn.execute(f"{part} WHERE a.id = ?", (attachment_id,)).fetchone()
 
         if not row:
             raise HTTPException(
@@ -364,6 +363,9 @@ def get_media_detail(attachment_id: str):
                     }
                 },
             )
+
+        if row["message_id"] is None:
+            return MediaDetailResponse(**_describe(row), message_context=[])
 
         # Get message context (messages around the target message)
         # Select 5 messages before and 5 messages after the target, ensuring target is included
@@ -437,60 +439,4 @@ def get_media_detail(attachment_id: str):
             )
             message_context.append(ctx)
 
-        is_video = (row["mime_type"] or "").startswith("video/")
-
-        contact = None
-        if row["contact_id"]:
-            contact = ContactInfo(
-                id=row["contact_id"],
-                display_name=row["contact_display_name"],
-                photo_url=(
-                    f"/api/media/contacts/{row['contact_id']}/photo"
-                    if row["has_photo"]
-                    else None
-                ),
-            )
-
-        # Sender info (who actually sent this message - useful for groups)
-        sender = None
-        if row["sender_contact_id"] and row["sender_display_name"]:
-            sender = SenderInfo(
-                id=row["sender_contact_id"],
-                display_name=row["sender_display_name"],
-                photo_url=(
-                    f"/api/media/contacts/{row['sender_contact_id']}/photo"
-                    if row["sender_has_photo"]
-                    else None
-                ),
-            )
-
-        # Always provide thumbnail_url for images/videos - they're generated on-demand
-        detail_mime_type = row["mime_type"] or ""
-        can_thumbnail = detail_mime_type.startswith("image/") or detail_mime_type.startswith("video/")
-        
-        return MediaDetailResponse(
-            id=row["id"],
-            filename=row["original_filename"],
-            mime_type=row["mime_type"],
-            size_bytes=row["size_bytes"],
-            width=row["width"],
-            height=row["height"],
-            duration_ms=row["duration_ms"],
-            is_video=is_video,
-            thumbnail_url=(
-                f"/api/media/attachments/{row['id']}/thumbnail"
-                if can_thumbnail
-                else None
-            ),
-            media_url=f"/api/media/attachments/{row['id']}",
-            timestamp=row["timestamp"],
-            platform=row["platform"],
-            message_id=row["message_id"],
-            conversation_id=row["conversation_id"],
-            conversation_name=row["conversation_name"],
-            is_group=bool(row["is_group"]),
-            contact=contact,
-            sender=sender,
-            is_from_me=bool(row["is_from_me"]),
-            message_context=message_context,
-        )
+        return MediaDetailResponse(**_describe(row), message_context=message_context)

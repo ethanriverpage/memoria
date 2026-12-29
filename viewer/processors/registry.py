@@ -54,12 +54,25 @@ class ProcessorRegistry:
         Returns:
             ExportInfo if a processor matched, None otherwise
         """
-        best_match = self._detect_platform(path)
-        if best_match is None:
-            return None
+        matches = self._detect_platforms(path)
+        # The first one if several are equally good
+        best_match = max(matches, key=lambda match: match[1], default=None)
+        return self._describe(path, *best_match) if best_match else None
+    
+    def detect_exports(self, path: Path) -> list[ExportInfo]:
+        """
+        Find everything that an export has.
         
-        processor, confidence, best_platform = best_match
-        
+        One folder can have several platforms, such as Google Chat, Google Voice and
+        Google Photos in one from Google. Each of them is listed.
+        """
+        return [self._describe(path, *match) for match in self._detect_platforms(path)]
+    
+    @staticmethod
+    def _describe(
+        path: Path, processor: Processor, confidence: float, platform: Platform
+    ) -> ExportInfo:
+        """Look into an export, as far as that is possible."""
         # Neither is needed to import, so failing at one must not hide the export
         estimated_messages = 0
         me_identity = None
@@ -74,29 +87,28 @@ class ProcessorRegistry:
         
         return ExportInfo(
             path=path,
-            platform=best_platform,
+            platform=platform,
             confidence=confidence,
             estimated_messages=estimated_messages,
             me_identity=me_identity,
         )
     
-    def _detect_platform(self, path: Path) -> Optional[tuple[Processor, float, Platform]]:
-        """Find the best processor for an export, its confidence and its platform."""
+    def _detect_platforms(self, path: Path) -> list[tuple[Processor, float, Platform]]:
+        """Find the processors for an export, with their confidence and platform."""
         if not path.is_dir():
-            return None
+            return []
         
-        best_match: Optional[tuple[Processor, float, Platform]] = None
+        matches: list[tuple[Processor, float, Platform]] = []
         
         for platform, processor in self._processors.items():
             try:
                 can_handle, confidence = processor.detect(path)
                 if can_handle and confidence > 0.5:
-                    if best_match is None or confidence > best_match[1]:
-                        best_match = (processor, confidence, platform)
+                    matches.append((processor, confidence, platform))
             except Exception as e:
                 logger.warning(f"Processor {processor.platform_name} failed detection on {path}: {e}")
         
-        return best_match
+        return matches
     
     def scan_import_directory(
         self, import_root: Path, only: Optional[set[str]] = None
@@ -119,16 +131,17 @@ class ProcessorRegistry:
             
         Returns:
             List of detected exports, sorted by platform then path name. Each is
-            listed once, also if there are links to it
+            listed once per platform that it has, also if there are links to it
         """
         if not import_root.exists():
             logger.warning(f"Import directory does not exist: {import_root}")
             return []
         
-        exports: dict[Path, ExportInfo] = {}
+        exports: dict[tuple[Path, Platform], ExportInfo] = {}
         for folder in self._list_folders(import_root):
             for export_info in self._scan_folder(folder, only):
-                exports.setdefault(export_info.path.resolve(), export_info)
+                key = (export_info.path.resolve(), export_info.platform)
+                exports.setdefault(key, export_info)
                 logger.info(
                     f"Detected {export_info.platform.value} export: {export_info.path.name} "
                     f"(~{export_info.estimated_messages:,} messages)"
@@ -149,13 +162,25 @@ class ProcessorRegistry:
         Google, or messages/ in one from Snapchat. So what is in an export is only
         listed if the folder is named after a platform, or if there are several.
         """
-        inside = [p for p in self._list_folders(folder) if self._detect_platform(p)]
-        is_export = self._detect_platform(folder) is not None
-        if is_export and len(inside) < 2 and not (inside and self._is_platform_folder(folder)):
+        platforms = {
+            path: {platform for _, _, platform in self._detect_platforms(path)}
+            for path in self._list_folders(folder)
+        }
+        inside = [path for path, found in platforms.items() if found]
+        own = {platform for _, _, platform in self._detect_platforms(folder)}
+        nested = [platform for path in inside for platform in platforms[path]]
+        # Such as messages/ and memories/ of one export from Snapchat
+        are_parts = len(inside) < 2 or (
+            len(nested) == len(set(nested)) and own.issuperset(nested)
+        )
+        is_sorted = (
+            bool(inside) and self._is_platform_folder(folder) and own == set(nested)
+        )
+        if own and are_parts and not is_sorted:
             inside = [folder]
         if only is not None:
             inside = [path for path in inside if str(path) in only]
-        return [info for info in map(self.detect_export, inside) if info]
+        return [info for path in inside for info in self.detect_exports(path)]
     
     @staticmethod
     def _is_platform_folder(folder: Path) -> bool:

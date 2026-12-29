@@ -35,6 +35,7 @@ class StatsResponse(BaseModel):
     total_conversations: int
     total_attachments: int
     by_platform: Dict[str, PlatformStats]
+    media_by_platform: Dict[str, int]  # Photos and videos that belong to no message
     timeline: TimelineStats
 
 
@@ -86,6 +87,13 @@ def get_stats(response: Response):
                 conversations=conversations_count,
             )
         
+        media_by_platform = {
+            row['platform']: row['count']
+            for row in conn.execute(
+                "SELECT platform, COUNT(*) as count FROM media_items GROUP BY platform"
+            )
+        }
+        
         # Timeline stats, without the dates that stand for a missing one
         timeline_row = conn.execute("""
             SELECT MIN(timestamp) as first_message,
@@ -129,6 +137,7 @@ def get_stats(response: Response):
             total_conversations=total_conversations,
             total_attachments=total_attachments,
             by_platform=by_platform,
+            media_by_platform=media_by_platform,
             timeline=TimelineStats(
                 first_message=first_message,
                 last_message=last_message,

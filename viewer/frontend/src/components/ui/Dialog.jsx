@@ -72,7 +72,7 @@ function Dialog({
             <IconButton icon="close" label="Close" onClick={onClose} />
           </div>
         )}
-        {full ? children : <div className={styles.body}>{children}</div>}
+        {full ? children : <div className={styles.body} data-scroller>{children}</div>}
         {footer && <div className={styles.footer}>{footer}</div>}
       </div>
     </dialog>

@@ -78,7 +78,8 @@ def make_manager(folders, monkeypatch):
     monkeypatch.setattr(RunManager, "_command", use_fake)
 
     def make(**options):
-        options = {"poll_seconds": 0.05, "stop_seconds": 1.0, **options}
+        defaults = {"poll_seconds": 0.05, "stop_seconds": 1.0, "show_names": True}
+        options = {**defaults, **options}
         manager = RunManager(folders.data, folders.exports, folders.output, **options)
         managers.append(manager)
         manager.start()

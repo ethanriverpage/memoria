@@ -57,6 +57,13 @@ def test_exit_codes_and_missing_files(tmp_path, immich, start):  # noqa: F811
     assert code == 1
     assert "Missing: iMessage/a/messages/[red]2.jpg" in " ".join(output.split())
     assert "[red]0.jpg" not in output.split("Not in the album")[0]
+    names = tmp_path / "names.json"
+    code, output = run(start, "--check-uploaded", tmp_path / "out", "--check-names", names)
+    assert code == 1 and ".jpg" not in output
+    found = json.loads(names.read_text())["out"]
+    assert found["missing"] == ["iMessage/a/messages/[red]2.jpg"]
+    assert found["unreadable"] == [] and names.stat().st_mode & 0o777 == 0o600
+    assert run(start, "tests", "--check-names", names)[0] == 2
     immich.upload(photos[2].name, photos[2].read_bytes())
     assert run(start, "--check-uploaded", tmp_path / "out")[0] == 0
 

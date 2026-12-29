@@ -18,6 +18,7 @@ class TestReimportHandler:
             (500,),  # messages count
             (50,),   # conversations count
             (75,),   # participants count
+            (30,),   # other photos and videos count
         ]
         mock_get_transaction.return_value.__enter__ = MagicMock(return_value=mock_conn)
         mock_get_transaction.return_value.__exit__ = MagicMock(return_value=False)
@@ -29,6 +30,7 @@ class TestReimportHandler:
         assert stats['messages'] == 500
         assert stats['conversations'] == 50
         assert stats['participants'] == 75
+        assert stats['media_items'] == 30
     
     @patch('viewer.pipeline.reimport.get_transaction')
     def test_clear_message_data_deletes_in_order(self, mock_get_transaction):

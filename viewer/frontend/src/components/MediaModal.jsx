@@ -91,8 +91,11 @@ function MessageContext({ itemId }) {
   );
 }
 
-/** Who sent an item, and where. */
+/** Who sent an item, and where. The platform and albums if it isn't from a message. */
 function getOrigin(item) {
+  if (!item.message_id) {
+    return { name: getPlatformName(item.platform), detail: item.albums.join(', ') };
+  }
   const chat = item.is_group
     ? item.conversation_name || 'Group chat'
     : item.contact?.display_name || 'Unknown';
@@ -104,7 +107,7 @@ function getOrigin(item) {
 }
 
 /**
- * A photo or video in full size, next to its messages and details.
+ * A photo or video in full size, next to its messages, if it has any, and details.
  *
  * @param {function} onPrevious - Shows the previous item. Null if there is none.
  * @param {function} onNext - Shows the next item. Null if there is none.
@@ -178,25 +181,34 @@ function MediaModal({ item, onClose, onPrevious, onNext }) {
 
         <aside className={styles.info} aria-label="Details">
           <div className={styles.origin}>
-            <Avatar name={origin.name} photoUrl={origin.photoUrl} isMe={origin.isMe} size={38} />
+            {item.message_id ? (
+              <Avatar name={origin.name} photoUrl={origin.photoUrl} isMe={origin.isMe} size={38} />
+            ) : <PlatformIcon platform={item.platform} size="xl" decorative />}
             <div className={styles.originText}>
               <h2 className={styles.name}>{origin.name}</h2>
               {origin.detail && <p className={styles.secondary}>{origin.detail}</p>}
               <p className={styles.secondary}>{formatFullTimestamp(item.timestamp)}</p>
             </div>
           </div>
-          <MessageContext itemId={item.id} />
-          <Button icon="message" onClick={showConversation}>Show in conversation</Button>
+          {item.caption && <p className={styles.caption} dir="auto">{item.caption}</p>}
+          {item.message_id && (
+            <>
+              <MessageContext itemId={item.id} />
+              <Button icon="message" onClick={showConversation}>Show in conversation</Button>
+            </>
+          )}
           <Group>
-            <Row
-              label="Platform"
-              value={
-                <>
-                  <PlatformIcon platform={item.platform} size="xs" decorative />
-                  {getPlatformName(item.platform)}
-                </>
-              }
-            />
+            {item.message_id && (
+              <Row
+                label="Platform"
+                value={
+                  <>
+                    <PlatformIcon platform={item.platform} size="xs" decorative />
+                    {getPlatformName(item.platform)}
+                  </>
+                }
+              />
+            )}
             {details.map(([label, value]) => <Row key={label} label={label} value={value} />)}
           </Group>
         </aside>

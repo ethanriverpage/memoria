@@ -23,7 +23,7 @@ from viewer.runs.manager import RunError
 _EXIT_SECONDS = 5.0
 
 MESSAGES = {
-    "did_not_start": "Run memoria captions on the command line to see why.",
+    "did_not_start": "Check that memoria's packages are installed, and restart the site.",
     "file_problem": "A file in the data folder can't be used.",
     "immich_refused": "Immich refused the key. It must be allowed to read albums, and to "
     "read and update assets.",

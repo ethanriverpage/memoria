@@ -97,7 +97,7 @@ instagram-jane_doe-20251007/
 
 **Note**: Use the actual Instagram username, not your display name.
 
-[The web interface](Web-Runs#messages-and-contacts) imports messages from the same folder.
+[The web interface](Web-Runs#what-the-viewer-shows) imports messages, posts and stories from the same folder.
 
 ## Instagram Messages
 
@@ -133,16 +133,14 @@ instagram-username-YYYYMMDD/
 
 ### Owner identity (`"me"`) and display names
 
-Instagram’s HTML export for Messages often uses the **account display name** as the sender string inside `message_*.html`, not the `@username`.
+Messages that you sent have `"me"` as the sender, as in the other processors. Instagram's messages usually give the **display name** of the sender, not the `@username`. So Memoria compares it, ignoring case, with:
 
-Memoria’s desired behavior is to treat the export owner as `"me"` consistently across processors. To do that robustly for Instagram Messages, we derive **owner aliases** from `personal_information.html`:
+- **Username** and **Name** in `personal_information.html`
+- The username in the name of the export folder
 
-- **Username**: the account `@handle` (without `@`)
-- **Name**: the account display name (used as sender in many message exports)
+Some older exports have no **Name**. Messages in them that give your display name keep it as the sender.
 
-When the parsed sender matches one of these aliases, it should be normalized to `"me"`.
-
-See: `docs/bugs/instagram-messages-me-display-name.md`.
+Files from before this was added have your name instead. If Immich has such a caption, uploading the file again keeps it, and doesn't add the same message with `"me"`.
 
 ### Required Elements
 
@@ -173,12 +171,10 @@ For images, the following metadata is embedded:
 
 ```
 ImageDescription: Source: Instagram/username/messages
-Conversation: "Conversation Name"
-Sender: "Sender Name"  (or `"me"` when the sender matches the export owner)
+  - Sender Name in "Conversation Name": "Message"
 
 IPTC:Caption-Abstract: Source: Instagram/username/messages
-Conversation: "Conversation Name"
-Sender: "Sender Name"  (or `"me"` when the sender matches the export owner)
+  - Sender Name in "Conversation Name": "Message"
 ```
 
 For videos, equivalent metadata is embedded in the `Comment` and `Description` fields.
@@ -486,7 +482,7 @@ The order of the imports doesn't matter. The names from the newest export are sh
 
 ### Older Databases
 
-Earlier versions added messages again if a name had changed. The viewer doesn't add Instagram messages to a database from such a version, and says so. Add the messages of all your exports again, and choose "Delete existing messages first". Contacts and what you decided about them stay.
+Earlier versions added messages again if a name had changed. The viewer doesn't add Instagram messages to a database from such a version, and says so. Add the messages of all your exports again, and choose "Empty the viewer first". Contacts and what you decided about them stay.
 
 ---
 

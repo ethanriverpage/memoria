@@ -9,8 +9,10 @@ Organizes Instagram message export files and creates cleaned metadata:
 """
 
 import logging
+import unicodedata
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
@@ -129,47 +131,7 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
 
         def detect_from_personal_info(path: Path) -> Optional[str]:
             """Extract username from personal_information.html."""
-            # Try new format (2025+): personal_information/personal_information/
-            new_format_path = (
-                path
-                / "personal_information"
-                / "personal_information"
-                / "personal_information.html"
-            )
-            # Legacy format (2022): personal_information/
-            legacy_format_path = (
-                path / "personal_information" / "personal_information.html"
-            )
-
-            html_path = None
-            if new_format_path.exists():
-                html_path = new_format_path
-            elif legacy_format_path.exists():
-                html_path = legacy_format_path
-
-            if not html_path:
-                return None
-
-            try:
-                with open(html_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-
-                # Parse HTML to find Username field
-                # Pattern: <td...>Username<div><div>VALUE</div></div></td>
-                soup = BeautifulSoup(content, "html.parser")
-
-                # Find all td elements containing "Username"
-                for td in soup.find_all("td"):
-                    text = td.get_text()
-                    if text.startswith("Username"):
-                        # Extract the username value after "Username"
-                        username = text[len("Username") :].strip()
-                        if username:
-                            return username
-            except Exception:
-                return None
-
-            return None
+            return self._read_personal_info(path).get("Username")
 
         def detect_from_dirname_instagram(path: Path) -> Optional[str]:
             """Extract username from directory name."""
@@ -182,6 +144,58 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                 ("dirname", detect_from_dirname_instagram),
             ],
         )
+
+    @staticmethod
+    def _read_personal_info(path: Path) -> Dict[str, str]:
+        """Read the Username and Name of the owner from personal_information.html.
+
+        Those that aren't there are missing. Old exports may not have a Name.
+        """
+        folder = path / "personal_information"
+        candidates = (
+            # Current format: personal_information/personal_information/
+            folder / "personal_information" / "personal_information.html",
+            # Legacy format (pre-2023): personal_information/
+            folder / "personal_information.html",
+        )
+        html_path = next((p for p in candidates if p.exists()), None)
+        if not html_path:
+            return {}
+
+        found: Dict[str, str] = {}
+        try:
+            soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "html.parser")
+            # Pattern: <td...>Username<div><div>VALUE</div></div></td>
+            for td in soup.find_all("td"):
+                text = td.get_text().strip()
+                label = next(td.stripped_strings, "")
+                if text.startswith("Username"):
+                    label = "Username"
+                if label in ("Username", "Name"):
+                    value = text[len(label) :].strip()
+                    if value:
+                        found.setdefault(label, value)
+        except Exception as e:
+            logger.warning(
+                "Could not read personal_information.html: %s", type(e).__name__
+            )
+        return found
+
+    @cached_property
+    def _owner_names(self) -> Set[str]:
+        """What messages may call the owner of the export.
+
+        Usually that is the display name, but it can be the username too.
+        """
+        names = [
+            *self._read_personal_info(self.export_path).values(),
+            detect_from_dirname(self.export_path, "instagram"),
+        ]
+        return {self._comparable_name(name) for name in names if name}
+
+    @staticmethod
+    def _comparable_name(name: str) -> str:
+        return " ".join(unicodedata.normalize("NFC", name).split()).casefold()
 
     def parse_timestamp(self, timestamp_str: str) -> Optional[str]:
         """
@@ -377,6 +391,8 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                         "div", class_="_3-95 _2pim _a6-h _a6-i"
                     )
                 sender = sender_elem.get_text(strip=True) if sender_elem else "Unknown"
+                if self._comparable_name(sender) in self._owner_names:
+                    sender = "me"
 
                 # Extract timestamp
                 timestamp_elem = container.find("div", class_="_3-94 _a6-o")

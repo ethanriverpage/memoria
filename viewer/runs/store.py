@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS checks (
     counts TEXT
 );
 CREATE INDEX IF NOT EXISTS checks_run ON checks (run_id);
+-- The files that the last check of an output with a result didn't find
+CREATE TABLE IF NOT EXISTS check_files (
+    run_id TEXT PRIMARY KEY,
+    check_id TEXT NOT NULL,
+    files TEXT NOT NULL
+);
 """
 
 # Columns of runs that were added since the first version. Each part of a run has a
@@ -295,6 +301,30 @@ class RunStore:
             self._db.execute(
                 f"UPDATE checks SET {columns} WHERE id = ?", (*values.values(), id)
             )
+
+    def set_check_files(self, check: Check, files: Dict[str, List[str]]) -> None:
+        """Store the names of files by kind, in place of those of earlier checks."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO check_files VALUES (?, ?, ?)",
+                (check.run_id, check.id, json.dumps(files)),
+            )
+
+    def has_check_files(self, check_id: str) -> bool:
+        """Whether the names of the files of a check are known."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM check_files WHERE check_id = ?", (check_id,)
+            ).fetchone()
+        return row is not None
+
+    def check_files(self, check_id: str) -> Dict[str, List[str]]:
+        """Return the names of the files of a check by kind."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT files FROM check_files WHERE check_id = ?", (check_id,)
+            ).fetchone()
+        return json.loads(row["files"]) if row else {}
 
     def active_checks(self) -> List[Check]:
         """List the checks that are not over, in the order they run."""

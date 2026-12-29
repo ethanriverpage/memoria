@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import mimetypes
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -50,22 +51,7 @@ def get_attachment(attachment_id: str):
     """Serve an attachment file from its source location."""
     
     with get_connection() as conn:
-        row = conn.execute(
-            "SELECT source_path, mime_type, original_filename FROM attachments WHERE id = ?",
-            (attachment_id,)
-        ).fetchone()
-        
-        if not row:
-            raise HTTPException(
-                status_code=404,
-                detail={
-                    "error": {
-                        "code": "ATTACHMENT_NOT_FOUND",
-                        "message": f"Attachment {attachment_id} not found",
-                        "details": {}
-                    }
-                }
-            )
+        _, row = _find_file(conn, attachment_id, "source_path, mime_type, original_filename")
         
     # source_path stores the absolute path to the file in the export directory
     if row['source_path']:
@@ -104,22 +90,7 @@ def get_attachment_thumbnail(attachment_id: str):
     """Serve attachment thumbnail from database BLOB, generating on-demand if needed."""
     
     with get_connection() as conn:
-        row = conn.execute(
-            "SELECT thumbnail_data, mime_type, source_path FROM attachments WHERE id = ?",
-            (attachment_id,)
-        ).fetchone()
-        
-        if not row:
-            raise HTTPException(
-                status_code=404,
-                detail={
-                    "error": {
-                        "code": "ATTACHMENT_NOT_FOUND",
-                        "message": f"Attachment {attachment_id} not found",
-                        "details": {}
-                    }
-                }
-            )
+        table, row = _find_file(conn, attachment_id, "thumbnail_data, mime_type, source_path")
         
     # Generating can take seconds, so the connection is already back in the pool
     thumbnail_data = row['thumbnail_data']
@@ -127,7 +98,7 @@ def get_attachment_thumbnail(attachment_id: str):
         thumbnail_data = _generate_thumbnail(row['source_path'], row['mime_type'])
         with get_transaction() as conn:
             conn.execute(
-                "UPDATE attachments SET thumbnail_data = ? WHERE id = ?",
+                f"UPDATE {table} SET thumbnail_data = ? WHERE id = ?",
                 (thumbnail_data, attachment_id)
             )
     
@@ -199,6 +170,36 @@ def get_conversation_photo(conversation_id: str, request: Request):
 # =============================================================================
 # HELPERS
 # =============================================================================
+
+def _find_file(
+    conn: sqlite3.Connection, attachment_id: str, columns: str
+) -> tuple[str, sqlite3.Row]:
+    """
+    Look up an attachment, or a photo or video without a message.
+    
+    Returns:
+        The table that it is in, and the columns
+    
+    Raises:
+        HTTPException: 404 if there is none with this ID
+    """
+    for table in ("attachments", "media_items"):
+        row = conn.execute(
+            f"SELECT {columns} FROM {table} WHERE id = ?", (attachment_id,)
+        ).fetchone()
+        if row:
+            return table, row
+    raise HTTPException(
+        status_code=404,
+        detail={
+            "error": {
+                "code": "ATTACHMENT_NOT_FOUND",
+                "message": f"Attachment {attachment_id} not found",
+                "details": {}
+            }
+        }
+    )
+
 
 def _guess_mime_type(file_path: Path) -> str:
     """Guess MIME type from file extension when database doesn't have it."""

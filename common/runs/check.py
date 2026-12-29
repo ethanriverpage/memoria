@@ -1,10 +1,11 @@
 """Check that everything processed output should have uploaded is in Immich."""
 
+import json
 import logging
 import os
 import sqlite3
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from common.output.console import console
 from common.runs.events import EventSink, report_activity
@@ -26,7 +27,12 @@ _REASONS = {
 
 
 def check_uploaded(
-    path: Path, url: str, key: str, threads: int, events: EventSink
+    path: Path,
+    url: str,
+    key: str,
+    threads: int,
+    events: EventSink,
+    names_file: Optional[Path] = None,
 ) -> RunResult:
     """Check processed output, or every output in a folder. Changes nothing.
 
@@ -36,6 +42,8 @@ def check_uploaded(
         key: Immich API key.
         threads: Number of threads.
         events: Receives the progress and the results.
+        names_file: File that gets the names of files that weren't found, as JSON. The
+            events never have them.
 
     Returns:
         The number of files that are in Immich, and of those that are missing or could
@@ -55,6 +63,7 @@ def check_uploaded(
 
     checker = ArchiveChecker(url, key, threads)
     result = RunResult(unit="file")
+    names: Dict[str, Dict[str, List[str]]] = {}
     is_empty = True
     for output in outputs:
         check: Optional[ArchiveCheck] = None
@@ -75,9 +84,14 @@ def check_uploaded(
             except OSError as e:
                 logger.error("Can't check %s: %s", output, e)
                 reason = "output_unreadable"
+        if check:
+            names[output.name] = _list_names(output, check)
         if check and not check.files:
             reason = "nothing_to_check"
         status = "unchecked" if reason else "complete"
+        # Before the event: whoever reads that can rely on the names
+        if names_file:
+            _write_names(names_file, names)
         if check and check.missing:
             status = "missing"
         events.emit(
@@ -119,6 +133,28 @@ def _check_output(checker: ArchiveChecker, output: Path) -> ArchiveCheck:
     check = checker.check(list_upload_groups(output, on_error=note))
     check.unreadable += unreadable
     return check
+
+
+def _list_names(output: Path, check: ArchiveCheck) -> Dict[str, List[str]]:
+    """Return the paths in the output of files that need attention."""
+    return {
+        kind: sorted(os.path.relpath(path, output) for path in paths)
+        for kind, paths in (
+            ("missing", check.missing),
+            ("unreadable", check.unreadable),
+            ("not_in_album", check.not_in_album),
+        )
+    }
+
+
+def _write_names(path: Path, names: Dict[str, Dict[str, List[str]]]) -> None:
+    try:
+        # Only for the user, as the names can say a lot
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        with os.fdopen(os.open(path, flags, 0o600), "w", encoding="ascii") as f:
+            json.dump(names, f)
+    except OSError as e:
+        logger.error("Can't write the names of the files: %s", e)
 
 
 def _show(

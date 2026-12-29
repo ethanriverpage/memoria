@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from common.detection import resolve_username, DetectionResult
+from common.files.letter_case import find_file
 from common.files.scanner import iter_media_files
 from common.media.probe import (
     quick_isobmff_header_check,
@@ -445,10 +446,7 @@ class IMessagePreprocessor(PreprocessorBase):
             relative_path = db_path.replace("~/Library/SMS/", "")
             resolved = export_path / "SMS" / relative_path
 
-        if resolved.exists():
-            return resolved
-
-        return None
+        return find_file(resolved)
 
     def _find_contacts_vcf(self, export_path: Path) -> Optional[Path]:
         """Find contacts.vcf file for export.
@@ -1093,9 +1091,16 @@ class IMessagePreprocessor(PreprocessorBase):
                         }
                     )
 
+                    reason = "Media file not referenced in iMessage database"
+                    if (
+                        file_path.suffix.lower() in _ISOBMFF_EXTENSIONS
+                        and self._is_placeholder_video(file_path)[0]
+                    ):
+                        reason = "Unreadable video not referenced in iMessage database"
+
                     self.failure_tracker.add_orphaned_media(
                         media_path=file_path,
-                        reason="Media file not referenced in iMessage database",
+                        reason=reason,
                         context={
                             "export_path": str(export_path),
                             "original_location": str(file_path),
