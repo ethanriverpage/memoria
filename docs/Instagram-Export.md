@@ -133,16 +133,14 @@ instagram-username-YYYYMMDD/
 
 ### Owner identity (`"me"`) and display names
 
-Instagram’s HTML export for Messages often uses the **account display name** as the sender string inside `message_*.html`, not the `@username`.
+Messages that you sent have `"me"` as the sender, as in the other processors. Instagram's messages usually give the **display name** of the sender, not the `@username`. So Memoria compares it, ignoring case, with:
 
-Memoria’s desired behavior is to treat the export owner as `"me"` consistently across processors. To do that robustly for Instagram Messages, we derive **owner aliases** from `personal_information.html`:
+- **Username** and **Name** in `personal_information.html`
+- The username in the name of the export folder
 
-- **Username**: the account `@handle` (without `@`)
-- **Name**: the account display name (used as sender in many message exports)
+Some older exports have no **Name**. Messages in them that give your display name keep it as the sender.
 
-When the parsed sender matches one of these aliases, it should be normalized to `"me"`.
-
-See: `docs/bugs/instagram-messages-me-display-name.md`.
+Files from before this was added have your name instead. If Immich has such a caption, uploading the file again keeps it, and doesn't add the same message with `"me"`.
 
 ### Required Elements
 
@@ -173,12 +171,10 @@ For images, the following metadata is embedded:
 
 ```
 ImageDescription: Source: Instagram/username/messages
-Conversation: "Conversation Name"
-Sender: "Sender Name"  (or `"me"` when the sender matches the export owner)
+  - Sender Name in "Conversation Name": "Message"
 
 IPTC:Caption-Abstract: Source: Instagram/username/messages
-Conversation: "Conversation Name"
-Sender: "Sender Name"  (or `"me"` when the sender matches the export owner)
+  - Sender Name in "Conversation Name": "Message"
 ```
 
 For videos, equivalent metadata is embedded in the `Comment` and `Description` fields.

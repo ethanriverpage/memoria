@@ -222,17 +222,13 @@ The raw Snapchat export's `chat_history.json` contains message entries in a dict
 
 ### Owner identity (`"me"`) and sender attribution
 
-Snapchat’s raw export includes enough information to consistently identify when a message was authored by the export owner:
+Messages that you sent have `"me"` as the sender, as in the other processors:
 
-- `IsSender`: `true` when **you** (the export owner) sent the message
-- `From`: sender username string (often the Snapchat username)
+- If `IsSender` is `true`, the sender is `"me"`
+- If `IsSender` is missing, the sender is `"me"` if `From` is the username of the export, ignoring case
+- Otherwise, the sender is the username in `From`
 
-Memoria’s desired behavior is to normalize export-owner messages to `"me"` for consistent cross-processor attribution. When implemented, this should follow:
-
-- If `IsSender` is `true`, treat sender as `"me"`
-- Otherwise, treat sender as the `From` value
-
-See: `docs/bugs/snapchat-messages-me-attribution.md`.
+Files from before this was added have your username instead. If Immich has such a caption, uploading the file again keeps it, and doesn't add the same message with `"me"`.
 
 ### Embedded Metadata
 

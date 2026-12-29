@@ -128,7 +128,7 @@ Live Photos combine a still image (HEIC) with a short video (MOV). iMessage stor
 
 ### Why are some messages showing "me" as the sender?
 
-For outgoing messages, the iMessage database doesn't store the sender's name. Memoria displays "me" for messages you sent. The device identifier (e.g., `mac`, `iphone14`) is used in filenames and album names instead.
+Memoria displays "me" for messages you sent in iMessage, Instagram and Snapchat. The iMessage database doesn't store your name. The device identifier (e.g., `mac`, `iphone14`) is used in filenames and album names instead.
 
 ### My iPhone backup is encrypted. Can Memoria process it?
 
