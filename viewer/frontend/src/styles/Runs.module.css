@@ -154,6 +154,7 @@
 }
 
 /* Their groups are first children, which have no margin */
+section + .check,
 .check + .check {
   margin-top: 24px;
 }

@@ -52,6 +52,14 @@ def _parser() -> argparse.ArgumentParser:
         help="Existing folder for the output of these runs. Each run gets its own "
         "folder in it",
     )
+    parser.add_argument(
+        "--older-output",
+        type=Path,
+        metavar="DIR",
+        help="Folder with output that you made on the command line. The web page then "
+        "offers to match its unclear Snapchat overlays, which changes the files in "
+        "it. Needs a password",
+    )
     login = parser.add_mutually_exclusive_group()
     login.add_argument(
         "--set-password",
@@ -90,6 +98,7 @@ def _set_up_runs(
     output: Optional[Path],
     login: bool,
     messages: Path,
+    older_output: Optional[Path] = None,
 ) -> object:
     """Return the manager for runs. Without some of the options, it only adds messages."""
     from viewer.runs.manager import RunManager, RunsOff
@@ -120,6 +129,8 @@ def _set_up_runs(
         messages=MessageFolder(messages),
         processing_off=off,
         detached=sys.platform != "win32",
+        # Without a password, nobody should be able to change files
+        older_output=older_output if login else None,
     )
 
 
@@ -162,6 +173,14 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
+    older_output = args.older_output and args.older_output.expanduser().resolve()
+    for option, folder in (("exports", run_exports), ("output", run_output)):
+        if older_output and folder and _overlap(older_output, folder):
+            print(
+                f"--older-output and --run-{option} must be separate folders",
+                file=sys.stderr,
+            )
+            return 1
 
     try:
         import uvicorn
@@ -183,7 +202,7 @@ def main(argv: list[str]) -> int:
     from viewer.site import create_site
 
     app.state.runs = _set_up_runs(
-        data, run_exports, run_output, not args.no_login, exports
+        data, run_exports, run_output, not args.no_login, exports, older_output
     )
     app.state.captions = _set_up_captions(data, not args.no_login)
     authenticator = None if args.no_login else Authenticator(password_file)

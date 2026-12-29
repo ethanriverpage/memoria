@@ -1,3 +1,4 @@
+import { OLDER_OUTPUT } from '../../services/api';
 import { formatRelativeTime } from '../../utils/dateFormat';
 import { canRun, describeExportFiles, describeExportMessages, isActive } from '../../utils/runs';
 import { getPlatformName } from '../../utils/platformTheme';
@@ -5,6 +6,7 @@ import { Button, IconButton } from '../ui/Button';
 import { Checkbox } from '../ui/Field';
 import { Group, Row } from '../ui/Group';
 import { EmptyState, ErrorState, ListSkeleton } from '../ui/StateView';
+import OverlayMatching from './OverlayMatching';
 import { Status } from './RunStatus';
 import styles from '../../styles/Runs.module.css';
 
@@ -130,6 +132,11 @@ function ExportsPage({ exports, status, selected, onSelect, onRun, onShowRuns })
           />
         </div>
         {content}
+        <OverlayMatching
+          id={OLDER_OUTPUT}
+          place=" in older output"
+          doneDetail={status.immich_configured && 'Upload the output again to send the new videos'}
+        />
       </div>
     </div>
   );

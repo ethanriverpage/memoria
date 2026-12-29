@@ -676,6 +676,9 @@ export async function getRunProblems(id) {
   return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems`));
 }
 
+/** In place of the ID of a run, for the overlays in output of the command line. */
+export const OLDER_OUTPUT = 'older';
+
 const getOverlaysUrl = (id) => `${API_BASE_URL}/runs/${encodeURIComponent(id)}/overlays`;
 
 /**

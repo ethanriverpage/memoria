@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { getRunProblems } from '../../services/api';
+import { getRunProblems, startCheck } from '../../services/api';
 import { useLoad } from '../../hooks/useLoad';
 import { useRun } from '../../hooks/useRuns';
 import { formatDateAndTime } from '../../utils/dateFormat';
@@ -212,6 +212,12 @@ function ProblemGroup({ run }) {
 }
 
 /** Leads to another run of the same output. */
+/** Why overlays can't be matched now, if so. */
+function getMatchingBlock(run) {
+  if (run.later_upload && isActive(run.later_upload)) return 'Available after the upload';
+  return run.is_checking ? 'Available after the archive check' : undefined;
+}
+
 function RunLink({ id, children }) {
   return <a className={styles.link} href={`#exports?run=${id}`}>{children}</a>;
 }
@@ -334,7 +340,16 @@ function RunDetail({
           <Notice tone="error">The server isn&apos;t responding. Trying again.</Notice>
         )}
         {!active && <ArchiveCheck run={run} refresh={refresh} />}
-        {!active && <OverlayMatching run={run} refresh={refresh} />}
+        {!active && (
+          <OverlayMatching
+            id={run.id}
+            blocked={getMatchingBlock(run)}
+            onAdded={() => {
+              // Finds out that the new files aren't in Immich yet, so that they can be uploaded
+              if (run.can_check === 'available') startCheck(run.id).catch(() => {}).then(refresh);
+            }}
+          />
+        )}
         <MessagesGroup run={run} />
         {!active && <ProblemGroup run={run} />}
         <UploadGroup uploads={run.progress.uploads} />

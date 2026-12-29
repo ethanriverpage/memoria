@@ -59,6 +59,9 @@ REQUESTS = [
     ("GET", "/api/runs/run_0123456789ab/overlays/0123456789abcdef/videos/0"),
     ("GET", "/api/runs/run_0123456789ab/overlays/0123456789abcdef/overlays/0"),
     ("POST", "/api/runs/run_0123456789ab/overlays/0123456789abcdef"),
+    ("GET", "/api/runs/older/overlays"),
+    ("GET", "/api/runs/older/overlays/0123456789abcdef/videos/0"),
+    ("POST", "/api/runs/older/overlays/0123456789abcdef"),
 ]
 
 
@@ -237,6 +240,21 @@ class TestOff:
         args = ["--data", str(folders.data), "--run-exports", str(folders.exports)]
         assert serve.main([*args, "--run-output", str(root / output)]) == 1
         assert "separate folders" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("older", ["exports/a", "output", "output/run", "."])
+    def test_older_output_is_separate(self, folders, capsys, older):
+        auth.set_password(folders.data / "password.json", PASSWORD)
+        args = ["--data", str(folders.data), "--run-exports", str(folders.exports)]
+        args += ["--run-output", str(folders.output)]
+        path = folders.exports.parent / older
+        assert serve.main([*args, "--older-output", str(path)]) == 1
+        assert "separate folders" in capsys.readouterr().err
+
+    def test_older_output_needs_a_password(self, folders, tmp_path):
+        args = (folders.data, None, None)
+        for login, expected in ((True, tmp_path.resolve()), (False, None)):
+            state = serve._set_up_runs(*args, login, folders.exports, tmp_path)
+            assert state._older_output == expected
 
 
 def test_answers_are_json(client, folders):

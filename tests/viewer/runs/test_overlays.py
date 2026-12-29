@@ -163,3 +163,54 @@ def test_a_run_without_output(client, manager, folders):
     assert cases_of(client, run) == []
     url = f"/api/runs/{run['id']}/overlays/{'0' * 16}"
     assert code(client.post(url, json={"overlays": []})) == "OUTPUT_MISSING"
+
+
+@pytest.fixture
+def older(tmp_path, processed):
+    """Output of the command line, a few folders deep."""
+    folder = tmp_path / "older"
+    shutil.copytree(processed, folder / "2024/first")
+    return folder
+
+
+def test_older_output(make_client, make_manager, folders, older):  # noqa: F811
+    client = make_client(make_manager(older_output=older))
+    url = "/api/runs/older/overlays"
+    first, second, third = client.get(url).json()["cases"]
+    case = f"{url}/{first['id']}"
+    assert client.get(f"{case}/videos/0").headers["content-type"] == "video/mp4"
+    assert client.get(f"{case}/overlays/0").headers["content-type"] == "image/png"
+
+    assert client.post(case, json={"overlays": [1, 0]}).json() == {"saved": True}
+    assert client.get(url).json()["cases"] == [second, third]
+    assert {p.suffix for p in older.rglob("snap-*20240301*")} == {".mkv"}
+    assert code(client.post(case, json={"overlays": [1, 0]})) == "CASE_NOT_FOUND"
+    assert client.get("/api/runs").json() == {"runs": []}
+    # Nothing else can be done with it
+    for path in ("", "/problems", "/events"):
+        assert client.get(f"/api/runs/older{path}").status_code == 422
+    for path in ("/check", "/cancel", "/upload-again"):
+        assert client.post(f"/api/runs/older{path}").status_code == 422
+
+
+def test_same_case_in_two_older_outputs(make_client, make_manager, older):  # noqa: F811
+    shutil.copytree(older / "2024/first", older / "2025/second")
+    client = make_client(make_manager(older_output=older))
+    url = "/api/runs/older/overlays"
+    cases = client.get(url).json()["cases"]
+    assert len({case["id"] for case in cases}) == 6
+    assert client.post(f"{url}/{cases[0]['id']}", json={"overlays": [0, 1]}).is_success
+    made = [len([*f.rglob("snap-*20240301*.mkv")]) for f in sorted(older.iterdir())]
+    assert sorted(made) == [0, 2]
+
+
+def test_without_older_output(client):
+    url = "/api/runs/older/overlays"
+    assert client.get(url).json() == {"cases": []}
+    answer = client.post(f"{url}/{'0' * 16}", json={"overlays": []})
+    assert code(answer) == "OUTPUT_MISSING"
+
+
+def test_older_output_on_a_missing_drive(make_client, make_manager, tmp_path):  # noqa: F811
+    client = make_client(make_manager(older_output=tmp_path / "gone"))
+    assert client.get("/api/runs/older/overlays").json() == {"cases": []}

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getOverlayCases, matchOverlays, startCheck } from '../../services/api';
+import { getOverlayCases, matchOverlays } from '../../services/api';
 import { useLoad } from '../../hooks/useLoad';
 import { plural } from '../../utils/format';
-import { isActive } from '../../utils/runs';
 import { Spinner } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
@@ -13,31 +12,33 @@ import styles from '../../styles/Runs.module.css';
 const DONE = { icon: 'check', tone: 'success' };
 
 /**
- * The Snapchat videos of a finished run whose overlay the user has to choose.
+ * The Snapchat videos of an output whose overlay the user has to choose.
  *
  * Saving goes on in the background, so that the next message can be looked at meanwhile.
  *
- * @param {function} refresh - Loads the run again
+ * @param {string} id - The run, or OLDER_OUTPUT
+ * @param {string} place - Added to the number of messages, such as " in older output"
+ * @param {string} blocked - Why it isn't possible now
+ * @param {string} doneDetail - What to do once new videos were made
+ * @param {function} onAdded - Called when new videos were made and nothing is open
  */
-function OverlayMatching({ run, refresh }) {
-  const load = useCallback(() => getOverlayCases(run.id), [run.id]);
+function OverlayMatching({ id, place = '', blocked, doneDetail, onAdded }) {
+  const load = useCallback(() => getOverlayCases(id), [id]);
   const { data, error: loadError, reload } = useLoad(load);
   // The cases that were there when the dialog was opened
   const [open, setOpen] = useState(null);
   const [sent, setSent] = useState([]);
   const [saving, setSaving] = useState(0);
   const [error, setError] = useState(null);
-  const hasNewFilesRef = useRef(false);
+  const [hasNewFiles, setHasNewFiles] = useState(false);
+  const isReportedRef = useRef(true);
   const sectionRef = useRef(null);
 
-  const { id, can_check: canCheck } = run;
   useEffect(() => {
-    if (saving || open || !hasNewFilesRef.current) return;
-    hasNewFilesRef.current = false;
-    if (canCheck !== 'available') return;
-    // Finds out that the new files aren't in Immich yet, so that they can be uploaded
-    startCheck(id).catch(() => {}).then(refresh);
-  }, [saving, open, id, canCheck, refresh]);
+    if (saving || open || isReportedRef.current) return;
+    isReportedRef.current = true;
+    onAdded?.();
+  }, [saving, open, onAdded]);
 
   const cases = (data?.cases || []).filter((item) => !sent.includes(item.id));
   const isDone = !cases.length && sent.length > 0;
@@ -64,7 +65,10 @@ function OverlayMatching({ run, refresh }) {
     setSaving((count) => count + 1);
     try {
       await matchOverlays(id, item.id, overlays);
-      if (overlays.some((overlay) => overlay !== null)) hasNewFilesRef.current = true;
+      if (overlays.some((overlay) => overlay !== null)) {
+        isReportedRef.current = false;
+        setHasNewFiles(true);
+      }
     } catch (err) {
       setError(err.message);
       setSent((prev) => prev.filter((other) => other !== item.id));
@@ -72,10 +76,6 @@ function OverlayMatching({ run, refresh }) {
     setSaving((count) => count - 1);
   };
 
-  let detail = plural(cases.length, 'message');
-  const isUploading = Boolean(run.later_upload && isActive(run.later_upload));
-  if (isUploading) detail = 'Available after the upload';
-  else if (run.is_checking) detail = 'Available after the archive check';
   return (
     <div
       ref={sectionRef}
@@ -88,15 +88,16 @@ function OverlayMatching({ run, refresh }) {
         {isDone ? (
           <Row
             label={saving ? 'Adding overlays' : 'Snapchat overlays matched'}
+            detail={!saving && hasNewFiles && doneDetail}
             value={saving ? <Spinner /> : <StatusIcon status={DONE} size={16} />}
           />
         ) : (
           <Row
             label="Match Snapchat overlays"
-            detail={detail}
+            detail={blocked || `${plural(cases.length, 'message')}${place}`}
             value={saving > 0 ? <Spinner /> : undefined}
             onClick={() => setOpen(cases)}
-            disabled={isUploading || run.is_checking}
+            disabled={Boolean(blocked)}
           />
         )}
       </Group>
