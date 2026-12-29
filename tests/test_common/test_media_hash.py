@@ -1,5 +1,6 @@
 """The media hash: the same for copies with other details, different for all else."""
 
+import json
 import shutil
 import subprocess
 
@@ -162,3 +163,36 @@ def test_content_id_of_live_photos(tmp_path):
     film = video(tmp_path / "a.mov", 1, content_id="A" * 36)
     found = read_media([photo, film], show_progress=False)
     assert {media.content_id for media in found.values()} == {"A" * 36}
+
+
+def live_photo_video(path, seed):
+    """A video with a track of 1/600 s, as iPhones add to mark the still picture."""
+    film = video(path.with_name(f"film-{path.name}"), seed)
+    still = path.with_name(f"still-{path.name}")
+    source = ["-f", "lavfi", "-i", "color=s=16x16:r=600", "-frames:v", "1"]
+    source += ["-c:v", "mjpeg", "-video_track_timescale", "600", still]
+    both = ["-i", film, "-i", still, "-map", "0", "-map", "1", "-c", "copy", path]
+    for arguments in (source, both):
+        subprocess.run(["ffmpeg", "-v", "error", *arguments], check=True)
+    return path
+
+
+def test_videos_of_live_photos(tmp_path):
+    first = live_photo_video(tmp_path / "a.mov", 1)
+    tags = media_hash._run_exiftool([first])[str(first)]
+    durations = [tags[f"Track{number}:MediaDuration"] for number in (1, 2)]
+    assert durations == [0.4, "0.00166666666666667"], "the test proves nothing"
+    copy = copy_with_details(first, tmp_path / "copy.mov")
+    other = live_photo_video(tmp_path / "other/a.mov", 2)
+    a, b, c = hashes(first, copy, other)
+    assert a == b != c
+    assert None not in (a, c)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(2, "2"), (2.04, "2.0"), ("0.00166666666666667", "0.0"), ("undef", '"undef"')],
+)
+def test_lengths(value, expected):
+    """As JSON, which is what is hashed. 2 and 2.0 are different there."""
+    assert json.dumps(media_hash._round(value)) == expected

@@ -285,7 +285,7 @@ def _describe_format(
         if group.startswith(("IFD", "SubIFD")) and not is_tiff:
             continue
         # Copies can differ in the last digits
-        found[key] = round(value, 1) if name == "MediaDuration" else value
+        found[key] = _round(value) if name == "MediaDuration" else value
     if is_tiff:
         pages = {key.partition(":")[0] for key in found if key.startswith("IFD")}
         if tags.get("IFD0:PhotometricInterpretation") == 3 or (
@@ -298,6 +298,17 @@ def _describe_format(
             return None
         found["attached"] = attached
     return found
+
+
+def _round(value: Any) -> Any:
+    # ExifTool gives numbers with many digits as text, such as the length of the track
+    # that marks the still picture in the video of a Live Photo
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return value
+    return round(value, 1)  # Whole numbers stay whole, as in the hashes so far
 
 
 def describe_jpeg(path: Path) -> Dict[str, Any]:
