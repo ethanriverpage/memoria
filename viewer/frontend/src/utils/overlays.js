@@ -5,20 +5,17 @@
  * undefined as long as nothing is chosen.
  */
 
-/** Choose an overlay for a video. It is taken from the video that had it before. */
+/** Choose an overlay for a video. Others can have it too, such as a copy of the video. */
 export function chooseOverlay(chosen, video, overlay) {
-  return chosen.map((current, i) => {
-    if (i === video) return overlay;
-    return overlay !== null && current === overlay ? undefined : current;
-  });
+  return chosen.map((current, i) => (i === video ? overlay : current));
 }
 
 /**
- * What to save, or null if something is still to be chosen. Videos have no overlay once all
- * overlays are used.
+ * What to save, or null if something is still to be chosen. Once all overlays are used, the
+ * other videos have none unless one is chosen for them.
  */
 export function getMatches(chosen, overlayCount) {
-  const used = chosen.filter((overlay) => Number.isInteger(overlay)).length;
+  const used = new Set(chosen.filter((overlay) => Number.isInteger(overlay))).size;
   if (used < overlayCount && chosen.includes(undefined)) return null;
   return chosen.map((overlay) => overlay ?? null);
 }

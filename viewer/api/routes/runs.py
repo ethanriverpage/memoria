@@ -197,10 +197,14 @@ def get_overlay_video(
 
 @router.get("/{run_id}/overlays/{case_id}/overlays/{number}")
 def get_overlay_picture(
-    run_id: RunOrOlder, case_id: CaseId, number: Position, manager: Manager
+    run_id: RunOrOlder,
+    case_id: CaseId,
+    number: Position,
+    manager: Manager,
+    cropped: bool = False,
 ) -> Response:
-    """Return an overlay of a case as a PNG."""
-    picture = manager.overlay_picture(run_id, case_id, number)
+    """Return an overlay of a case as a PNG. cropped leaves out what is transparent."""
+    picture = manager.overlay_picture(run_id, case_id, number, cropped)
     return Response(
         picture,
         media_type="image/png",

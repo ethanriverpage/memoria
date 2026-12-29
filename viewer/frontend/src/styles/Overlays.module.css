@@ -73,27 +73,26 @@
   text-align: center;
 }
 
+/* One below the other, as most overlays are a line of text */
 .options {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
+  display: grid;
+  gap: 10px;
   margin-top: 16px;
+  padding: 0 4px;
 }
 
 .option {
   position: relative;
   display: grid;
   place-items: center;
-  width: 56px;
-  aspect-ratio: 9 / 16;
+  min-height: 34px;
   border-radius: var(--radius-sm);
   background: var(--fill);
   color: var(--text-secondary);
   font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--fast) var(--ease-out), opacity var(--fast) var(--ease-out);
+  transition: background-color var(--fast) var(--ease-out);
 }
 
 .option:hover {
@@ -101,21 +100,18 @@
   color: var(--text);
 }
 
-/* Most overlays are white text */
+/* Both white and black overlays can be seen on it */
 .option:has(img) {
-  background: var(--stage);
+  background: oklch(0.5 0 0);
 }
 
 .option img {
+  display: block;
   width: 100%;
-  height: 100%;
+  min-height: 34px;
+  max-height: 90px;
   border-radius: inherit;
   object-fit: contain;
-}
-
-/* On another video */
-.used:not(:hover) {
-  opacity: 0.4;
 }
 
 .option:has(input:checked) {
@@ -160,13 +156,12 @@
   .choice {
     flex-basis: calc(50% - 6px);
   }
+}
 
-  .options {
-    gap: 8px;
-  }
-
-  /* Two overlays and None fit in a row */
-  .option {
-    width: 40px;
+/* Comfortable targets for fingers */
+@media (pointer: coarse) {
+  .option,
+  .option img {
+    min-height: 40px;
   }
 }

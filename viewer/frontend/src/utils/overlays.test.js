@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chooseOverlay, describeOrigin, getMatches } from './overlays.js';
 
-test('an overlay belongs to one video', () => {
-  const chosen = chooseOverlay([undefined, undefined], 0, 1);
-  assert.deepEqual(chosen, [1, undefined]);
-  assert.deepEqual(chooseOverlay(chosen, 1, 1), [undefined, 1]);
+test('several videos can have the same overlay', () => {
+  const chosen = chooseOverlay([undefined, undefined], 0, 0);
+  assert.deepEqual(chosen, [0, undefined]);
+  assert.deepEqual(getMatches(chosen, 1), [0, null]);
+  assert.deepEqual(chooseOverlay(chosen, 1, 0), [0, 0]);
+  assert.deepEqual(getMatches([0, 0], 1), [0, 0]);
+  assert.deepEqual(getMatches([0, 0], 2), [0, 0]);
+  assert.equal(getMatches([0, 0, undefined], 2), null);
   assert.deepEqual(chooseOverlay([null, undefined], 1, null), [null, null]);
 });
 

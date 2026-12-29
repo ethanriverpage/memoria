@@ -17,7 +17,11 @@ from common.files.naming import FilenameGenerator
 from common.files.timestamps import update_file_timestamps
 from common.files.types import MediaType, get_media_type
 from common.files.written import Source, WrittenFiles, same_source
-from common.media.overlay import OverlayProcessingError
+from common.media.overlay import (
+    OverlayProcessingError,
+    find_visible_part,
+    open_overlay_image,
+)
 from common.text.parse import parse_timestamp_flexible
 from processors.snapchat_messages.processor import embed_video_overlay
 
@@ -39,7 +43,7 @@ class OverlayCase(NamedTuple):
         username: Whose export it is.
         messages: The message in each chat.
         videos: The videos that are still there.
-        overlays: The overlays that are still there.
+        overlays: The overlays that are still there and show something.
         contexts: For each video, all messages it was sent with.
     """
 
@@ -73,6 +77,7 @@ def apply_matches(case: OverlayCase, chosen: Sequence[Optional[int]]) -> List[Pa
     Args:
         case: From find_cases().
         chosen: For each video, the position of its overlay, or None if it has none.
+            Several videos can have the same one, such as two copies of a video.
 
     Returns:
         The new files.
@@ -196,6 +201,7 @@ def _read_case(folder: Path) -> Optional[OverlayCase]:
             path
             for item in info["overlays"]
             if (path := _file_in(folder / "overlays", item["filename"]))
+            and not _is_blank(path)
         ]
         username = str(info["export_username"])
         if username == "unknown" and folder.parents[2].name == "messages":
@@ -222,6 +228,15 @@ def _file_in(folder: Path, name: str) -> Optional[Path]:
     path = folder / name
     is_inside = Path(name).name == name and not path.is_symlink()
     return path if is_inside and path.is_file() else None
+
+
+def _is_blank(overlay: Path) -> bool:
+    """Whether an overlay is only transparent, as some in the exports are."""
+    try:
+        with open_overlay_image(overlay) as image:
+            return find_visible_part(image) is None
+    except Exception:  # Damaged in some way. Not for this function to decide
+        return False
 
 
 def _merge(cases: List[OverlayCase]) -> OverlayCase:

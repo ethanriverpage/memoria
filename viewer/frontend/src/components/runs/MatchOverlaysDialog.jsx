@@ -11,7 +11,7 @@ const prefersStillness = () => window.matchMedia('(prefers-reduced-motion: reduc
 const range = (count) => Array.from({ length: count }, (_, i) => i);
 
 /** A video with the chosen overlay on it, above the overlays to choose from. */
-function VideoChoice({ label, videoUrl, overlayUrls, value, isUsed, onChange }) {
+function VideoChoice({ label, videoUrl, overlayUrls, value, onChange }) {
   const name = useId();
   // 'loading', 'ready' or 'failed'
   const [state, setState] = useState('loading');
@@ -46,17 +46,14 @@ function VideoChoice({ label, videoUrl, overlayUrls, value, isUsed, onChange }) 
         {[...overlayUrls, null].map((url, i) => {
           const option = url === null ? null : i;
           return (
-            <label
-              key={i}
-              className={`${styles.option} ${isUsed(option) ? styles.used : ''}`}
-            >
+            <label key={i} className={styles.option}>
               <input
                 type="radio"
                 name={name}
                 checked={value === option}
                 onChange={() => onChange(option)}
               />
-              {url === null ? 'None' : <img src={url} alt={`Overlay ${i + 1}`} />}
+              {url === null ? 'None' : <img src={`${url}?cropped=true`} alt={`Overlay ${i + 1}`} />}
             </label>
           );
         })}
@@ -83,8 +80,6 @@ function CaseMatcher({ runId, item, chosen, matches, onChoose }) {
             videoUrl={getOverlayFileUrl(runId, item.id, 'videos', video)}
             overlayUrls={overlayUrls}
             value={(matches || chosen)[video]}
-            isUsed={(overlay) => overlay !== null && chosen[video] !== overlay
-              && chosen.includes(overlay)}
             onChange={(overlay) => onChoose(chooseOverlay(chosen, video, overlay))}
           />
         ))}

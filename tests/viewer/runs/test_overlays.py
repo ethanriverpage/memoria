@@ -75,7 +75,10 @@ def test_from_the_list_to_the_new_video(client, folders, run):
     for number in (0, 1):  # One of them is in Snapchat's own container
         picture = client.get(f"{url}/overlays/{number}")
         assert picture.headers["content-type"] == "image/png"
-        assert Image.open(io.BytesIO(picture.content)).mode == "RGBA"
+        image = Image.open(io.BytesIO(picture.content))
+        assert (image.mode, image.size) == ("RGBA", (180, 320))
+        cropped = client.get(f"{url}/overlays/{number}?cropped=true")
+        assert Image.open(io.BytesIO(cropped.content)).size == (180, 41)
 
     assert client.post(url, json={"overlays": [1, 0]}).json() == {"saved": True}
     assert cases_of(client, run) == [second, third]
@@ -85,7 +88,7 @@ def test_from_the_list_to_the_new_video(client, folders, run):
 
 
 @pytest.mark.parametrize(
-    "chosen", [[0], [0, 0], [0, 2], [0, -1], [0, "1"], [0, True], [0, 1, None], "0"]
+    "chosen", [[0], [0, 2], [0, -1], [0, "1"], [0, True], [0, 1, None], "0"]
 )
 def test_refuses_what_does_not_fit(client, run, chosen):
     before = cases_of(client, run)
@@ -214,3 +217,11 @@ def test_without_older_output(client):
 def test_older_output_on_a_missing_drive(make_client, make_manager, tmp_path):  # noqa: F811
     client = make_client(make_manager(older_output=tmp_path / "gone"))
     assert client.get("/api/runs/older/overlays").json() == {"cases": []}
+
+
+def test_one_overlay_on_both_videos(client, folders, run):
+    case = cases_of(client, run)[1]
+    url = f"/api/runs/{run['id']}/overlays/{case['id']}"
+    assert client.post(url, json={"overlays": [0, 0]}).json() == {"saved": True}
+    made = (folders.output / run["output"]).rglob("snap-*20240402*")
+    assert [p.suffix for p in made] == [".mkv", ".mkv"]
