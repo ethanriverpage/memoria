@@ -6,11 +6,12 @@ This guide covers processing Discord data exports, including downloading attachm
 
 1. [Overview](#overview)
 2. [Downloading Your Discord Data](#downloading-your-discord-data)
-3. [Export Structure](#export-structure)
-4. [Processing Your Export](#processing-your-export)
-5. [Embedded Metadata](#embedded-metadata)
-6. [Attachment Downloads](#attachment-downloads)
-7. [Troubleshooting](#troubleshooting)
+3. [Both Sides of a Chat](#both-sides-of-a-chat)
+4. [Export Structure](#export-structure)
+5. [Processing Your Export](#processing-your-export)
+6. [Embedded Metadata](#embedded-metadata)
+7. [Attachment Downloads](#attachment-downloads)
+8. [Troubleshooting](#troubleshooting)
 
 ## Overview
 
@@ -79,6 +80,35 @@ discord-johndoe-20251215/
 **Note**: Use your Discord username (not display name) and the date you downloaded the export.
 
 [The web interface](Web-Runs#what-the-viewer-shows) imports messages from the same folder. Only those that you sent, as the export has no others, and without their attachments, as it has only links to them.
+
+---
+
+## Both Sides of a Chat
+
+[The web interface](Web-Runs#what-the-viewer-shows) also reads the JSON files of [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter), a separate tool that saves whole chats, with what others wrote.
+
+> **This can cost you your account:**
+>
+> Discord [forbids](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots) using the tool with the token of your own account, and can close accounts for it. A bot is allowed, but can only read servers that it was added to, not your direct messages. The token gives full access to your account, so never share it. Memoria doesn't need it.
+
+1. Export the chats with **JSON** as the format. Turn on **Download assets** (`--media`) to get photos and other files too. Otherwise there are only links, and attachments are shown as missing.
+2. Put everything into one folder, including the folders with a name that ends in `_Files`:
+
+```
+discord-username-YYYYMMDD/
+├── Direct Messages - Blake [123].json
+├── Direct Messages - Blake [123].json_Files/
+└── Club - general [456].json
+```
+
+3. Use your Discord username (not display name) in the name of the folder. The files don't say whose they are, so this is how your own messages are recognized.
+4. Add the export on the site.
+
+- Chats in several parts, and later exports of the same chat, are put together. Nothing is added twice.
+- It works with a data package from Discord as well. Photos that the package only had links to are shown once an export has the files. Messages that are already there keep the text of the package.
+- Reactions are shown at the time of the message, as the files don't have their own.
+- What a message replies to isn't shown.
+- Only the web interface reads these files. `memoria.py` and runs, which send photos to Immich, need the data package.
 
 ---
 

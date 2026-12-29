@@ -50,7 +50,7 @@ Adding an export lets you browse and search it on the site. It reads the exports
 | Google Voice | Text messages, but not calls and voicemails | Attachments |
 | Instagram | Direct messages | Attachments, and posts, reels, stories and profile photos |
 | Snapchat | Chats | Attachments, and Memories. Their overlays only if they were [processed](#processed-photos-and-videos) |
-| Discord | Only those that you sent, as Discord exports no others | Nothing, as the export has only links to attachments |
+| Discord | Only those that you sent, as Discord exports no others. All with [DiscordChatExporter](Discord-Export#both-sides-of-a-chat) | Nothing, as the export has only links to attachments. Attachments with DiscordChatExporter |
 | Google Photos | | Everything, with its albums |
 
 - One folder can have several of these, such as one from Google. They are added together.

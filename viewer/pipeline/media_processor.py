@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from common.files.letter_case import find_file
-from viewer.db import Attachment, get_connection
+from viewer.db import Attachment, get_connection, get_transaction
 from viewer.db.enums import Platform
 from viewer.processors.types import AttachmentRef
 
@@ -112,6 +112,34 @@ class MediaProcessor:
         if found:
             logger.info("Found %d attachments that were missing", found)
         return found
+
+    def fill_missing(self, message_id: str, refs: list[AttachmentRef]) -> None:
+        """Use the files of another export for a message that was imported without them.
+
+        Files are matched by name. Several can have the same one, so also by position.
+        """
+        if not any(ref.exists() for ref in refs):
+            return
+        files: dict[str, list[AttachmentRef]] = {}
+        for ref in refs:
+            files.setdefault(ref.original_filename, []).append(ref)
+        with get_transaction() as conn:
+            rows = conn.execute(
+                "SELECT id, original_filename, is_missing FROM attachments"
+                " WHERE message_id = ? ORDER BY rowid",
+                (message_id,),
+            ).fetchall()
+            for row in rows:
+                same_name = files.get(row["original_filename"])
+                ref = same_name.pop(0) if same_name else None
+                if ref is None or not row["is_missing"] or not ref.exists():
+                    continue
+                path = ref.source_path.absolute()
+                conn.execute(
+                    "UPDATE attachments SET source_path = ?, size_bytes = ?,"
+                    " checksum = ?, is_missing = FALSE WHERE id = ?",
+                    (str(path), path.stat().st_size, self.checksum(path), row["id"]),
+                )
 
     def checksum(self, path: Path) -> str:
         """

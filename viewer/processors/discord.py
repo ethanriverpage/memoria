@@ -1,4 +1,4 @@
-"""Discord processor for data packages."""
+"""Discord processor for data packages and files of DiscordChatExporter."""
 
 import json
 import logging
@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlparse
 
 from common.detection import detect_from_dirname
 from viewer.db.enums import MessageType, Platform
+from . import discord_chat_exporter
 from .base import BaseProcessor, parse_utc
 from .types import (
     AttachmentRef,
@@ -41,6 +42,8 @@ class DiscordProcessor(BaseProcessor):
     
     The package has links to attachments instead of the files. They expire, and this
     never opens them: attachments are listed as missing.
+    
+    Instead of that, or as well, the folder can have JSON files of DiscordChatExporter.
     """
     
     @property
@@ -48,15 +51,19 @@ class DiscordProcessor(BaseProcessor):
         return "Discord"
     
     def detect(self, path: Path) -> tuple[bool, float]:
-        """Detect a Discord package."""
+        """Detect a Discord package, or files of DiscordChatExporter."""
         messages_dir = path / "Messages"
         if (messages_dir / "index.json").is_file() and self._channels(path):
+            return True, 1.0
+        if discord_chat_exporter.find_files(path):
             return True, 1.0
         return False, 0.0
     
     def estimate_count(self, path: Path) -> int:
         """Count the messages."""
-        return sum(len(self._load_messages(folder)) for folder in self._channels(path))
+        return discord_chat_exporter.count_messages(path) + sum(
+            len(self._load_messages(folder)) for folder in self._channels(path)
+        )
     
     def get_me_identity(self, path: Path) -> MeIdentity | None:
         """Get the owner from user.json, or from the name of the folder."""
@@ -73,8 +80,14 @@ class DiscordProcessor(BaseProcessor):
     def extract(
         self, path: Path
     ) -> Iterator[Union[NormalizedConversation, NormalizedMessage]]:
-        """Extract from a Discord package."""
+        """Extract from a Discord package, or from files of DiscordChatExporter."""
         me = self.get_me_identity(path)
+        # First, as the messages that are in both are more complete there
+        if discord_chat_exporter.find_files(path):
+            yield from discord_chat_exporter.DiscordChatExporterReader(
+                path, me, self._normalize_username
+            ).extract()
+        
         owner_id = str(self._load(path / "Account" / "user.json", dict).get("id") or "")
         names = self._load(path / "Messages" / "index.json", dict)
         
