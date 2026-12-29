@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import { cancelCheck, startCheck } from '../../services/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { cancelCheck, getCheckFiles, startCheck } from '../../services/api';
 import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed } from '../../utils/format';
 import {
-  describeCheck, isActive, listCheckDetails, OUTPUT_GONE,
+  describeCheck, getCheckKind, isActive, listCheckDetails, OUTPUT_GONE,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
 import ProgressCard from '../ui/ProgressCard';
+import FilesDialog from './FilesDialog';
 import { StatusIcon } from './RunStatus';
 import styles from '../../styles/Runs.module.css';
 
@@ -44,10 +45,11 @@ function describeEnd({ state, counts }) {
 }
 
 /** A result with its time, such as "All 1,200 files are in Immich". */
-function CheckRow({ check, earlier = false }) {
+function CheckRow({ check, earlier = false, onClick }) {
   const { title, ...status } = describeCheck(check);
   return (
     <Row
+      onClick={onClick}
       leading={<StatusIcon status={status} />}
       label={earlier ? `Before that: ${title}` : title}
       detail={
@@ -68,6 +70,10 @@ function CheckRow({ check, earlier = false }) {
 function ArchiveCheck({ run, refresh }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [files, setFiles] = useState(null); // Those that are listed: {title, kind}
+  const fetchFiles = useCallback(
+    (page) => getCheckFiles(run.id, files?.kind, page), [run.id, files?.kind]
+  );
   const sectionRef = useRef(null);
   const actedRef = useRef(false);
 
@@ -100,6 +106,10 @@ function ArchiveCheck({ run, refresh }) {
 
   const shown = active ? earlier : check;
   const details = shown?.counts ? listCheckDetails(shown.counts) : [];
+  const list = (item, title, kind) => (
+    item.has_files && kind ? () => setFiles({ title, kind }) : undefined
+  );
+  const listMain = (item) => list(item, describeCheck(item).title, getCheckKind(item));
   let footer = null;
   if (isUploading) footer = 'Checked again after the upload';
   // Otherwise the header already says so
@@ -126,14 +136,24 @@ function ArchiveCheck({ run, refresh }) {
           {!shown && (
             <Row label="Not checked yet" />
           )}
-          {shown && <CheckRow check={shown} />}
-          {details.map(({ label, count }) => (
-            <Row key={label} label={label} value={count.toLocaleString()} />
+          {shown && <CheckRow check={shown} onClick={listMain(shown)} />}
+          {details.map(({ label, kind, count }) => (
+            <Row
+              key={label}
+              label={label}
+              value={count.toLocaleString()}
+              onClick={list(shown, label, kind)}
+            />
           ))}
-          {!active && earlier && !check.counts && <CheckRow check={earlier} earlier />}
+          {!active && earlier && !check.counts && (
+            <CheckRow check={earlier} earlier onClick={listMain(earlier)} />
+          )}
         </Group>
       )}
       {error && <Notice tone="error">{error}</Notice>}
+      {files && (
+        <FilesDialog title={files.title} fetchFiles={fetchFiles} onClose={() => setFiles(null)} />
+      )}
     </div>
   );
 }

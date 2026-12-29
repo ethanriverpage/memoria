@@ -323,12 +323,18 @@ export function describeCheck({ state, status, reason, counts }) {
   };
 }
 
-/** What a check found besides its main result. */
+/** The files that the main result of a check is about, if any: missing or unreadable. */
+export function getCheckKind({ status, counts }) {
+  if (status === 'missing') return 'missing';
+  return status === 'unchecked' && counts?.unreadable ? 'unreadable' : null;
+}
+
+/** What a check found besides its main result. Files with a kind can be listed. */
 export function listCheckDetails(counts) {
   return [
     { label: "In Immich's trash", count: counts.in_trash },
-    { label: "Couldn't be read", count: counts.missing ? counts.unreadable : 0 },
-    { label: 'Not in the album', count: counts.not_in_album },
+    { label: "Couldn't be read", kind: 'unreadable', count: counts.missing ? counts.unreadable : 0 },
+    { label: 'Not in the album', kind: 'not_in_album', count: counts.not_in_album },
     { label: 'Album not checked', count: counts.album_unknown },
     { label: "Of a type that Immich doesn't take", count: counts.unsupported },
   ].filter(({ count }) => count > 0);
@@ -404,11 +410,30 @@ export function describeActivity(run) {
   return { title: 'Preparing', announcement: 'Preparing' };
 }
 
+/** Paths by folder: [{folder, files: [{name, count}]}]. The folder is '' if it isn't known. */
+export function groupFiles(paths) {
+  const folders = new Map();
+  for (const path of paths) {
+    const end = path.lastIndexOf('/');
+    const folder = path.slice(0, Math.max(end, 0));
+    const name = path.slice(end + 1);
+    if (!folders.has(folder)) folders.set(folder, new Map());
+    const names = folders.get(folder);
+    names.set(name, (names.get(name) || 0) + 1);
+  }
+  return [...folders].map(([folder, names]) => ({
+    folder,
+    files: [...names].map(([name, count]) => ({ name, count })),
+  }));
+}
+
 /** Add up problems with the same reason, most frequent first. */
 export function groupProblems(problems) {
   const groups = new Map();
-  for (const { reason, count, processors } of problems) {
-    const group = groups.get(reason) || { reason, count: 0, processors: [] };
+  for (const { kind, reason, count, processors } of problems) {
+    const group = groups.get(reason) || { reason, count: 0, processors: [], hasFiles: false };
+    // The others are about a whole export
+    group.hasFiles ||= kind !== 'failed_export';
     group.count += count;
     group.processors = [...new Set([...group.processors, ...processors])];
     groups.set(reason, group);

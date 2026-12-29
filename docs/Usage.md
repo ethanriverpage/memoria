@@ -173,7 +173,7 @@ Find out which files of processed output are in Immich already, so that later up
 See [Skip What Immich Already Has](Immich-Upload#skip-what-immich-already-has) for details.
 
 **`--check-uploaded PROCESSED_DIR`**
-Check that every file of processed output, or of a folder of them, is in Immich. Changes nothing. The exit code is 0 only if nothing is missing and everything could be checked. Add `-v` to list the missing files.
+Check that every file of processed output, or of a folder of them, is in Immich. Changes nothing. The exit code is 0 only if nothing is missing and everything could be checked. Add `-v` to list the missing files, or `--check-names FILE` to write the names of all files that are missing, couldn't be checked or are not in their album to a JSON file.
 
 See [Checking That Everything Arrived](Immich-Upload#checking-that-everything-arrived) for details.
 

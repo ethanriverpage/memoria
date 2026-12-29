@@ -5,6 +5,7 @@ the site stops. The site follows it through its events file and its processes, a
 finds both again after a restart.
 """
 
+import json
 import logging
 import os
 import shutil
@@ -18,7 +19,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 from common.config.env import read_dotenv_file
 from common.runs.options import RUN_ID_VARIABLE, new_run_id
@@ -32,9 +33,14 @@ from viewer.runs import import_step
 from viewer.runs import store as states
 from viewer.runs.errors import RunError
 from viewer.runs.exports import ExportError, ExportFolder
+from viewer.runs.log import find_log, read_log
 from viewer.runs.messages import MessageExport, MessageFolder, count_added
 from viewer.runs.overlays import OverlayMatcher
-from viewer.runs.problems import count_set_aside, summarize_problems
+from viewer.runs.problems import (
+    count_set_aside,
+    list_problem_files,
+    summarize_problems,
+)
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
 from viewer.runs.store import Check, Run, RunStore, format_time, now
@@ -50,7 +56,8 @@ MATCHED_WAIT_SECONDS = 60.0
 
 # What to tell the user about each reason
 MESSAGES = {
-    "did_not_start": "Run the export from the command line to see why.",
+    "did_not_start": "memoria couldn't start. Check that its packages are installed, "
+    "and restart the site.",
     "stopped_unexpectedly": "Try again, or check the free memory and disk space.",
     "site_was_stopped": "The site stopped during the run. Start it again.",
     "stopped_from_outside": "The run was stopped from outside the site.",
@@ -61,7 +68,7 @@ MESSAGES = {
     "exports_failed": "Check that the export is complete and not damaged.",
     "input_not_found": "The export is no longer in the exports folder.",
     "input_not_a_folder": "The export is not a folder.",
-    "unexpected_error": "Run the export from the command line to see the details.",
+    "unexpected_error": "An unexpected error stopped it. The log says where.",
     "processing_off": "Processing was turned off before it started.",
 }
 
@@ -91,7 +98,7 @@ CHECK_MESSAGES = {
     "site_was_stopped": "The site was not running.",
     "stopped_from_outside": "The check was stopped from outside the site.",
     "stopped_unexpectedly": "The check stopped unexpectedly.",
-    "unexpected_error": "Use --check-uploaded on the command line to see the details.",
+    "unexpected_error": "An unexpected error stopped the check. Try again.",
 }
 
 _CHECK_COUNTS = (
@@ -152,6 +159,7 @@ class RunManager:
         detached: bool = True,
         older_output: Optional[Path] = None,
         matched_wait_seconds: float = MATCHED_WAIT_SECONDS,
+        show_names: bool = False,
     ):
         """Prepare the manager. Nothing runs before start().
 
@@ -170,11 +178,14 @@ class RunManager:
             older_output: Folder with output of the command line, for its overlays.
             matched_wait_seconds: How long to wait for more videos with new overlays
                 before they are uploaded.
+            show_names: Whether names of files and logs can be asked for. Only for sites
+                with a password.
         """
         assert processing_off or (exports and output)
         self.exports = ExportFolder(exports) if exports else None
         self.messages = messages
         self.processing_off = processing_off
+        self._show_names = show_names
         self._detached = detached
         self._data = data
         self._folder = data / "runs"
@@ -663,6 +674,8 @@ class RunManager:
             else:
                 result["later_upload"] = None
         result["upload_again"] = self._upload_again(run)
+        result["shows_files"] = self._show_names
+        result["has_log"] = self._show_names and self._find_log(run) is not None
         return result
 
     def cancel(self, id: str) -> Dict[str, Any]:
@@ -706,6 +719,64 @@ class RunManager:
             run = self._find(id)
         output = self._output_of(run)
         return summarize_problems(output) if output else []
+
+    def problem_files(self, id: str, reason: str) -> Tuple[List[str], int]:
+        """Return the names of the files with a problem, and how many have no name.
+
+        Raises:
+            RunError: If the site has no password. This goes for all names.
+        """
+        self._require_names()
+        with self._lock:
+            run = self._find(id)
+        output = self._output_of(run)
+        return list_problem_files(output, reason) if output else ([], 0)
+
+    def check_files(self, id: str, kind: str) -> List[str]:
+        """Return the files that the last check with a result didn't find.
+
+        Args:
+            id: The run.
+            kind: missing, unreadable or not_in_album.
+        """
+        self._require_names()
+        with self._lock:
+            run = self._find(id)
+            check = self._db.last_check(run.upload_of or run.id, with_counts=True)
+            return self._db.check_files(check.id).get(kind, []) if check else []
+
+    def log(self, id: str) -> Iterator[str]:
+        """Return the lines of the log of a run, without paths, keys and messages."""
+        self._require_names()
+        with self._lock:
+            run = self._find(id)
+        path = self._find_log(run)
+        if path is None:
+            raise RunError(404, "NO_LOG", "This run has no log.")
+        return read_log(path, self._log_replacements())
+
+    def _find_log(self, run: Run) -> Optional[Path]:
+        return find_log(self._folder / run.id, run.id)
+
+    def _log_replacements(self) -> Dict[str, str]:
+        folders = {
+            Path.home(): "~",
+            self._data: "[data]",
+            self._output: "[output]",
+            self.exports and self.exports.root: "[exports]",
+        }
+        shown = {str(folder): name for folder, name in folders.items() if folder}
+        # It is never logged, but what other programs say could have it
+        shown[self._settings().get("IMMICH_API_KEY") or ""] = "[key]"
+        return shown
+
+    def _require_names(self) -> None:
+        if not self._show_names:
+            raise RunError(
+                403,
+                "LOGIN_OFF",
+                "Names of files and logs are only shown if the site has a password.",
+            )
 
     def overlay_cases(self, id: str) -> List[Dict[str, Any]]:
         """Return the videos in the output of a run whose overlay isn't clear.
@@ -961,6 +1032,7 @@ class RunManager:
             "reason": check.reason,
             "message": CHECK_MESSAGES.get(check.reason or ""),
             "counts": check.counts,
+            "has_files": self._show_names and self._db.has_check_files(check.id),
             "current": self._follow(check).current if is_running else None,
             "waits_for_run": check.state == states.QUEUED
             and any(r.state == states.RUNNING for r in self._db.active()),
@@ -1207,7 +1279,7 @@ class RunManager:
         if self._env_file:
             command += ["--env-file", str(self._env_file)]
         if isinstance(item, Check):
-            return command
+            return [*command, "--check-names", str(self._check_names_file(item))]
         if not item.upload_of:
             command += ["-o", str(output)]
         command.append("-v")
@@ -1235,6 +1307,9 @@ class RunManager:
         """Return the settings that a run gets. They hold the key: keep them inside."""
         from_file = read_dotenv_file(self._env_file) if self._env_file else {}
         return {**from_file, **os.environ}
+
+    def _check_names_file(self, check: Check) -> Path:
+        return self._folder / check.id / "names.json"
 
     def _events_file(self, run: Union[Run, Check]) -> Path:
         return self._folder / run.id / "events.jsonl"
@@ -1398,10 +1473,21 @@ class RunManager:
             status=event.get("status"),
             counts=counts or None,
         )
+        if counts:
+            self._keep_check_files(check, event["output"])
         if check.state == states.RUNNING:
             self._forget()
         # The log can have names of files, and nothing in there is needed again
         shutil.rmtree(self._folder / check.id, ignore_errors=True)
+
+    def _keep_check_files(self, check: Check, output: str) -> None:
+        """Store the names from a check, as its folder is deleted."""
+        try:
+            names = json.loads(self._check_names_file(check).read_text())[output]
+        except (OSError, ValueError, KeyError):
+            logger.warning("The names from a check can't be read")
+            return
+        self._db.set_check_files(check, names)
 
     def _members(self, run: Union[Run, Check]) -> List[Process]:
         """List the live processes of a run, and only those."""

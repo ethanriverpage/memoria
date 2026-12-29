@@ -37,6 +37,8 @@ class RunOptions:
         upload_only: Processed output to upload, without processing anything.
         remember_uploaded: Processed output to compare with Immich, without uploading.
         check_uploaded: Processed output to look up in Immich, without changing anything.
+        check_names: With check_uploaded, file that gets the names of the files that
+            are missing, unreadable or not in their album.
         find_copies: Processed output whose extra copies in Immich should be found.
         move_to_trash: With find_copies, the number of copies to move to the trash.
         output: Base output folder.
@@ -59,6 +61,7 @@ class RunOptions:
     upload_only: Optional[str] = None
     remember_uploaded: Optional[str] = None
     check_uploaded: Optional[str] = None
+    check_names: Optional[str] = None
     find_copies: Optional[str] = None
     move_to_trash: Optional[int] = None
     output: Optional[str] = None

@@ -70,7 +70,13 @@ You can import a moved export again, which adds only messages that are not there
 - Cancelling stops the whole run. What it made so far is kept, but it is incomplete. Processing and uploading are forced to stop after 15 seconds. Messages that were already added stay, and are made ready to browse first, which can take a few minutes.
 - Only one job at a time can change the messages. While they are being added, merging, deleting data and similar changes are refused, and `update-paths` too. A run waits until such a job is done.
 - Settings come from the environment and from `.env` in the folder where you start the site, as on the command line. Runs use the same list of earlier uploads as the command line (`UPLOAD_DATABASE_PATH`). The settings include the Immich key, which is never shown, stored or logged. `MEMORIA_PARALLEL` is ignored.
-- What a run did is in `runs.db` and `runs/` in the data folder. The logs there contain file names, so keep the folder private.
+- What a run did is in `runs.db` and `runs/` in the data folder. The logs and the results of checks there contain file names, so keep the folder private.
+
+## Finding out what went wrong
+
+- Click a problem in a run to see its files. Files of the export and of the output are shown with their folder in there, others only with their name.
+- **Log** in the details of a run downloads its log. It names files, conversations and albums. Paths of your folders are shortened, and what could have the text of messages is left out: the output of other programs, and commands with captions. The whole log is in `runs/` in the data folder.
+- Both need a password, so they are off with `--no-login`.
 
 ## States
 
@@ -105,7 +111,7 @@ It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-
 - If files are missing, the lists of runs and exports say so too, such as "Uploaded, 3 missing", and the details start with them, until a later upload of the output is complete. A check without a result changes nothing there.
 - "Couldn't check" means that nothing is known, for example because Immich didn't answer. It never means that files are missing.
 - The check needs the output. If you deleted it, the page keeps the last result, but can't check again.
-- The page shows only numbers. To see which files are missing, use `--check-uploaded` with `-v` on the folder of the output.
+- Click a number to see which files are missing, couldn't be read or are not in their album. The names are kept until the next check with a result. For checks of earlier versions, check the archive again.
 - The output of several exports that were processed together can be checked, but not their albums, and it can't be uploaded again. Neither can partial output. Run the export again then.
 
 `files_missing` in a run says how many files are missing by that rule, and `files_expected` how many should be in Immich. Both are 0 if none are known to be missing. `is_checking` says whether a check is waiting or under way.
@@ -142,7 +148,7 @@ Settings > Captions [writes the names of your contacts into the captions in Immi
 
 `messages` in a run is `null` if it adds none. Otherwise it has the `state`, a `reason` and `error` if it failed, what it is doing now in `current`, and the numbers `added`, `skipped` (they were there already), `failed`, `contacts_added` and `contacts_updated`. `process` says whether the run processes.
 
-All of it needs the login, unless the site runs with `--no-login`. Errors have a `code` and a `message` in `detail.error`.
+All of it needs the login, unless the site runs with `--no-login`. Names of files and logs are never available then (`LOGIN_OFF`), and `shows_files` and `has_log` in a run are `false`. Errors have a `code` and a `message` in `detail.error`.
 
 | Request | What it does |
 |---------|--------------|
@@ -157,6 +163,9 @@ All of it needs the login, unless the site runs with `--no-login`. Errors have a
 | `POST /api/runs/{id}/check/cancel` | Cancels that check. Returns the run |
 | `GET /api/runs/{id}/events?since=&limit=` | [Events](Run-Events) after a position. Continue with `next` until `finished` |
 | `GET /api/runs/{id}/problems` | Number of problems for each reason |
+| `GET /api/runs/{id}/problems/files?reason=&limit=&offset=` | Names of the files with one of these reasons. `unnamed` is the number of files whose name isn't known |
+| `GET /api/runs/{id}/check/files?kind=&limit=&offset=` | Names of files from the last check with a result. The kind is `missing`, `unreadable` or `not_in_album`. `has_files` in a check says whether they are known |
+| `GET /api/runs/{id}/log` | The log as text, without the text of messages |
 | `GET /api/runs/{id}/overlays` | Snapchat messages whose overlays aren't clear, with the number of videos and overlays of each |
 | `GET /api/runs/{id}/overlays/{case}/videos/{n}` | A video of a message, counted from 0. `overlays/{n}` is an overlay as PNG, and `?cropped=true` leaves out the transparent part around it |
 | `POST /api/runs/{id}/overlays/{case}` | Adds the overlays: `{"overlays": [1, null]}` has the overlay of each video, or `null`. Answers when the videos are written. `upload` is the run that uploads them, or `null` |
