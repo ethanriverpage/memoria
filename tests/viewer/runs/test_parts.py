@@ -293,6 +293,14 @@ class TestProblems:
         assert len(reasons) > 15
         assert [r for r in reasons if describe_reason(r) == OTHER] == []
 
+    def test_videos_that_cannot_be_read_have_a_text_of_their_own(self):
+        reasons = (
+            "Media file not referenced in iMessage database",
+            "Unreadable video not referenced in iMessage database",
+        )
+        texts = {describe_reason(reason) for reason in reasons}
+        assert len(texts) == 2 and OTHER not in texts
+
 
 def test_environment_of_this_process_is_never_a_run(monkeypatch):
     monkeypatch.setitem(os.environ, "MEMORIA_RUN_ID", RUN)

@@ -40,7 +40,12 @@ class BannedFilesFilter:
     # These should still be copied/kept, but metadata embedding should be skipped.
     EXIFTOOL_WRITE_UNSUPPORTED_EXTENSIONS = [
         ".mp3",
+        ".wav",
+        ".aac",
+        ".caf",
         ".webm",
+        ".mkv",
+        ".avi",
         ".bmp",
     ]
 

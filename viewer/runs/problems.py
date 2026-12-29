@@ -30,6 +30,8 @@ REASONS = {
     "export",
     "Media ID ": "The media file is not in the export",
     "Media file not referenced in iMessage database": "No message refers to this file",
+    "Unreadable video not referenced": "The video can't be read, and no message "
+    "refers to it",
     "Not matched to any message": "No message refers to this file",
     "No matching entry in metadata.json": "No details were found for this file",
     "No matching metadata found": "No details were found for this file",
