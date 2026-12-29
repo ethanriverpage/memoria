@@ -9,7 +9,7 @@
 
 - `--run-exports` is a folder with one folder per export. Hidden folders, and links to places outside it, are not shown.
 - `--run-output` is an existing, separate folder. Every run that processes gets its own folder in it, named after the time it was asked for.
-- `--older-output` is optional: a folder with output that you made on the command line. Its [unclear Snapchat overlays](#matching-snapchat-overlays) can then be matched on the page too, which changes the files in it. It needs a password, and has to be separate from the other two.
+- `--older-output` is optional: a folder with output that you made on the command line. Its [unclear Snapchat overlays](#matching-snapchat-overlays) can then be matched on the page too, which changes the files in it. The site also [shows its photos and videos](#processed-photos-and-videos). It needs a password, and has to be separate from the other two.
 
 Processing and uploading need both folders and a password, and work on macOS and Linux. Adding exports to the viewer works without them, see [Messages and contacts](#messages-and-contacts).
 
@@ -34,13 +34,13 @@ It lists every export once, with what the viewer has of it and what happened to 
 
 ## Messages and contacts
 
-Adding an export lets you browse and search it on the site. It uses the exports as you downloaded them, not the output of runs, and never writes to them.
+Adding an export lets you browse and search it on the site. It reads the exports as you downloaded them, and never writes to them.
 
 - It uses the folder from `--exports`, or else the one from `--run-exports`, or else `import` in the data folder. It works without Immich, without `--run-output`, with `--no-login`, and on Windows.
 - Every export is a folder of its own there. Exports that are sorted into folders by platform, such as `imessage/imessage-mac-20251202/`, are found too, but only for the viewer.
 - `contacts.vcf` in an export is added with it, before its messages. One next to the exports is listed separately. If files have different names for the same number, the last one that you add wins. Adding a file again adds nothing twice.
 - If an iMessage database has changes in a `chat.db-wal` file, it is copied into the temporary folder of the system while it is read. Set `TMPDIR` if there is not enough space.
-- Photos and videos stay in the exports, and the site shows them from there. So keep the exports, and tell the site if you move them.
+- Photos and videos are not copied. The site shows the [processed ones](#processed-photos-and-videos) from the output, and all others from the exports. So keep both, and tell the site if you move the exports.
 
 ### What the viewer shows
 
@@ -49,7 +49,7 @@ Adding an export lets you browse and search it on the site. It uses the exports 
 | iMessage, Google Chat | All | Attachments |
 | Google Voice | Text messages, but not calls and voicemails | Attachments |
 | Instagram | Direct messages | Attachments, and posts, reels, stories and profile photos |
-| Snapchat | Chats | Attachments, and Memories, without their overlays |
+| Snapchat | Chats | Attachments, and Memories. Their overlays only if they were [processed](#processed-photos-and-videos) |
 | Discord | Only those that you sent, as Discord exports no others | Nothing, as the export has only links to attachments |
 | Google Photos | | Everything, with its albums |
 
@@ -57,6 +57,16 @@ Adding an export lets you browse and search it on the site. It uses the exports 
 - A photo that is in several albums or exports is shown once, with all of its albums.
 - Exports that you added with an earlier version may have more to show now. The Exports tab then says "more available": add them again, which adds nothing twice.
 - Searching the Media tab for a person only finds what belongs to messages.
+
+### Processed photos and videos
+
+If a photo or video was processed, the site shows that file instead of the one in the export. So you see Snapchat overlays, for example. It doesn't matter whether you process an export before or after you add it.
+
+- It uses the output of all complete runs, and the folder from `--older-output`. If there are several versions, it shows the newest, but prefers one with an overlay.
+- It shows the original if there is no processed file, for example for PDFs, if you deleted the output, or if the output is from a version that didn't record where its files came from. Process the export again in that case.
+- If the same Snapchat video was sent with different overlays, or also without one, nothing says which message had which. The site then shows it without.
+- Browsers can't play the MKV files of videos with overlays, so the site converts them to MP4 the first time you open them. This needs ffmpeg and takes a few seconds. The converted videos are in `playable/` in the data folder, which is kept below 5 GB. You can delete it at any time.
+- Output is looked through when the site starts and after each run. If you change the folder from `--older-output` yourself, restart the site.
 
 ### Moving exports
 
@@ -145,7 +155,8 @@ If a Snapchat message has several videos or overlays, memoria [can't tell which 
 - It works for output of earlier versions as well.
 - Overlays that are completely transparent are left out, as there is nothing to add. If a message has no others, you aren't asked about it.
 - For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is above the list of exports. Don't upload or process that output at the same time, as the site can't know about it. If Immich is configured, the new videos are uploaded, and nothing else from that folder.
-- Processing the same export again starts over with the videos without overlay.
+- The site shows the new videos right away, also in chats.
+- Processing the same export again starts over with the videos without overlay. The site goes on showing the ones that you matched, as long as you keep their output.
 
 ## Contact names in captions
 

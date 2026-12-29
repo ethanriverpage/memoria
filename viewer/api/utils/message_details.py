@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from viewer.contacts.normalizer import get_normalizer
 from viewer.api.utils.http import in_clause
 from viewer.api.utils.media import get_attachment_type
+from viewer.processed import find_processed, media_url, thumbnail_url
 
 
 class AttachmentInfo(BaseModel):
@@ -76,23 +77,26 @@ def fetch_attachments(
     """Fetch attachments by message ID, in the order they were sent."""
     result: Dict[str, List[AttachmentInfo]] = {}
     rows = conn.execute(
-        f"""SELECT id, message_id, original_filename, mime_type, width, height,
-                   size_bytes, is_missing
-            FROM attachments
-            WHERE {in_clause('message_id', message_ids)}
-            ORDER BY rowid""",
+        f"""SELECT a.id, a.message_id, a.original_filename, a.mime_type, a.width,
+                   a.height, a.size_bytes, a.is_missing, a.checksum, m.platform
+            FROM attachments a
+            LEFT JOIN messages m ON m.id = a.message_id
+            WHERE {in_clause('a.message_id', message_ids)}
+            ORDER BY a.rowid""",
         message_ids,
-    )
+    ).fetchall()
+    processed = find_processed(conn, [(r["platform"], r["checksum"]) for r in rows])
     for row in rows:
         mime_type = row["mime_type"] or ""
-        url = None if row["is_missing"] else f"/api/media/attachments/{row['id']}"
+        file = processed.get((row["platform"], row["checksum"]))
+        url = None if row["is_missing"] else media_url(row["id"], file)
         # Thumbnails are generated on demand
         has_thumbnail = url and mime_type.startswith(("image/", "video/"))
         result.setdefault(row["message_id"], []).append(AttachmentInfo(
             id=row["id"],
             type=get_attachment_type(row["mime_type"], row["original_filename"]),
             url=url,
-            thumbnail_url=f"{url}/thumbnail" if has_thumbnail else None,
+            thumbnail_url=thumbnail_url(url) if has_thumbnail else None,
             filename=row["original_filename"],
             mime_type=row["mime_type"],
             width=row["width"],

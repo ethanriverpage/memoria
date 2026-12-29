@@ -267,6 +267,12 @@ class RunStore:
             limit,
         )
 
+    def with_output(self) -> List[Run]:
+        """List the runs that made an output of their own, oldest first."""
+        return self._select(
+            "WHERE output != '' AND upload_of IS NULL ORDER BY number"
+        )
+
     def importing(self) -> List[Run]:
         """List the runs that add messages now or later, in the order they run."""
         return [run for run in self.active() if run.is_importing]

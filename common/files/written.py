@@ -54,7 +54,7 @@ class WrittenFiles:
         self._keys: Dict[Tuple[str, Optional[str]], Optional[str]] = {}
         self._media: Optional[Dict[Path, Optional[str]]] = None
         self._new: Dict[str, str] = {}
-        self._record = _read_record(self.folder)
+        self._record = read_record(self.folder)
         # Names are compared in lowercase, as some file systems do
         self._names: Dict[str, str] = {}
         self._groups: Dict[str, List[str]] = {}
@@ -157,7 +157,7 @@ class WrittenFiles:
 
 def same_source(first: Path, second: Path) -> bool:
     """Return whether two files in one output folder were made from the same source."""
-    record = _read_record(first.parent)
+    record = read_record(first.parent)
     if first.name in record and second.name in record:
         return bool(record[first.name]) and record[first.name] == record[second.name]
     media = _media_hashes([first, second])
@@ -174,7 +174,7 @@ def note_renamed(renamed: Mapping[str, str]) -> None:
     for old, new in renamed.items():
         folders.setdefault(Path(old).parent, {})[Path(old).name] = Path(new).name
     for folder, names in folders.items():
-        record = _read_record(folder)
+        record = read_record(folder)
         _append(folder, {new: record[old] for old, new in names.items() if old in record})
 
 
@@ -204,7 +204,7 @@ def _media_hashes(paths: List[Path]) -> Dict[Path, Optional[str]]:
     return {path: found[path].hash if path in found else None for path in paths}
 
 
-def _read_record(folder: Path) -> Dict[str, str]:
+def read_record(folder: Path) -> Dict[str, str]:
     """Read which source each file came from. Later lines replace earlier ones."""
     try:
         text = (folder / RECORD_NAME).read_text(encoding="utf-8", errors="replace")
