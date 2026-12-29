@@ -18,6 +18,7 @@ import ProgressCard from '../ui/ProgressCard';
 import { ErrorState, ListSkeleton } from '../ui/StateView';
 import ArchiveCheck from './ArchiveCheck';
 import CancelRunDialog from './CancelRunDialog';
+import OverlayMatching from './OverlayMatching';
 import { StatusIcon } from './RunStatus';
 import UploadAgainDialog from './UploadAgainDialog';
 import styles from '../../styles/Runs.module.css';
@@ -333,6 +334,7 @@ function RunDetail({
           <Notice tone="error">The server isn&apos;t responding. Trying again.</Notice>
         )}
         {!active && <ArchiveCheck run={run} refresh={refresh} />}
+        {!active && <OverlayMatching run={run} refresh={refresh} />}
         <MessagesGroup run={run} />
         {!active && <ProblemGroup run={run} />}
         <UploadGroup uploads={run.progress.uploads} />

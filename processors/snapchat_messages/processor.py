@@ -510,6 +510,34 @@ def _update_snapchat_timestamps(file_path: Path, message: dict) -> bool:
     return update_file_timestamps(file_path, date_str)
 
 
+def embed_video_overlay(
+    video: Path,
+    overlay: Path,
+    output: Path,
+    message: dict,
+    export_username: str,
+    original_filename: str,
+) -> bool:
+    """Write a video with its overlay, date and description as a multi-track MKV.
+
+    Returns:
+        Whether it worked. The date of the file is left to the caller.
+
+    Raises:
+        OverlayProcessingError: If the overlay can't be put on the video
+    """
+    # Merged messages have their date in primary_created
+    date = message.get("primary_created", message.get("created"))
+    return create_video_with_overlay(
+        video,
+        overlay,
+        output,
+        {"date": date},
+        description=_build_description(message, export_username),
+        original_filename=original_filename,
+    )
+
+
 def _create_file_worker(args_tuple):
     """Worker function for creating output files with overlays.
 
@@ -560,29 +588,14 @@ def _create_file_worker(args_tuple):
         if overlay_path:
             if is_video:
                 # Video with overlay - create multi-track MKV
-                # Build video metadata for date/GPS embedding
-                if "primary_created" in message:
-                    # Merged message format
-                    video_metadata = {
-                        "date": message["primary_created"],
-                    }
-                else:
-                    # Single message format
-                    video_metadata = {
-                        "date": message.get("created"),
-                    }
-
-                # Build description with full message context (handles merged messages)
-                video_description = _build_description(message, export_username)
-
                 try:
-                    success = create_video_with_overlay(
+                    success = embed_video_overlay(
                         media_path,
                         overlay_path,
                         output_path,
-                        video_metadata,
-                        description=video_description,
-                        original_filename=original_filename,
+                        message,
+                        export_username,
+                        original_filename,
                     )
 
                     if success:
@@ -730,6 +743,32 @@ def _create_file_worker(args_tuple):
             original_filename,
             None,  # No overlay failure context for general errors
         )
+
+
+def _complete_cases(
+    cases: List[dict], filename_index: dict, export_username: str
+) -> None:
+    """Add what is needed to finish the cases later.
+
+    That is the username, which isn't known before, and all messages that each video
+    was sent with. A case knows only its own message.
+    """
+    wanted = (
+        "messages",
+        "primary_created",
+        "conversation_id",
+        "conversation_type",
+        "conversation_title",
+        "sender",
+        "content",
+        "created",
+    )
+    for case in cases:
+        case["export_username"] = export_username
+        for video in case.get("media_files", []):
+            message = filename_index.get(video.get("filename"))
+            if message:
+                video["message"] = {k: message[k] for k in wanted if k in message}
 
 
 def process_logic(
@@ -1159,6 +1198,9 @@ def _process_snapchat_working_directory(
     # Materialize ambiguous cases from metadata into output/issues/needs_matching/
     # These were recorded during preprocessing with source_path for each file
     try:
+        _complete_cases(
+            metadata.get("ambiguous_cases", []), filename_index, export_username
+        )
         materialized = SnapchatMessagesProcessor.materialize_ambiguous_cases(
             metadata, output_dir
         )

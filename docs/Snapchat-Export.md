@@ -382,9 +382,9 @@ The `match_info.json` file includes:
 
 ### Resolution
 
-**Current**: Manually review the message context in `match_info.json` and compare video content with overlay designs to determine correct matches. Videos without matched overlays are processed normally.
+Open the run in the [web interface](Web-Runs#matching-snapchat-overlays) and click **Match Snapchat overlays**. It shows the videos of each message with the overlays to choose from.
 
-**Planned Feature**: Automated interactive matching tool to simplify the manual matching process.
+A video with its overlay takes the place of the plain one that is already in the output. It is the same kind of file as for overlays that are matched automatically, so the video without overlay stays in it as the second track. The folder of the case is then deleted. Until you match them, these videos are in the output without an overlay.
 
 ## Overlay Embedding
 
@@ -628,9 +628,7 @@ See the [Unmatched and Orphaned Media](#unmatched-and-orphaned-media) section fo
 If you see an `issues/needs_matching/` folder in your output:
 
 - This contains cases where multiple videos have multiple overlays at the same timestamp
-- Review the `match_info.json` file in each timestamped subfolder
-- Use the message context (conversation, sender, content) to help identify correct matches
-- Manually match and process these files as needed
+- Choose the right overlays with **Match Snapchat overlays** in the web interface
 
 See the [Ambiguous Overlay Matching](#ambiguous-overlay-matching) section for detailed information.
 

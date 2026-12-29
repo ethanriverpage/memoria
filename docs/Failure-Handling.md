@@ -60,6 +60,7 @@ Processors must use `FailureTracker` to record soft-fails and matching failures.
   - output files that were created/copied but failed during processing (EXIF/timestamps/validation/etc.)
 - `issues/needs_matching/`
   - ambiguous matching cases materialized for human inspection (see `ProcessorBase.materialize_ambiguous_cases()`)
+  - the web interface finishes them with `processors/snapchat_messages/matching.py`
 
 **Policy**:
 

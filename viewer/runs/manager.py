@@ -30,8 +30,10 @@ from viewer.pipeline.coordinator import CONTACTS_FILE
 from viewer.pipeline.history import ImportHistoryManager
 from viewer.runs import import_step
 from viewer.runs import store as states
+from viewer.runs.errors import RunError
 from viewer.runs.exports import ExportError, ExportFolder
 from viewer.runs.messages import MessageExport, MessageFolder, count_added
+from viewer.runs.overlays import OverlayMatcher
 from viewer.runs.problems import count_set_aside, summarize_problems
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
@@ -112,15 +114,6 @@ _NOTHING_TO_UPLOAD = (
 )
 
 
-class RunError(Exception):
-    """A request about a run can't be done. The message is meant for the user."""
-
-    def __init__(self, status: int, code: str, message: str):
-        super().__init__(message)
-        self.status = status
-        self.code = code
-
-
 class DataFolderInUse(Exception):
     """Another site looks after the runs in this data folder."""
 
@@ -179,6 +172,7 @@ class RunManager:
         self._poll_seconds = poll_seconds
         self._stop_seconds = stop_seconds
 
+        self._overlays = OverlayMatcher()
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stopping = False
@@ -469,6 +463,7 @@ class RunManager:
                 raise RunError(
                     409, "ALREADY_UPLOADING", "This output is already being uploaded."
                 )
+            self._require_no_matching(run)
             new = self._db.add(new_run_id(), run.exports, True, run.output, original)
             result = self._describe(new)
         self._wake.set()
@@ -552,6 +547,7 @@ class RunManager:
                     "ALREADY_UPLOADING",
                     "This output is being uploaded. It will be checked after that.",
                 )
+            self._require_no_matching(run)
             if not self._add_check(original):
                 raise RunError(
                     409, "ALREADY_CHECKING", "This output is already being checked."
@@ -694,6 +690,60 @@ class RunManager:
             run = self._find(id)
         output = self._output_of(run)
         return summarize_problems(output) if output else []
+
+    def overlay_cases(self, id: str) -> List[Dict[str, Any]]:
+        """Return the videos in the output of a run whose overlay isn't clear."""
+        with self._lock:
+            run = self._find(id)
+        output = self._output_of(run)
+        # The files are still being written before that
+        if output is None or not run.is_over:
+            return []
+        return self._overlays.list(output)
+
+    def overlay_video(self, id: str, case: str, number: int) -> Path:
+        """Return the path of a video from overlay_cases()."""
+        return self._overlays.video(self._require_output(id), case, number)
+
+    def overlay_picture(self, id: str, case: str, number: int) -> bytes:
+        """Return an overlay from overlay_cases() as a PNG."""
+        return self._overlays.overlay(self._require_output(id), case, number)
+
+    def match_overlays(self, id: str, case: str, chosen: List[Optional[int]]) -> None:
+        """Add the chosen overlays to the videos of a case.
+
+        Raises:
+            RunError: If that isn't possible, or the output is in use
+        """
+        output = self._require_output(id)
+        with self._lock:
+            run = self._find(id)
+            original = run.upload_of or run.id
+            check = self._db.last_check(original)
+            if any(not r.is_over for r in [run, *self._db.runs_of(original)]) or (
+                check and not check.is_over
+            ):
+                raise RunError(
+                    409,
+                    "OUTPUT_IN_USE",
+                    "This output is being uploaded or checked. Try again after that.",
+                )
+            self._overlays.begin(output, case)
+        self._overlays.save(output, case, chosen)
+
+    def _require_output(self, id: str) -> Path:
+        with self._lock:
+            output = self._output_of(self._find(id))
+        if output is None or not output.is_dir():
+            raise RunError(409, "OUTPUT_MISSING", MESSAGES["output_missing"])
+        return output
+
+    def _require_no_matching(self, run: Run) -> None:
+        output = self._output_of(run)
+        if output and self._overlays.is_busy(output):
+            raise RunError(
+                409, "OUTPUT_IN_USE", "Overlays are being added. Try again after that."
+            )
 
     def last_runs(self, part: str = "process") -> Dict[str, Dict[str, Any]]:
         """Return the newest run of each export that has a part."""
