@@ -153,6 +153,11 @@
   outline: none;
 }
 
+/* Their groups are first children, which have no margin */
+.check + .check {
+  margin-top: 24px;
+}
+
 .link {
   color: var(--accent-text);
 }

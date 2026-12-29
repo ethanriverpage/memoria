@@ -79,6 +79,13 @@ class WrittenFiles:
         found = {Path(name).stem for name in names if self.is_from(name, source)}
         return sorted(found, key=lambda stem: (len(stem), stem))
 
+    def recorded_names(self, source: Source) -> List[str]:
+        """Return the files that were made from a source, as far as is recorded."""
+        key = self._key(source)
+        return sorted(
+            name for name in self._names.values() if key and self._record.get(name) == key
+        )
+
     def is_from(self, name: str, source: Source) -> bool:
         """Return whether a file in the folder was made from a source."""
         actual = self._names.get(name.lower())

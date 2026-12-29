@@ -81,7 +81,7 @@ def _extract_scof_payload(data: bytes) -> bytes:
     return data
 
 
-def _open_overlay_image(overlay_path: Path) -> Image.Image:
+def open_overlay_image(overlay_path: Path) -> Image.Image:
     """
     Open an overlay image, handling SCOF containers transparently.
 
@@ -378,9 +378,9 @@ def _pass2_apply_overlay_impl(
         return rotated_video_path
 
     # Scale overlay to match video dimensions using PIL
-    # Uses _open_overlay_image to handle SCOF containers transparently
+    # Uses open_overlay_image to handle SCOF containers transparently
     try:
-        overlay_img = _open_overlay_image(overlay_path)
+        overlay_img = open_overlay_image(overlay_path)
         try:
             orig_width, orig_height = overlay_img.size
 
@@ -726,9 +726,9 @@ def create_image_with_overlay(
                 base_img.close()
                 base_img = converted
 
-            # Open the overlay image - uses _open_overlay_image to handle SCOF containers
+            # Open the overlay image - uses open_overlay_image to handle SCOF containers
             try:
-                overlay_img = _open_overlay_image(overlay_path)
+                overlay_img = open_overlay_image(overlay_path)
                 try:
                     # Convert overlay to RGBA for transparency support
                     if overlay_img.mode != "RGBA":

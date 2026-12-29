@@ -14,6 +14,7 @@ import requests
 
 from tests.helpers.fake_immich import KEY, FakeImmich
 from tests.helpers.sample_exports import copy_sample_exports
+from tests.helpers.snapchat_overlays import make_unclear_export
 from viewer.auth import set_password
 from viewer.runs.manager import RunManager
 from viewer.runs.processes import find_processes
@@ -91,6 +92,40 @@ def command_lines(run_id):
         return ""
     command = ["ps", "-ww", "-o", "args=", "-p", pids]
     return subprocess.run(command, capture_output=True, text=True).stdout
+
+
+def test_matched_overlays_can_be_uploaded(
+    make_real, exports, immich, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PATH", immich.environment()["PATH"])
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"IMMICH_INSTANCE_URL={immich.url}\nIMMICH_API_KEY={KEY}\n"
+        "IMMICH_TAG_PLATFORMS=false\n"
+    )
+    export = make_unclear_export(exports).name
+    manager = make_real(env_file=env_file)
+    run = wait_until_over(manager, manager.create([export], upload=True), 60)
+    run = wait_until_checked(manager, run)
+    assert (run["check"]["status"], run["upload_again"]) == ("complete", None)
+
+    case = manager.overlay_cases(run["id"])[0]
+    manager.match_overlays(run["id"], case["id"], [0, 1])
+    # The page asks for this check
+    first = run["check"]["id"]
+    manager.start_check(run["id"])
+    wait_for(
+        lambda: (check := manager.get(run["id"])["check"])["id"] != first
+        and check["finished_at"],
+        60,
+    )
+    run = manager.get(run["id"])
+    assert run["files_missing"] == 2
+    assert run["upload_again"]["status"] == "available"
+
+    again = wait_until_over(manager, manager.upload_again(run["id"]), 60)
+    assert again["upload_result"] == "complete"
+    assert sum(u["new"] for u in again["progress"]["uploads"]) == 2
 
 
 def test_uploads_without_showing_the_key(

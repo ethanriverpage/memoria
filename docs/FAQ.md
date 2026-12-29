@@ -235,14 +235,14 @@ Snapchat exports provide media files and overlay files (PNG images with text/dra
 
 ### Why are some Snapchat messages in the "issues/needs_matching" folder?
 
-When a message contains multiple videos with multiple overlays all at the same timestamp, Memoria can't automatically determine which overlay belongs to which video. These ambiguous cases are saved to `{output_dir}/issues/needs_matching/` for manual review.
+When a message contains multiple videos with multiple overlays all at the same timestamp, Memoria can't automatically determine which overlay belongs to which video. These ambiguous cases are saved to `{output_dir}/issues/needs_matching/`. Click **Match Snapchat overlays** in the run in the [web interface](Web-Runs#matching-snapchat-overlays) to choose the right ones.
 
 Each case folder contains:
 - `media/` - the video files
 - `overlays/` - the overlay images
 - `match_info.json` - metadata explaining the ambiguity
 
-For example: A message sent at 10:30:45 containing 2 videos and 2 overlays - all timestamped 10:30:45 - creates 4 possible pairings. Only manual review of the content can determine the correct matches.
+For example: A message sent at 10:30:45 containing 2 videos and 2 overlays - all timestamped 10:30:45 - creates 4 possible pairings. Only somebody who looks at them can tell which ones are right.
 
 This is relatively rare - most messages contain only 1 video or don't have overlays.
 

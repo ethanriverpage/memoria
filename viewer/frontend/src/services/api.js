@@ -676,6 +676,33 @@ export async function getRunProblems(id) {
   return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}/problems`));
 }
 
+const getOverlaysUrl = (id) => `${API_BASE_URL}/runs/${encodeURIComponent(id)}/overlays`;
+
+/**
+ * The Snapchat videos of a run whose overlay isn't clear: {cases}, each with an `id`, when it
+ * was `created`, its `messages`, and how many `videos` and `overlays` it has.
+ */
+export async function getOverlayCases(id) {
+  return handleResponse(await fetch(getOverlaysUrl(id)));
+}
+
+/** @param {'videos'|'overlays'} kind */
+export function getOverlayFileUrl(id, caseId, kind, number) {
+  return `${getOverlaysUrl(id)}/${caseId}/${kind}/${number}`;
+}
+
+/**
+ * Add the chosen overlays to the videos, which takes a few seconds.
+ * @param {Array<number|null>} overlays - For each video, the number of its overlay
+ */
+export async function matchOverlays(id, caseId, overlays) {
+  return handleResponse(await fetch(`${getOverlaysUrl(id)}/${caseId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ overlays }),
+  }));
+}
+
 /**
  * Add a run of one export to the queue. Several exports in one run would share the
  * albums of the first one.

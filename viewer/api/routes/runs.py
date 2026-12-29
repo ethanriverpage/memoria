@@ -1,10 +1,10 @@
 """Endpoints for starting runs of memoria and following them."""
 
-from typing import Annotated, Any, Dict, List, Union
+from typing import Annotated, Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, Path, Query, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from viewer.runs.manager import RunError, RunManager, RunsOff
 
@@ -49,6 +49,8 @@ def _manager_with_exports(
 Manager = Annotated[RunManager, Depends(_manager)]
 ManagerWithExports = Annotated[RunManager, Depends(_manager_with_exports)]
 RunId = Annotated[str, Path(pattern=r"^run_[0-9a-f]{12}$")]
+CaseId = Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")]
+Position = Annotated[int, Path(ge=0, le=9999)]
 
 
 class StartRunRequest(BaseModel):
@@ -61,6 +63,14 @@ class StartRunRequest(BaseModel):
     process: StrictBool = True
     upload: StrictBool = False
     replace_messages: StrictBool = False
+
+
+class MatchOverlaysRequest(BaseModel):
+    """For each video, the position of its overlay, or null if it has none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    overlays: List[Optional[Annotated[StrictInt, Field(ge=0)]]] = Field(max_length=1000)
 
 
 @router.get("/status")
@@ -165,3 +175,39 @@ def get_problems(run_id: RunId, manager: Manager) -> Dict[str, Any]:
     """Return how many problems there were for each reason."""
     problems = manager.problems(run_id)
     return {"total": sum(p["count"] for p in problems), "problems": problems}
+
+
+@router.get("/{run_id}/overlays")
+def get_overlay_cases(run_id: RunId, manager: Manager) -> Dict[str, Any]:
+    """Return the Snapchat videos whose overlay isn't clear, with their messages."""
+    return {"cases": manager.overlay_cases(run_id)}
+
+
+@router.get("/{run_id}/overlays/{case_id}/videos/{number}")
+def get_overlay_video(
+    run_id: RunId, case_id: CaseId, number: Position, manager: Manager
+) -> FileResponse:
+    """Return a video of a case, as it is in the export."""
+    return FileResponse(manager.overlay_video(run_id, case_id, number))
+
+
+@router.get("/{run_id}/overlays/{case_id}/overlays/{number}")
+def get_overlay_picture(
+    run_id: RunId, case_id: CaseId, number: Position, manager: Manager
+) -> Response:
+    """Return an overlay of a case as a PNG."""
+    picture = manager.overlay_picture(run_id, case_id, number)
+    return Response(
+        picture,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=600"},
+    )
+
+
+@router.post("/{run_id}/overlays/{case_id}")
+def match_overlays(
+    run_id: RunId, case_id: CaseId, body: MatchOverlaysRequest, manager: Manager
+) -> Dict[str, Any]:
+    """Add the chosen overlays to the videos. Answers when they are written."""
+    manager.match_overlays(run_id, case_id, body.overlays)
+    return {"saved": True}
