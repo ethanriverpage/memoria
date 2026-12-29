@@ -1,6 +1,8 @@
 """Tests for memoria captions, with a real database and the fake Immich."""
 
 import json
+import os
+import signal
 import stat
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ import pytest
 
 import viewer.db.connection as connection
 from tests.helpers.fake_immich import FakeImmich
+from viewer.captions import people
 from viewer.captions.command import main
 from viewer.contacts.merger import ContactMerger
 from viewer.db import get_connection, init_database
@@ -302,3 +305,29 @@ def test_store_belongs_to_one_account(setup, capsys):
 def test_missing_viewer_data(tmp_path, capsys):
     assert main(["--data", str(tmp_path / "nothing")]) == 1
     assert not (tmp_path / "nothing").exists()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_stops_even_if_python_drops_the_signal(setup, monkeypatch):
+    class Cleanup:
+        def __del__(self):
+            os.kill(os.getpid(), signal.SIGINT)
+            for _ in range(1000):  # The handler runs in here
+                pass
+
+    class InterruptedDirectory(people.Directory):
+        def __init__(self):
+            super().__init__()
+            Cleanup()
+
+    monkeypatch.setattr(people, "Directory", InterruptedDirectory)
+    setup.contact("Jordan Blake", ("imessage", "phone", PHONE))
+    photo = setup.photo(ORIGINAL)
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        assert setup.run("--apply", "--status-id", "captions_1") == 130
+    finally:
+        signal.signal(signal.SIGINT, before)
+    status = json.loads((setup.data / "captions-status.json").read_text())
+    assert status["state"] == "cancelled"
+    assert caption(photo) == ORIGINAL
