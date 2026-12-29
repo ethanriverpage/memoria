@@ -695,7 +695,8 @@ export function getOverlayFileUrl(id, caseId, kind, number) {
 }
 
 /**
- * Add the chosen overlays to the videos, which takes a few seconds.
+ * Add the chosen overlays to the videos, which takes a few seconds. The answer has the run that
+ * uploads them, if they are uploaded.
  * @param {Array<number|null>} overlays - For each video, the number of its overlay
  */
 export async function matchOverlays(id, caseId, overlays) {

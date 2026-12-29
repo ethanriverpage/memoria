@@ -19,10 +19,11 @@ const DONE = { icon: 'check', tone: 'success' };
  * @param {string} id - The run, or OLDER_OUTPUT
  * @param {string} place - Added to the number of messages, such as " in older output"
  * @param {string} blocked - Why it isn't possible now
- * @param {string} doneDetail - What to do once new videos were made
- * @param {function} onAdded - Called when new videos were made and nothing is open
+ * @param {boolean} uploads - Whether the new videos are uploaded
+ * @param {function} onAdded - Called when new videos were made and nothing is open, with
+ *   whether they are uploaded
  */
-function OverlayMatching({ id, place = '', blocked, doneDetail, onAdded }) {
+function OverlayMatching({ id, place = '', blocked, uploads, onAdded }) {
   const load = useCallback(() => getOverlayCases(id), [id]);
   const { data, error: loadError, reload } = useLoad(load);
   // The cases that were there when the dialog was opened
@@ -30,15 +31,16 @@ function OverlayMatching({ id, place = '', blocked, doneDetail, onAdded }) {
   const [sent, setSent] = useState([]);
   const [saving, setSaving] = useState(0);
   const [error, setError] = useState(null);
-  const [hasNewFiles, setHasNewFiles] = useState(false);
+  // The run that uploads the new videos
+  const [upload, setUpload] = useState(null);
   const isReportedRef = useRef(true);
   const sectionRef = useRef(null);
 
   useEffect(() => {
     if (saving || open || isReportedRef.current) return;
     isReportedRef.current = true;
-    onAdded?.();
-  }, [saving, open, onAdded]);
+    onAdded(Boolean(upload));
+  }, [saving, open, onAdded, upload]);
 
   const cases = (data?.cases || []).filter((item) => !sent.includes(item.id));
   const isDone = !cases.length && sent.length > 0;
@@ -64,10 +66,10 @@ function OverlayMatching({ id, place = '', blocked, doneDetail, onAdded }) {
     setSent((prev) => [...prev, item.id]);
     setSaving((count) => count + 1);
     try {
-      await matchOverlays(id, item.id, overlays);
+      const answer = await matchOverlays(id, item.id, overlays);
       if (overlays.some((overlay) => overlay !== null)) {
         isReportedRef.current = false;
-        setHasNewFiles(true);
+        setUpload(answer.upload);
       }
     } catch (err) {
       setError(err.message);
@@ -88,13 +90,17 @@ function OverlayMatching({ id, place = '', blocked, doneDetail, onAdded }) {
         {isDone ? (
           <Row
             label={saving ? 'Adding overlays' : 'Snapchat overlays matched'}
-            detail={!saving && hasNewFiles && doneDetail}
+            detail={!saving && upload && (
+              <a className={styles.link} href={`#exports?run=${upload}`}>See the upload</a>
+            )}
             value={saving ? <Spinner /> : <StatusIcon status={DONE} size={16} />}
           />
         ) : (
           <Row
             label="Match Snapchat overlays"
-            detail={blocked || `${plural(cases.length, 'message')}${place}`}
+            detail={blocked || [
+              `${plural(cases.length, 'message')}${place}`, uploads && 'New videos go to Immich',
+            ].filter(Boolean).join('. ')}
             value={saving > 0 ? <Spinner /> : undefined}
             onClick={() => setOpen(cases)}
             disabled={Boolean(blocked)}

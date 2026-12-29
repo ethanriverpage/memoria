@@ -30,10 +30,10 @@ class OverlayMatcher:
         # Looking through a large output for every picture would take long
         self._known: Dict[Tuple[Path, str], OverlayCase] = {}
 
-    def is_busy(self, output: Path) -> bool:
-        """Whether files in an output are being changed."""
+    def is_busy(self, output: Optional[Path] = None) -> bool:
+        """Whether files in an output, or in any, are being changed."""
         with self._busy_lock:
-            return any(busy == output for busy, _ in self._busy)
+            return any(output in (None, busy) for busy, _ in self._busy)
 
     def list(self, output: Path) -> List[Dict[str, Any]]:
         """Return the cases of an output, without those that are being saved."""
@@ -99,7 +99,9 @@ class OverlayMatcher:
                 raise RunError(409, "ALREADY_SAVING", "This is already being saved.")
             self._busy.add((output, id))
 
-    def save(self, output: Path, id: str, chosen: Sequence[Optional[int]]) -> None:
+    def save(
+        self, output: Path, id: str, chosen: Sequence[Optional[int]]
+    ) -> List[Path]:
         """Add the chosen overlays to the videos of a case, after begin().
 
         It takes a few seconds for each video.
@@ -108,6 +110,9 @@ class OverlayMatcher:
             output: Output folder of the run.
             id: The case.
             chosen: For each video, the number of its overlay, or None.
+
+        Returns:
+            The new videos.
         """
         try:
             with self._lock:
@@ -120,7 +125,7 @@ class OverlayMatcher:
                     raise RunError(
                         422, "BAD_MATCHES", "These overlays don't fit the videos."
                     )
-                apply_matches(case, chosen)
+                return apply_matches(case, chosen)
         except (MatchError, OSError) as error:
             logger.warning("An overlay couldn't be added: %s", error)
             raise RunError(

@@ -3,6 +3,7 @@
 import io
 import shutil
 import threading
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -80,7 +81,10 @@ def test_from_the_list_to_the_new_video(client, folders, run):
         cropped = client.get(f"{url}/overlays/{number}?cropped=true")
         assert Image.open(io.BytesIO(cropped.content)).size == (180, 41)
 
-    assert client.post(url, json={"overlays": [1, 0]}).json() == {"saved": True}
+    assert client.post(url, json={"overlays": [1, 0]}).json() == {
+        "saved": True,
+        "upload": None,
+    }
     assert cases_of(client, run) == [second, third]
     made = (folders.output / run["output"]).rglob("*20240301*")
     assert {p.suffix for p in made} == {".mkv"}
@@ -184,7 +188,10 @@ def test_older_output(make_client, make_manager, folders, older):  # noqa: F811
     assert client.get(f"{case}/videos/0").headers["content-type"] == "video/mp4"
     assert client.get(f"{case}/overlays/0").headers["content-type"] == "image/png"
 
-    assert client.post(case, json={"overlays": [1, 0]}).json() == {"saved": True}
+    assert client.post(case, json={"overlays": [1, 0]}).json() == {
+        "saved": True,
+        "upload": None,
+    }
     assert client.get(url).json()["cases"] == [second, third]
     assert {p.suffix for p in older.rglob("snap-*20240301*")} == {".mkv"}
     assert code(client.post(case, json={"overlays": [1, 0]})) == "CASE_NOT_FOUND"
@@ -222,6 +229,127 @@ def test_older_output_on_a_missing_drive(make_client, make_manager, tmp_path):  
 def test_one_overlay_on_both_videos(client, folders, run):
     case = cases_of(client, run)[1]
     url = f"/api/runs/{run['id']}/overlays/{case['id']}"
-    assert client.post(url, json={"overlays": [0, 0]}).json() == {"saved": True}
+    assert client.post(url, json={"overlays": [0, 0]}).json() == {
+        "saved": True,
+        "upload": None,
+    }
     made = (folders.output / run["output"]).rglob("snap-*20240402*")
     assert [p.suffix for p in made] == [".mkv", ".mkv"]
+
+
+@pytest.fixture
+def immich(monkeypatch):
+    monkeypatch.setenv("IMMICH_INSTANCE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("IMMICH_API_KEY", "key")
+
+
+def match(client, id, case, chosen):
+    answer = client.post(f"/api/runs/{id}/overlays/{case['id']}", json={"overlays": chosen})
+    assert answer.is_success
+    return answer.json()["upload"]
+
+
+def links_of(folders, id):
+    root = folders.data / "runs" / id / "matched"
+    return {p.relative_to(root).as_posix(): p.resolve() for p in root.rglob("snap-*")}
+
+
+def test_uploads_only_the_new_videos_together(
+    make_client, make_manager, folders, older, immich  # noqa: F811
+):
+    manager = make_manager(older_output=older, matched_wait_seconds=3600)
+    client = make_client(manager)
+    first, second, third = client.get("/api/runs/older/overlays").json()["cases"]
+    assert match(client, "older", third, [None]) is None
+    id = match(client, "older", first, [1, 0])
+    assert match(client, "older", second, [None, 0]) == id
+
+    output = older / "2024/first/Snapchat/alexrivera/messages"
+    links = links_of(folders, id)
+    assert len(links) == 3
+    assert {Path(link).parent.as_posix() for link in links} == {
+        "Snapchat/alexrivera/messages"
+    }
+    assert all(path.parent == output and path.suffix == ".mkv" for path in links.values())
+
+    # Others don't wait for it
+    folders.export("b")
+    other = wait_until_over(manager, manager.create(["b"]))
+    assert other["state"] == "succeeded"
+    assert manager.get(id)["state"] == "queued"
+
+    manager._matched_wait_until = 0
+    run = wait_until_over(manager, {"id": id})
+    assert (run["state"], run["upload_result"]) == ("succeeded", "complete")
+    assert (run["exports"], run["upload_of"], run["output"]) == ([], id, "")
+    wait_for(lambda: (manager.get(id)["check"] or {}).get("status") == "complete")
+    # It isn't about any export of the list
+    assert list(manager.last_runs()) == ["b"]
+
+
+def test_a_failed_upload_can_be_repeated(
+    make_client, make_manager, folders, older, immich  # noqa: F811
+):
+    manager = make_manager(older_output=older, matched_wait_seconds=3600)
+    client = make_client(manager)
+    first, second, _ = client.get("/api/runs/older/overlays").json()["cases"]
+    id = match(client, "older", first, [0, 1])
+    mode = folders.data / "runs" / id / "matched/upload-mode"
+    mode.write_text("fails")
+    manager._matched_wait_until = 0
+    run = wait_until_over(manager, {"id": id})
+    assert run["upload_again"]["albums"] == ["Snapchat/alexrivera/messages"]
+    mode.unlink()
+    again = wait_until_over(manager, manager.upload_again(id))
+    assert (again["upload_of"], again["upload_result"]) == (id, "complete")
+    # That one is over, so more videos need another
+    assert match(client, "older", second, [0, None]) not in (id, again["id"], None)
+
+
+def test_same_names_in_two_outputs(
+    make_client, make_manager, folders, older, immich  # noqa: F811
+):
+    shutil.copytree(older / "2024/first", older / "2025/second")
+    client = make_client(make_manager(older_output=older, matched_wait_seconds=3600))
+    cases = client.get("/api/runs/older/overlays").json()["cases"]
+    for case in cases:
+        if case["videos"] == 1:
+            id = match(client, "older", case, [0])
+    links = links_of(folders, id)
+    assert len(links) == len(set(links.values())) == 2
+
+
+def test_waits_across_a_restart(make_manager, make_client, folders, older, immich):  # noqa: F811
+    manager = make_manager(older_output=older, matched_wait_seconds=3600)
+    client = make_client(manager)
+    case = client.get("/api/runs/older/overlays").json()["cases"][0]
+    id = match(client, "older", case, [0, 1])
+    manager.stop()
+    later = make_manager(older_output=older)
+    assert wait_until_over(later, {"id": id})["upload_result"] == "complete"
+
+
+@pytest.mark.parametrize("uploaded", [True, False])
+def test_like_the_run(make_client, make_manager, folders, processed, immich, uploaded):  # noqa: F811
+    manager = make_manager(matched_wait_seconds=0)
+    folders.export("a")
+    run = wait_until_over(manager, manager.create(["a"], upload=False))
+    if uploaded:
+        manager._db.update(run["id"], upload=True, upload_result="complete")
+    shutil.copytree(processed, folders.output / run["output"], dirs_exist_ok=True)
+    client = make_client(manager)
+    id = match(client, run["id"], cases_of(client, run)[0], [0, 1])
+    assert bool(id) is uploaded
+    if id:
+        assert wait_until_over(manager, {"id": id})["upload_result"] == "complete"
+
+
+def test_a_failure_to_upload_keeps_the_match(
+    make_client, make_manager, older, immich, monkeypatch  # noqa: F811
+):
+    manager = make_manager(older_output=older)
+    client = make_client(manager)
+    first, second, third = client.get("/api/runs/older/overlays").json()["cases"]
+    monkeypatch.setattr(Path, "symlink_to", lambda *args: (_ for _ in ()).throw(OSError()))
+    assert match(client, "older", first, [0, 1]) is None
+    assert client.get("/api/runs/older/overlays").json()["cases"] == [second, third]

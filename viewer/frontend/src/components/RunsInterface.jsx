@@ -142,6 +142,7 @@ function Runs({
           selected={selected}
           onSelect={setSelected}
           onRun={(chosen) => setStarting({ exports: chosen })}
+          onChange={refresh}
           onShowRuns={() => open({ view: 'runs' })}
         />
       )}

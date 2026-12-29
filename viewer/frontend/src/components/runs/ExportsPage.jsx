@@ -59,9 +59,10 @@ function ExportDetail({ item }) {
  * @param {string[]} selected - Names of the exports to run together
  * @param {function} onSelect - Called with the new names
  * @param {function} onRun - Called with the exports to run
+ * @param {function} onChange - Called when a run was added
  * @param {function} onShowRuns - Goes to the list of runs, on a phone
  */
-function ExportsPage({ exports, status, selected, onSelect, onRun, onShowRuns }) {
+function ExportsPage({ exports, status, selected, onSelect, onRun, onChange, onShowRuns }) {
   const items = exports.data?.exports || [];
   const isBusy = (item) => [item.last_run, item.messages?.last_run].some((run) => run && isActive(run));
   const isReady = (item) => canRun(item) && !isBusy(item);
@@ -134,7 +135,8 @@ function ExportsPage({ exports, status, selected, onSelect, onRun, onShowRuns })
         <OverlayMatching
           id={OLDER_OUTPUT}
           place=" in older output"
-          doneDetail={status.immich_configured && 'Upload the output again to send the new videos'}
+          uploads={status.immich_configured}
+          onAdded={onChange}
         />
         {content}
       </div>

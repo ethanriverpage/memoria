@@ -216,6 +216,9 @@ def get_overlay_picture(
 def match_overlays(
     run_id: RunOrOlder, case_id: CaseId, body: MatchOverlaysRequest, manager: Manager
 ) -> Dict[str, Any]:
-    """Add the chosen overlays to the videos. Answers when they are written."""
-    manager.match_overlays(run_id, case_id, body.overlays)
-    return {"saved": True}
+    """Add the chosen overlays to the videos. Answers when they are written.
+
+    upload is the ID of the run that uploads them, or null if they aren't uploaded.
+    """
+    upload = manager.match_overlays(run_id, case_id, body.overlays)
+    return {"saved": True, "upload": upload}

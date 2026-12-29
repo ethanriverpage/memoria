@@ -45,6 +45,8 @@ STOP_SECONDS = 15.0
 # What was added has to be completed, which takes longer if there are many messages
 IMPORT_STOP_SECONDS = 600.0
 _ASK_AGAIN_SECONDS = 1.0
+# How long to wait for more videos with new overlays, so that they are uploaded together
+MATCHED_WAIT_SECONDS = 60.0
 
 # What to tell the user about each reason
 MESSAGES = {
@@ -149,6 +151,7 @@ class RunManager:
         processing_off: Optional[RunsOff] = None,
         detached: bool = True,
         older_output: Optional[Path] = None,
+        matched_wait_seconds: float = MATCHED_WAIT_SECONDS,
     ):
         """Prepare the manager. Nothing runs before start().
 
@@ -165,6 +168,8 @@ class RunManager:
             detached: Whether imports are processes that go on if the site stops. If
                 not, they are threads, as Windows lacks what is needed for the first.
             older_output: Folder with output of the command line, for its overlays.
+            matched_wait_seconds: How long to wait for more videos with new overlays
+                before they are uploaded.
         """
         assert processing_off or (exports and output)
         self.exports = ExportFolder(exports) if exports else None
@@ -180,6 +185,8 @@ class RunManager:
         self._stop_seconds = stop_seconds
 
         self._overlays = OverlayMatcher()
+        self._matched_wait_seconds = matched_wait_seconds
+        self._matched_wait_until = 0.0
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stopping = False
@@ -614,6 +621,8 @@ class RunManager:
 
     def _output_of(self, run: Run) -> Optional[Path]:
         """Return the folder with the output of a run, or None if it has none."""
+        if run.upload_of and not run.output:
+            return self._matched_folder(run.upload_of)
         if self._output is None or not run.output:
             return None
         return self._output / run.output
@@ -724,8 +733,16 @@ class RunManager:
         """Return an overlay from overlay_cases() as a PNG."""
         return self._overlays.overlay(self._require_output(id), case, number, cropped)
 
-    def match_overlays(self, id: str, case: str, chosen: List[Optional[int]]) -> None:
+    def match_overlays(
+        self, id: str, case: str, chosen: List[Optional[int]]
+    ) -> Optional[str]:
         """Add the chosen overlays to the videos of a case.
+
+        The new videos are uploaded if the output was uploaded as well. Nobody knows
+        that about OLDER_OUTPUT, so its new videos always are.
+
+        Returns:
+            The ID of the run that uploads them, if there is one
 
         Raises:
             RunError: If that isn't possible, or the output is in use
@@ -735,7 +752,67 @@ class RunManager:
             if id != OLDER_OUTPUT:
                 self._require_unused_output(self._find(id))
             self._overlays.begin(output, case)
-        self._overlays.save(output, case, chosen)
+        made = self._overlays.save(output, case, chosen)
+        if not made or not self._uploads_matched(id):
+            return None
+        try:
+            return self._upload_matched(made)
+        except OSError:
+            logger.exception("Can't upload videos with new overlays")
+            return None
+
+    def _uploads_matched(self, id: str) -> bool:
+        if self.processing_off or not self.immich_configured():
+            return False
+        if id == OLDER_OUTPUT:
+            return True
+        with self._lock:
+            run = self._find(id)
+            runs = self._db.runs_of(run.upload_of or run.id)
+        return any(r.upload_result in _UPLOADED for r in runs)
+
+    def _upload_matched(self, videos: List[Path]) -> Optional[str]:
+        """Add a run that uploads only these videos, or add them to one that waits."""
+        # The folders say which album they belong to: Snapchat/{username}/messages
+        videos = [
+            path
+            for path in dict.fromkeys(videos)
+            if (path.parts[-4], path.parts[-2]) == ("Snapchat", "messages")
+        ]
+        if not videos:
+            return None
+        with self._lock:
+            waiting = [
+                r for r in self._db.active() if r.is_matched and r.state == states.QUEUED
+            ]
+            id = waiting[0].id if waiting else new_run_id()
+            for path in videos:
+                album = self._matched_folder(id).joinpath(*path.parts[-4:-1])
+                # Several outputs can have files with the same name
+                folder, number = album, 1
+                while (folder / path.name).is_symlink():
+                    number += 1
+                    folder = album / str(number)
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / path.name).symlink_to(path)
+            if not waiting:
+                self._db.add(id, [], True, "", upload_of=id)
+            self._matched_wait_until = time.monotonic() + self._matched_wait_seconds
+        self._wake.set()
+        return id
+
+    def _matched_folder(self, id: str) -> Path:
+        """Return the folder with links to the videos that a run uploads."""
+        return self._folder / id / "matched"
+
+    def _is_waiting_for_more(self, run: Run) -> bool:
+        return (
+            run.is_matched
+            and run.state == states.QUEUED
+            and (
+                time.monotonic() < self._matched_wait_until or self._overlays.is_busy()
+            )
+        )
 
     def _require_unused_output(self, run: Run) -> None:
         original = run.upload_of or run.id
@@ -927,7 +1004,10 @@ class RunManager:
                     if self._launch_check(check):
                         return
                     continue
-                run = run or next(iter(self._db.active()), None)
+                waiting = self._db.active()
+                run = run or next(
+                    (r for r in waiting if not self._is_waiting_for_more(r)), None
+                )
             if run is None:
                 return
             assert isinstance(run, Run)
@@ -1012,7 +1092,7 @@ class RunManager:
                 self._finish(run, states.FAILED, "output_not_writable")
                 return False
         try:
-            folder.mkdir(mode=0o700, exist_ok=run.messages)
+            folder.mkdir(mode=0o700, exist_ok=run.messages or run.is_matched)
             if run.upload_of:
                 source = ["--upload-only", str(output)]
             elif len(paths) == 1:
