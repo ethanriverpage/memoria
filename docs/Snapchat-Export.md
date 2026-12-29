@@ -382,7 +382,7 @@ The `match_info.json` file includes:
 
 ### Resolution
 
-Open the run in the [web interface](Web-Runs#matching-snapchat-overlays) and click **Match Snapchat overlays**. It shows the videos of each message with the overlays to choose from.
+Open the run in the [web interface](Web-Runs#matching-snapchat-overlays) and click **Match Snapchat overlays**. It shows the videos of each message with the overlays to choose from. For output of the command line, start the site with [`--older-output`](Web-Runs#matching-snapchat-overlays).
 
 A video with its overlay takes the place of the plain one that is already in the output. It is the same kind of file as for overlays that are matched automatically, so the video without overlay stays in it as the second track. The folder of the case is then deleted. Until you match them, these videos are in the output without an overlay.
 

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
-from viewer.runs.manager import RunError, RunManager, RunsOff
+from viewer.runs.manager import OLDER_OUTPUT, RunError, RunManager, RunsOff
 
 router = APIRouter(prefix="/api/runs")
 
@@ -49,6 +49,7 @@ def _manager_with_exports(
 Manager = Annotated[RunManager, Depends(_manager)]
 ManagerWithExports = Annotated[RunManager, Depends(_manager_with_exports)]
 RunId = Annotated[str, Path(pattern=r"^run_[0-9a-f]{12}$")]
+RunOrOlder = Annotated[str, Path(pattern=rf"^(run_[0-9a-f]{{12}}|{OLDER_OUTPUT})$")]
 CaseId = Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")]
 Position = Annotated[int, Path(ge=0, le=9999)]
 
@@ -178,14 +179,17 @@ def get_problems(run_id: RunId, manager: Manager) -> Dict[str, Any]:
 
 
 @router.get("/{run_id}/overlays")
-def get_overlay_cases(run_id: RunId, manager: Manager) -> Dict[str, Any]:
-    """Return the Snapchat videos whose overlay isn't clear, with their messages."""
+def get_overlay_cases(run_id: RunOrOlder, manager: Manager) -> Dict[str, Any]:
+    """Return the Snapchat videos whose overlay isn't clear, with their messages.
+
+    run_id can be "older" here, for the output of the command line.
+    """
     return {"cases": manager.overlay_cases(run_id)}
 
 
 @router.get("/{run_id}/overlays/{case_id}/videos/{number}")
 def get_overlay_video(
-    run_id: RunId, case_id: CaseId, number: Position, manager: Manager
+    run_id: RunOrOlder, case_id: CaseId, number: Position, manager: Manager
 ) -> FileResponse:
     """Return a video of a case, as it is in the export."""
     return FileResponse(manager.overlay_video(run_id, case_id, number))
@@ -193,7 +197,7 @@ def get_overlay_video(
 
 @router.get("/{run_id}/overlays/{case_id}/overlays/{number}")
 def get_overlay_picture(
-    run_id: RunId, case_id: CaseId, number: Position, manager: Manager
+    run_id: RunOrOlder, case_id: CaseId, number: Position, manager: Manager
 ) -> Response:
     """Return an overlay of a case as a PNG."""
     picture = manager.overlay_picture(run_id, case_id, number)
@@ -206,7 +210,7 @@ def get_overlay_picture(
 
 @router.post("/{run_id}/overlays/{case_id}")
 def match_overlays(
-    run_id: RunId, case_id: CaseId, body: MatchOverlaysRequest, manager: Manager
+    run_id: RunOrOlder, case_id: CaseId, body: MatchOverlaysRequest, manager: Manager
 ) -> Dict[str, Any]:
     """Add the chosen overlays to the videos. Answers when they are written."""
     manager.match_overlays(run_id, case_id, body.overlays)

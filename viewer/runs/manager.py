@@ -114,6 +114,10 @@ _NOTHING_TO_UPLOAD = (
 )
 
 
+# In place of the ID of a run, for output that no run of the site made
+OLDER_OUTPUT = "older"
+
+
 class DataFolderInUse(Exception):
     """Another site looks after the runs in this data folder."""
 
@@ -144,6 +148,7 @@ class RunManager:
         messages: Optional[MessageFolder] = None,
         processing_off: Optional[RunsOff] = None,
         detached: bool = True,
+        older_output: Optional[Path] = None,
     ):
         """Prepare the manager. Nothing runs before start().
 
@@ -159,6 +164,7 @@ class RunManager:
                 output. Messages can be added all the same.
             detached: Whether imports are processes that go on if the site stops. If
                 not, they are threads, as Windows lacks what is needed for the first.
+            older_output: Folder with output of the command line, for its overlays.
         """
         assert processing_off or (exports and output)
         self.exports = ExportFolder(exports) if exports else None
@@ -168,6 +174,7 @@ class RunManager:
         self._data = data
         self._folder = data / "runs"
         self._output = output.resolve() if output else None
+        self._older_output = older_output.resolve() if older_output else None
         self._env_file = env_file
         self._poll_seconds = poll_seconds
         self._stop_seconds = stop_seconds
@@ -692,7 +699,13 @@ class RunManager:
         return summarize_problems(output) if output else []
 
     def overlay_cases(self, id: str) -> List[Dict[str, Any]]:
-        """Return the videos in the output of a run whose overlay isn't clear."""
+        """Return the videos in the output of a run whose overlay isn't clear.
+
+        Like the methods after it, it takes OLDER_OUTPUT as well.
+        """
+        if id == OLDER_OUTPUT:
+            older = self._older_output
+            return self._overlays.list(older) if older else []
         with self._lock:
             run = self._find(id)
         output = self._output_of(run)
@@ -717,23 +730,29 @@ class RunManager:
         """
         output = self._require_output(id)
         with self._lock:
-            run = self._find(id)
-            original = run.upload_of or run.id
-            check = self._db.last_check(original)
-            if any(not r.is_over for r in [run, *self._db.runs_of(original)]) or (
-                check and not check.is_over
-            ):
-                raise RunError(
-                    409,
-                    "OUTPUT_IN_USE",
-                    "This output is being uploaded or checked. Try again after that.",
-                )
+            if id != OLDER_OUTPUT:
+                self._require_unused_output(self._find(id))
             self._overlays.begin(output, case)
         self._overlays.save(output, case, chosen)
 
+    def _require_unused_output(self, run: Run) -> None:
+        original = run.upload_of or run.id
+        check = self._db.last_check(original)
+        if any(not r.is_over for r in [run, *self._db.runs_of(original)]) or (
+            check and not check.is_over
+        ):
+            raise RunError(
+                409,
+                "OUTPUT_IN_USE",
+                "This output is being uploaded or checked. Try again after that.",
+            )
+
     def _require_output(self, id: str) -> Path:
-        with self._lock:
-            output = self._output_of(self._find(id))
+        if id == OLDER_OUTPUT:
+            output = self._older_output
+        else:
+            with self._lock:
+                output = self._output_of(self._find(id))
         if output is None or not output.is_dir():
             raise RunError(409, "OUTPUT_MISSING", MESSAGES["output_missing"])
         return output

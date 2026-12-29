@@ -9,6 +9,7 @@
 
 - `--run-exports` is a folder with one folder per export. Hidden folders, and links to places outside it, are not shown.
 - `--run-output` is an existing, separate folder. Every run that processes gets its own folder in it, named after the time it was asked for.
+- `--older-output` is optional: a folder with output that you made on the command line. Its [unclear Snapchat overlays](#matching-snapchat-overlays) can then be matched on the page too, which changes the files in it. It needs a password, and has to be separate from the other two.
 
 Processing and uploading need both folders and a password, and work on macOS and Linux. Adding messages works without them, see [Messages and contacts](#messages-and-contacts).
 
@@ -119,7 +120,8 @@ If a Snapchat message has several videos or overlays, memoria [can't tell which 
 - The video with its overlay replaces the one without in the output. If you choose None for all of them, only the copies in `issues/needs_matching` are deleted. Your export is never changed.
 - If the run uploaded its files, the output is checked again after that, and **Upload again** sends the new videos. The ones without overlay stay in Immich, so delete them there if you don't want both.
 - It isn't possible while the output is being uploaded or checked.
-- It works for output of earlier versions as well, but not for output of the command line in other folders.
+- It works for output of earlier versions as well.
+- For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is below the list of exports. Don't upload or process that output at the same time, as the site can't know about it. Afterwards, `--upload-only` sends the new videos to Immich.
 - Processing the same export again starts over with the videos without overlay.
 
 ## Contact names in captions
@@ -157,5 +159,7 @@ All of it needs the login, unless the site runs with `--no-login`. Errors have a
 | `GET /api/runs/{id}/overlays` | Snapchat messages whose overlays aren't clear, with the number of videos and overlays of each |
 | `GET /api/runs/{id}/overlays/{case}/videos/{n}` | A video of a message, counted from 0. `overlays/{n}` is an overlay as PNG |
 | `POST /api/runs/{id}/overlays/{case}` | Adds the overlays: `{"overlays": [1, null]}` has the overlay of each video, or `null`. Answers when the videos are written |
+
+`{id}` can be `older` in these three, for the folder of `--older-output`.
 
 The older requests under `/api/import` still work, and use the same queue: `start`, `status`, `cancel` and `history`.
