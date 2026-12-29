@@ -72,7 +72,7 @@ class MediaProcessor:
         attachment.size_bytes = source_path.stat().st_size
         
         # Calculate checksum
-        attachment.checksum = self._calculate_checksum(source_path)
+        attachment.checksum = self.checksum(source_path)
         
         # Media metadata (dimensions, duration) skipped for import speed
         # Can be populated on-demand when viewing attachments
@@ -94,7 +94,7 @@ class MediaProcessor:
         elif attachment.mime_type.startswith('audio/'):
             attachment.duration_ms = self._get_audio_duration(file_path)
     
-    def _calculate_checksum(self, path: Path) -> str:
+    def checksum(self, path: Path) -> str:
         """
         Calculate xxhash64 checksum of a file.
         

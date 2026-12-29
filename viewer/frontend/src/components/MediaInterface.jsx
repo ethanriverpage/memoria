@@ -4,7 +4,7 @@ import { usePagedList } from '../hooks/usePagedList';
 import { useUrlFilters } from '../hooks/useUrlFilters';
 import { formatDateShort } from '../utils/dateFormat';
 import { formatPlaybackTime } from '../utils/format';
-import { PLATFORM_OPTIONS } from '../utils/platformTheme';
+import { getPlatformName, MEDIA_SOURCE_OPTIONS } from '../utils/platformTheme';
 import ContactAutocomplete from './common/ContactAutocomplete';
 import MediaModal from './MediaModal';
 import FileIcon from './ui/FileIcon';
@@ -30,7 +30,8 @@ const PRELOAD_ITEMS = 5;
 
 /** What a photo or video is, for people who can't see it. */
 function describeItem(item) {
-  const sender = item.is_from_me ? 'you' : (item.sender || item.contact)?.display_name;
+  let sender = item.is_from_me ? 'you' : (item.sender || item.contact)?.display_name;
+  if (!item.message_id) sender = getPlatformName(item.platform);
   return [
     item.is_video ? 'Video' : 'Photo',
     sender && `from ${sender},`,
@@ -95,7 +96,7 @@ function MediaInterface({
       .then(setStats)
       .catch((err) => console.error('Failed to load media stats:', err));
   }, [dataVersion]);
-  const platformOptions = PLATFORM_OPTIONS
+  const platformOptions = MEDIA_SOURCE_OPTIONS
     .map((option) => ({ ...option, count: stats ? stats.by_platform[option.value] || 0 : undefined }))
     .filter(({ value, count }) => count !== 0 || platforms.includes(value));
 
@@ -138,7 +139,7 @@ function MediaInterface({
         <EmptyState
           icon="image"
           title="No media yet"
-          action={{ label: 'Import messages', onClick: onOpenExports }}
+          action={{ label: 'Add an export', onClick: onOpenExports }}
         />
       );
     }

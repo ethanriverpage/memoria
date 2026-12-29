@@ -102,6 +102,8 @@ class NormalizedMessage:
         - Google Chat: google_chat:{message_id}
         - Snapchat: snapchat:{conv_id}:{timestamp_micros}:{sender}:{content_hash}
         - Instagram: instagram:v2:{conv_id}:{timestamp}:{content_hash}
+        - Discord: discord:{message_id}
+        - Google Voice: google_voice:{ID that its processor builds from the content}
 
         Instagram's exports have no message IDs, and the names in them change.
         So this ID leaves out the sender, and only tells messages apart that were
@@ -121,8 +123,12 @@ class NormalizedMessage:
                 return f"{base_id}:v{self.raw_metadata['edit_version']}"
             return base_id
 
-        elif self.platform == Platform.GOOGLE_CHAT:
-            return f"google_chat:{self.platform_id}"
+        elif self.platform in (
+            Platform.GOOGLE_CHAT,
+            Platform.DISCORD,
+            Platform.GOOGLE_VOICE,
+        ):
+            return f"{self.platform.value}:{self.platform_id}"
 
         elif self.platform == Platform.SNAPCHAT:
             # Snapchat needs content hash for ID
@@ -190,6 +196,17 @@ class NormalizedMessage:
 
 
 @dataclass
+class NormalizedMediaItem:
+    """A photo or video as extracted from an export, which doesn't belong to a message."""
+
+    platform: Platform
+    file: AttachmentRef
+    timestamp: datetime  # UTC normalized
+    caption: Optional[str] = None
+    album: Optional[str] = None
+
+
+@dataclass
 class MeIdentity:
     """
     Information about the export owner's identity on a platform.
@@ -212,7 +229,7 @@ class ExportInfo:
     path: Path
     platform: Platform
     confidence: float  # Detection confidence 0.0-1.0
-    estimated_messages: int = 0
+    estimated_messages: int = 0  # Or photos and videos, for a platform with only these
     me_identity: Optional[MeIdentity] = None
 
 

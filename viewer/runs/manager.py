@@ -316,9 +316,10 @@ class RunManager:
         for name, item in sorted(items.items()):
             export = found.get(name)
             messages = export and {
-                "platform": export.platform,
+                "platforms": list(export.platforms),
                 "estimated": export.estimated,
-                "added": added.get(name),
+                "added": added[name].count if name in added else None,
+                "is_complete": name in added and added[name].is_complete,
                 "last_run": imports.get(name),
             }
             result.append(

@@ -16,6 +16,7 @@ function StatisticsSection({ dataVersion }) {
   const { first_message: first, last_message: last } = stats.timeline || {};
   const platforms = Object.entries(stats.by_platform || {})
     .sort(([, a], [, b]) => b.messages - a.messages);
+  const media = Object.entries(stats.media_by_platform || {}).sort(([, a], [, b]) => b - a);
   return (
     <>
       <Group title="Archive">
@@ -27,7 +28,7 @@ function StatisticsSection({ dataVersion }) {
           <Row label="Dates" value={`${formatDateShort(first)} to ${formatDateShort(last)}`} />
         )}
       </Group>
-      {platforms.length > 0 && (
+      {platforms.length + media.length > 0 && (
         <Group title="Platforms">
           {platforms.map(([platform, counts]) => (
             <Row
@@ -36,6 +37,14 @@ function StatisticsSection({ dataVersion }) {
               label={getPlatformName(platform)}
               detail={plural(counts.conversations, 'conversation')}
               value={plural(counts.messages, 'message')}
+            />
+          ))}
+          {media.map(([platform, count]) => (
+            <Row
+              key={platform}
+              leading={<PlatformIcon platform={platform} decorative />}
+              label={getPlatformName(platform)}
+              value={plural(count, 'item')}
             />
           ))}
         </Group>

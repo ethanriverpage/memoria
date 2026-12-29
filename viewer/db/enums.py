@@ -9,7 +9,20 @@ class Platform(str, Enum):
     GOOGLE_CHAT = "google_chat"
     INSTAGRAM = "instagram"
     SNAPCHAT = "snapchat"
+    DISCORD = "discord"
+    GOOGLE_VOICE = "google_voice"
     VCARD = "vcard"  # For contacts imported from vCard files
+    
+    # Only photos and videos, which don't belong to a message
+    GOOGLE_PHOTOS = "google_photos"
+    SNAPCHAT_MEMORIES = "snapchat_memories"
+    INSTAGRAM_MEDIA = "instagram_media"  # Posts, stories and other public media
+
+
+# The platforms that have photos and videos instead of messages
+MEDIA_PLATFORMS = frozenset(
+    {Platform.GOOGLE_PHOTOS, Platform.SNAPCHAT_MEMORIES, Platform.INSTAGRAM_MEDIA}
+)
 
 
 class IdentityType(str, Enum):

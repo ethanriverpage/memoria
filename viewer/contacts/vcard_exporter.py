@@ -34,6 +34,7 @@ SOCIAL_PROFILE_TYPES = {
     Platform.INSTAGRAM: "instagram",
     Platform.SNAPCHAT: "snapchat",
     Platform.GOOGLE_CHAT: "googlechat",
+    Platform.DISCORD: "discord",
     Platform.IMESSAGE: None,  # Uses phone/email, not username
 }
 

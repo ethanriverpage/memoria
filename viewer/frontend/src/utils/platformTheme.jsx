@@ -7,6 +7,11 @@ export const Platform = {
   INSTAGRAM: 'instagram',
   SNAPCHAT: 'snapchat',
   GOOGLE_CHAT: 'google_chat',
+  DISCORD: 'discord',
+  GOOGLE_VOICE: 'google_voice',
+  GOOGLE_PHOTOS: 'google_photos',
+  SNAPCHAT_MEMORIES: 'snapchat_memories',
+  INSTAGRAM_MEDIA: 'instagram_media',
   VCARD: 'vcard',
   WEAVER: 'weaver',
   CONTACTS: 'contacts',
@@ -65,6 +70,35 @@ const googleChatIcon = (
   </svg>
 );
 
+const discordIcon = (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="100%" height="100%">
+    <rect x="4" y="4" width="40" height="40" rx="9" fill="#5865f2" />
+    <path
+      fill="#fff"
+      d="M33.6 15.4a21 21 0 0 0-5.2-1.6l-.7 1.4a19.5 19.5 0 0 0-7.4 0l-.7-1.400a21 21 0 0 0-5.2 1.600C11.1 20.3 10.2 25.1 10.6 29.800a21 21 0 0 0 6.4 3.300l1.4-2.200a13 13 0 0 1-2.2-1l.5-.4a15 15 0 0 0 14.6 0l.5.4a13 13 0 0 1-2.2 1l1.4 2.200a21 21 0 0 0 6.4-3.300c.5-5.5-.9-10.2-3.8-14.400zM19.7 27c-1.3 0-2.3-1.2-2.3-2.600s1-2.6 2.3-2.6 2.3 1.2 2.3 2.6-1 2.6-2.3 2.600zm8.6 0c-1.3 0-2.3-1.2-2.3-2.600s1-2.6 2.3-2.6 2.3 1.2 2.3 2.6-1 2.6-2.3 2.600z"
+    />
+  </svg>
+);
+
+const googleVoiceIcon = (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="100%" height="100%">
+    <path fill="#0f9d58" d="M24 4a18 18 0 1 0 0 36h1v5c9-4.5 17-12 17-23A18 18 0 0 0 24 4z" />
+    <path
+      fill="#fff"
+      d="M18.5 13.500l3 5.5-2.5 2.500c1.2 2.8 3.2 4.8 6 6l2.5-2.5 5.5 3c0 3-2 5-4.5 5C20.5 33 14 26.5 13.5 18c0-2.5 2-4.5 5-4.500z"
+    />
+  </svg>
+);
+
+const googlePhotosIcon = (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="100%" height="100%">
+    <path fill="#fbbc04" d="M13.5 13.500A10.5 10.5 0 0 1 24 24H4a1 1 0 0 1-1-1 10.5 10.5 0 0 1 10.5-9.500z" />
+    <path fill="#ea4335" d="M34.5 13.500A10.5 10.5 0 0 1 24 24V4a1 1 0 0 1 1-1 10.5 10.5 0 0 1 9.5 10.500z" />
+    <path fill="#4285f4" d="M34.5 34.500A10.5 10.5 0 0 1 24 24h20a1 1 0 0 1 1 1 10.5 10.5 0 0 1-10.5 9.500z" />
+    <path fill="#34a853" d="M13.5 34.500A10.5 10.5 0 0 1 24 24v20a1 1 0 0 1-1 1 10.5 10.5 0 0 1-9.5-10.500z" />
+  </svg>
+);
+
 const vcardIcon = (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="100%" height="100%">
     <path fill="#bdbdbd" d="M42,11v4l-6,1l1-10C39.76,6,42,8.24,42,11z"></path>
@@ -114,6 +148,26 @@ export const platformConfig = {
     name: 'Google Chat',
     icon: googleChatIcon,
   },
+  [Platform.DISCORD]: {
+    name: 'Discord',
+    icon: discordIcon,
+  },
+  [Platform.GOOGLE_VOICE]: {
+    name: 'Google Voice',
+    icon: googleVoiceIcon,
+  },
+  [Platform.GOOGLE_PHOTOS]: {
+    name: 'Google Photos',
+    icon: googlePhotosIcon,
+  },
+  [Platform.SNAPCHAT_MEMORIES]: {
+    name: 'Snapchat Memories',
+    icon: snapchatIcon,
+  },
+  [Platform.INSTAGRAM_MEDIA]: {
+    name: 'Instagram posts',
+    icon: instagramIcon,
+  },
   [Platform.VCARD]: {
     name: 'Contacts',
     icon: vcardIcon,
@@ -159,7 +213,14 @@ const toOption = (platform) => ({ value: platform, label: getPlatformName(platfo
 /** Platforms with messages, as options of a filter menu. */
 export const PLATFORM_OPTIONS = [
   Platform.IMESSAGE, Platform.INSTAGRAM, Platform.SNAPCHAT, Platform.GOOGLE_CHAT,
+  Platform.GOOGLE_VOICE, Platform.DISCORD,
 ].map(toOption);
+
+/** Where photos and videos can be from: also what doesn't belong to a message. */
+export const MEDIA_SOURCE_OPTIONS = [
+  ...PLATFORM_OPTIONS,
+  ...[Platform.GOOGLE_PHOTOS, Platform.SNAPCHAT_MEMORIES, Platform.INSTAGRAM_MEDIA].map(toOption),
+];
 
 /** Where contacts can be from: also Weaver, which has no messages. */
 export const CONTACT_SOURCE_OPTIONS = [...PLATFORM_OPTIONS, toOption(Platform.WEAVER)];

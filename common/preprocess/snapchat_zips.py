@@ -78,10 +78,16 @@ def has_messages(export: Path) -> bool:
 
 def has_memories(export: Path) -> bool:
     """Whether the zips in a folder have Memories."""
+    return count_memories(export) > 0
+
+
+def count_memories(export: Path) -> int:
+    """Return how many Memories the zips in a folder have, or 0 without their list."""
     names = _names(export)
-    return _MEMORIES_LIST in names and any(
-        match and match["kind"] == "main" for match in map(_MEMORY.fullmatch, names)
-    )
+    if _MEMORIES_LIST not in names:
+        return 0
+    matches = map(_MEMORY.fullmatch, names)
+    return sum(match is not None and match["kind"] == "main" for match in matches)
 
 
 def unpacked_size(export: Path) -> int:
