@@ -15,7 +15,8 @@ export const isChanging = (run) => isActive(run) || Boolean(run.is_checking);
 export const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
 
 /** The exports of a run, such as "imessage-mac" or "imessage-mac and 2 more". */
-export function getRunName({ exports: names }) {
+export function getRunName({ exports: names, upload_of: uploadOf }) {
+  if (!names.length && uploadOf) return 'Matched Snapchat videos';
   if (!names.length) return 'Import'; // An old one that only had contacts
   return names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0];
 }
@@ -365,7 +366,7 @@ const PHASES = {
 
 /** What to do with the exports of a run, such as "Add messages and process". */
 export function describeTask(run) {
-  if (run.upload_of) return 'Upload again';
+  if (run.upload_of) return run.upload_of === run.id ? 'Upload' : 'Upload again';
   const files = run.upload ? 'Process and upload' : 'Process only';
   if (!run.messages) return files;
   if (!run.process) return isContactsRun(run) ? 'Add contacts' : 'Add messages';

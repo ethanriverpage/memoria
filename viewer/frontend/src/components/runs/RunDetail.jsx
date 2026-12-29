@@ -211,13 +211,13 @@ function ProblemGroup({ run }) {
   );
 }
 
-/** Leads to another run of the same output. */
 /** Why overlays can't be matched now, if so. */
 function getMatchingBlock(run) {
   if (run.later_upload && isActive(run.later_upload)) return 'Available after the upload';
   return run.is_checking ? 'Available after the archive check' : undefined;
 }
 
+/** Leads to another run of the same output. */
 function RunLink({ id, children }) {
   return <a className={styles.link} href={`#exports?run=${id}`}>{children}</a>;
 }
@@ -228,7 +228,7 @@ function FactsGroup({ run }) {
     <Group title="Details">
       {run.exports.length > 1 && <Row label="Exports" detail={run.exports.join(', ')} />}
       <Row label="Task" value={describeTask(run)} />
-      {run.upload_of && (
+      {run.upload_of && run.upload_of !== run.id && (
         <Row label="Uploads the output of" value={<RunLink id={run.upload_of}>The original run</RunLink>} />
       )}
       {run.started_at && <Row label="Started" value={formatDateAndTime(run.started_at)} />}
@@ -344,9 +344,13 @@ function RunDetail({
           <OverlayMatching
             id={run.id}
             blocked={getMatchingBlock(run)}
-            onAdded={() => {
+            uploads={canUpload && Boolean(run.can_check)}
+            onAdded={(isUploaded) => {
+              onChange();
               // Finds out that the new files aren't in Immich yet, so that they can be uploaded
-              if (run.can_check === 'available') startCheck(run.id).catch(() => {}).then(refresh);
+              if (!isUploaded && run.can_check === 'available') {
+                startCheck(run.id).catch(() => {}).then(refresh);
+              }
             }}
           />
         )}

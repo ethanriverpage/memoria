@@ -101,7 +101,9 @@ class Run:
     upload_reason: Optional[str] = None
     events_end: Optional[int] = None  # Position in the events where the run ended
     progress: Optional[Dict[str, Any]] = None
-    upload_of: Optional[str] = None  # ID of the run whose output is uploaded again
+    # ID of the run whose output is uploaded again. Its own if it uploads videos that
+    # got a Snapchat overlay on the site, which have no folder in the output
+    upload_of: Optional[str] = None
     process: bool = True  # Also for a run that only uploads
     process_started_at: Optional[str] = None  # None in runs from before imports
     messages: bool = False  # Whether to add the messages to the site
@@ -115,6 +117,11 @@ class Run:
     @property
     def is_over(self) -> bool:
         return self.state not in (QUEUED, RUNNING)
+
+    @property
+    def is_matched(self) -> bool:
+        """Whether it uploads videos that got an overlay on the site."""
+        return self.upload_of == self.id
 
     @property
     def is_importing(self) -> bool:

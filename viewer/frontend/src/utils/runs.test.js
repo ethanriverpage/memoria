@@ -461,3 +461,13 @@ test('what is preselected for a run', () => {
   assert.equal(countParts(1, 3), '1 of 3 exports');
   assert.equal(countParts(3, 3), null);
 });
+
+test('an upload of videos that got their overlay on the site', () => {
+  const run = makeRun({
+    id: 'run_1', upload_of: 'run_1', exports: [], upload: true, upload_result: 'complete',
+  });
+  assert.equal(getRunName(run), 'Matched Snapchat videos');
+  assert.equal(describeTask(run), 'Upload');
+  assert.equal(describeTask({ ...run, id: 'run_2' }), 'Upload again');
+  assert.equal(getRunName({ exports: [] }), 'Import');
+});
