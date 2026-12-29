@@ -5,6 +5,7 @@ import shutil
 import subprocess
 
 import pytest
+from PIL import Image
 
 from common.files.written import RECORD_NAME
 from processors.snapchat_messages import matching
@@ -98,6 +99,37 @@ def test_a_video_without_overlay_stays_as_it_is(run, output):
     assert "carl" in str(tags) and "Hiking" in str(tags)
     assert len([n for n in names(output) if "20240402" in n]) == 2
     assert not any(folder.exists() for folder in case.folders)
+
+
+def test_one_overlay_on_several_videos(run, output):
+    case = find_cases(run)[1]
+    made = apply_matches(case, [0, 0])
+    assert {video_name(p)[0] for p in made} == {v.name for v in case.videos}
+    found = [n for n in names(output) if "20240402" in n]
+    assert found == sorted(p.name for p in made) and len(found) == 2
+
+
+def test_one_overlay_on_the_same_file_twice(run, output):
+    """The new videos would be the same too, so there is one of them."""
+    case = find_cases(run)[1]
+    plain = [n for n in names(output) if "20240402" in n]
+    shutil.copyfile(case.videos[0], case.videos[1])
+    made = apply_matches(case, [0, 0])
+    assert len(set(made)) == 1 and made[0].is_file()
+    # The video that is no longer in the case is still there
+    left = [n for n in names(output) if "20240402" in n]
+    assert len(left) == 2 and len(set(left) & set(plain)) == 1
+
+
+def test_blank_overlays_are_left_out(run):
+    case = find_cases(run)[0]
+    blank = Image.new("RGBA", (180, 320), (255, 255, 255, 0))
+    blank.save(case.overlays[0])
+    assert find_cases(run)[0].overlays == case.overlays[1:]
+    blank.save(case.overlays[1])
+    assert len(find_cases(run)) == 2
+    case.overlays[1].write_bytes(b"damaged")  # Has to be shown as damaged
+    assert find_cases(run)[0].overlays == case.overlays[1:]
 
 
 def test_nothing_to_add_only_deletes_the_case(run, output):

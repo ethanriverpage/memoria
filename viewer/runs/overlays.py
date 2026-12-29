@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from common.media.overlay import open_overlay_image
+from common.media.overlay import find_visible_part, open_overlay_image
 from processors.snapchat_messages.matching import (
     MatchError,
     OverlayCase,
@@ -69,13 +69,23 @@ class OverlayMatcher:
         """Return the path of a video of a case."""
         return self._pick(self._find(output, id).videos, number)
 
-    def overlay(self, output: Path, id: str, number: int) -> bytes:
-        """Return an overlay of a case as a PNG, whatever its own format is."""
+    def overlay(
+        self, output: Path, id: str, number: int, cropped: bool = False
+    ) -> bytes:
+        """Return an overlay of a case as a PNG, whatever its own format is.
+
+        Args:
+            output: Output folder of the run.
+            id: The case.
+            number: Position of the overlay.
+            cropped: Leave out the transparent part around it.
+        """
         path = self._pick(self._find(output, id).overlays, number)
         try:
             buffer = io.BytesIO()
             with open_overlay_image(path) as image:
-                image.convert("RGBA").save(buffer, "PNG")
+                box = find_visible_part(image) if cropped else None
+                image.convert("RGBA").crop(box).save(buffer, "PNG")
         except Exception:
             raise RunError(
                 404, "OVERLAY_DAMAGED", "This overlay can't be shown."
@@ -105,7 +115,6 @@ class OverlayMatcher:
                 numbers = [number for number in chosen if number is not None]
                 if (
                     len(chosen) != len(case.videos)
-                    or len(set(numbers)) != len(numbers)
                     or not all(0 <= n < len(case.overlays) for n in numbers)
                 ):
                     raise RunError(

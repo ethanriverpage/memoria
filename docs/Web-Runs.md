@@ -114,13 +114,14 @@ It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-
 
 ## Matching Snapchat overlays
 
-If a Snapchat message has several videos or overlays, memoria [can't tell which belong together](Snapchat-Export#ambiguous-overlay-matching). The run then has **Match Snapchat overlays**. Choose the overlay of each video, or None, and it is shown on the video right away. **Skip** leaves a message for later.
+If a Snapchat message has several videos or overlays, memoria [can't tell which belong together](Snapchat-Export#ambiguous-overlay-matching). The run then has **Match Snapchat overlays**. Choose the overlay of each video, or None, and it is shown on the video right away. Several videos can have the same overlay, such as two copies of one video. **Skip** leaves a message for later.
 
 - Saving goes on in the background while you look at the next message. If you close the page meanwhile, it is finished all the same.
 - The video with its overlay replaces the one without in the output. If you choose None for all of them, only the copies in `issues/needs_matching` are deleted. Your export is never changed.
 - If the run uploaded its files, the output is checked again after that, and **Upload again** sends the new videos. The ones without overlay stay in Immich, so delete them there if you don't want both.
 - It isn't possible while the output is being uploaded or checked.
 - It works for output of earlier versions as well.
+- Overlays that are completely transparent are left out, as there is nothing to add. If a message has no others, you aren't asked about it.
 - For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is above the list of exports. Don't upload or process that output at the same time, as the site can't know about it. Afterwards, `--upload-only` sends the new videos to Immich.
 - Processing the same export again starts over with the videos without overlay.
 
@@ -157,7 +158,7 @@ All of it needs the login, unless the site runs with `--no-login`. Errors have a
 | `GET /api/runs/{id}/events?since=&limit=` | [Events](Run-Events) after a position. Continue with `next` until `finished` |
 | `GET /api/runs/{id}/problems` | Number of problems for each reason |
 | `GET /api/runs/{id}/overlays` | Snapchat messages whose overlays aren't clear, with the number of videos and overlays of each |
-| `GET /api/runs/{id}/overlays/{case}/videos/{n}` | A video of a message, counted from 0. `overlays/{n}` is an overlay as PNG |
+| `GET /api/runs/{id}/overlays/{case}/videos/{n}` | A video of a message, counted from 0. `overlays/{n}` is an overlay as PNG, and `?cropped=true` leaves out the transparent part around it |
 | `POST /api/runs/{id}/overlays/{case}` | Adds the overlays: `{"overlays": [1, null]}` has the overlay of each video, or `null`. Answers when the videos are written |
 
 `{id}` can be `older` in these three, for the folder of `--older-output`.

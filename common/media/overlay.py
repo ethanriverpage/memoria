@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from PIL import Image  # type: ignore
 
@@ -106,6 +106,11 @@ def open_overlay_image(overlay_path: Path) -> Image.Image:
     else:
         # Regular image file - open directly
         return Image.open(overlay_path)
+
+
+def find_visible_part(overlay: Image.Image) -> Optional[Tuple[int, int, int, int]]:
+    """Return the box around everything that isn't transparent, or None if all is."""
+    return overlay.convert("RGBA").getchannel("A").getbbox()
 
 
 class OverlayProcessingError(RuntimeError):

@@ -718,9 +718,11 @@ class RunManager:
         """Return the path of a video from overlay_cases()."""
         return self._overlays.video(self._require_output(id), case, number)
 
-    def overlay_picture(self, id: str, case: str, number: int) -> bytes:
+    def overlay_picture(
+        self, id: str, case: str, number: int, cropped: bool = False
+    ) -> bytes:
         """Return an overlay from overlay_cases() as a PNG."""
-        return self._overlays.overlay(self._require_output(id), case, number)
+        return self._overlays.overlay(self._require_output(id), case, number, cropped)
 
     def match_overlays(self, id: str, case: str, chosen: List[Optional[int]]) -> None:
         """Add the chosen overlays to the videos of a case.
