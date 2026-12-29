@@ -127,7 +127,9 @@ class DeduplicationEngine:
         # Never dedupe reactions - they're tied to parent messages and lack stable
         # cross-account identifiers (the dedup_key would only hash empty text since
         # reactions have no text content, causing collisions with parents/other reactions)
-        if is_group and not message.is_from_me:
+        # Never on Discord: message IDs are the same for everybody there, so a message
+        # with another ID is another one, even if it has the same text and minute
+        if is_group and not message.is_from_me and message.platform != Platform.DISCORD:
             # Skip dedup_key generation for reactions
             if message.message_type == MessageType.REACTION:
                 return DuplicateCheckResult(

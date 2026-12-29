@@ -442,6 +442,9 @@ class ImportCoordinator:
                 )
 
                 if dedup_result.action == DuplicateAction.SKIP:
+                    # Data packages from Discord have no files, but other exports do
+                    if msg.platform == Platform.DISCORD:
+                        self.media_processor.fill_missing(canonical_id, msg.attachments)
                     import_log.messages_skipped += 1
                     self.progress.increment_skipped()
                     continue
