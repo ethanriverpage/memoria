@@ -121,7 +121,7 @@ If a Snapchat message has several videos or overlays, memoria [can't tell which 
 - If the run uploaded its files, the output is checked again after that, and **Upload again** sends the new videos. The ones without overlay stay in Immich, so delete them there if you don't want both.
 - It isn't possible while the output is being uploaded or checked.
 - It works for output of earlier versions as well.
-- For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is below the list of exports. Don't upload or process that output at the same time, as the site can't know about it. Afterwards, `--upload-only` sends the new videos to Immich.
+- For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is above the list of exports. Don't upload or process that output at the same time, as the site can't know about it. Afterwards, `--upload-only` sends the new videos to Immich.
 - Processing the same export again starts over with the videos without overlay.
 
 ## Contact names in captions

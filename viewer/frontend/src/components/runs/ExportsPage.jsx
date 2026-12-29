@@ -131,12 +131,12 @@ function ExportsPage({ exports, status, selected, onSelect, onRun, onShowRuns })
             onClick={exports.reload}
           />
         </div>
-        {content}
         <OverlayMatching
           id={OLDER_OUTPUT}
           place=" in older output"
           doneDetail={status.immich_configured && 'Upload the output again to send the new videos'}
         />
+        {content}
       </div>
     </div>
   );
