@@ -3,9 +3,8 @@
 import logging
 import os
 import threading
-import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, List, Optional, Type
 
 from common.files.types import ALL_EXTENSIONS
 from common.preprocess import snapchat_zips
@@ -16,7 +15,6 @@ from processors.registry import ProcessorRegistry
 
 logger = logging.getLogger(__name__)
 
-_DETECTION_SECONDS = 300
 # The export only has links to the files, which are downloaded by a run
 _DOWNLOADED = {"Discord"}
 
@@ -35,8 +33,6 @@ class ExportFolder:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self._registry: Optional[ProcessorRegistry] = None
-        self._detected: Dict[str, Tuple[float, int, List[Type[ProcessorBase]]]] = {}
-        self._media: Dict[str, Tuple[float, bool]] = {}
         self._lock = threading.Lock()
 
     def is_available(self) -> bool:
@@ -88,33 +84,22 @@ class ExportFolder:
         """Return how many bytes the zips of an export need while a run reads them."""
         return snapchat_zips.unpacked_size(path)
 
-    def processors(self, name: str, refresh: bool = False) -> List[str]:
-        """List the processors that recognize an export.
+    def describe(self, path: Path) -> Dict[str, Any]:
+        """Return what can be done with an export. Large ones take a while.
 
-        Args:
-            name: The export.
-            refresh: Look again, also if it seems to be the same.
+        Returns:
+            Names of the processors that recognize it, the albums that can receive its
+            files, and whether it has_media to process. Empty if nothing recognizes it.
         """
-        if refresh:
-            with self._lock:
-                self._detected.pop(name, None)
-        return [p.get_name() for p in self._detect(name)]
-
-    def has_media(self, name: str) -> bool:
-        """Whether there is something to process in an export."""
-        processors = self._detect(name)
-        with self._lock:
-            known = self._detected.get(name)
-            if known and name in self._media and self._media[name][0] == known[0]:
-                return self._media[name][1]
-        found = bool(processors) and (
-            any(p.get_name() in _DOWNLOADED for p in processors)
-            or self._find_media(self.root / name)
-        )
-        if known:
-            with self._lock:
-                self._media[name] = (known[0], found)
-        return found
+        processors = self._detect(path)
+        if not processors:
+            return {}
+        names = [p.get_name() for p in processors]
+        return {
+            "processors": names,
+            "albums": self._list_albums(processors, path),
+            "has_media": not _DOWNLOADED.isdisjoint(names) or self._find_media(path),
+        }
 
     @staticmethod
     def _find_media(path: Path) -> bool:
@@ -130,28 +115,21 @@ class ExportFolder:
 
     def albums(self, name: str) -> List[str]:
         """List the albums that can receive files of an export."""
-        path = str(self.root / name)
-        found = [a for p in self._detect(name) for a in possible_albums(p, path)]
+        path = self.root / name
+        return self._list_albums(self._detect(path), path)
+
+    @staticmethod
+    def _list_albums(processors: List[Type[ProcessorBase]], path: Path) -> List[str]:
+        found = [a for p in processors for a in possible_albums(p, str(path))]
         return list(dict.fromkeys(found))
 
-    def _detect(self, name: str) -> List[Type[ProcessorBase]]:
-        path = self.root / name
-        try:
-            changed = path.stat().st_mtime_ns
-        except OSError:
-            return []
+    def _detect(self, path: Path) -> List[Type[ProcessorBase]]:
         with self._lock:
-            known = self._detected.get(name)
-            now = time.monotonic()
-            if known and known[1] == changed and now - known[0] < _DETECTION_SECONDS:
-                return known[2]
             if self._registry is None:
                 registry = ProcessorRegistry()
                 load_all_processors(registry, quiet=True)
                 self._registry = registry
-            found = self._registry.detect_all(path)
-            self._detected[name] = (now, changed, found)
-            return found
+            return self._registry.detect_all(path)
 
     def _is_export(self, entry: os.DirEntry) -> bool:
         # Names with control characters can't be shown or sent

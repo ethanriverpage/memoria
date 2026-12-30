@@ -30,6 +30,7 @@ function Part({ label, status, run }) {
 /** What an export has, and what became of it. */
 function ExportDetail({ item }) {
   const { processors, messages, last_run: lastRun, can_process: canProcess } = item;
+  if (item.is_checking) return <Status status={{ label: 'Checking', busy: true }} />;
   if (!processors.length && !messages) return 'Not recognized';
   const isContacts = messages?.platforms.includes('contacts');
   // Named after its platforms if nothing else recognizes the export
@@ -128,7 +129,7 @@ function ExportsPage({ exports, status, selected, onSelect, onRun, onChange, onS
           <IconButton
             icon="refresh"
             label="Look for exports again"
-            busy={exports.loading}
+            busy={exports.loading || Boolean(exports.data?.checking)}
             onClick={exports.reload}
           />
         </div>

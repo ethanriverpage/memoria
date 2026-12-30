@@ -1,25 +1,19 @@
 """The exports whose messages, photos and videos the site can show."""
 
 import logging
-import os
 import sqlite3
-import threading
-import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import viewer.processors  # noqa: F401  # Registers them
 from viewer.db import get_connection
 from viewer.pipeline.coordinator import CONTACTS_FILE
 from viewer.processors.registry import get_registry
-from viewer.processors.types import ExportInfo
-from viewer.runs.exports import ExportError
 
 logger = logging.getLogger(__name__)
 
 CONTACTS = "contacts"  # Instead of a platform
-_SCAN_SECONDS = 300
 
 
 class MessageExport(NamedTuple):
@@ -33,47 +27,43 @@ class MessageExport(NamedTuple):
 
 
 class MessageFolder:
-    """A folder with exports for the site, which are addressed by name only."""
+    """A folder with exports for the site."""
 
     def __init__(self, root: Path):
         self.root = root
-        self._lock = threading.Lock()
-        self._scanned: Optional[Tuple[float, Any, Dict[str, MessageExport]]] = None
 
-    def exports(self, refresh: bool = False) -> Dict[str, MessageExport]:
-        """Return the exports by name. Looking into large ones takes a moment.
+    def folders(self) -> List[Path]:
+        """List what can be an export, or a folder that exports are sorted into."""
+        return get_registry().list_folders(self.root)
+
+    @staticmethod
+    def describe(folder: Path) -> List[Dict[str, Any]]:
+        """List what a folder has for the site. Counting it takes a while."""
+        return [
+            {
+                "path": str(info.path),
+                # The same export can be there twice, once as a link
+                "real_path": str(info.path.resolve()),
+                "platform": info.platform.value,
+                "estimated": info.estimated_messages,
+            }
+            for info in get_registry().scan_folder(folder)
+        ]
+
+    def exports(
+        self, described: Iterable[List[Dict[str, Any]]]
+    ) -> Dict[str, MessageExport]:
+        """Return the exports by name.
 
         Args:
-            refresh: Look again, also if no folder was added or removed.
+            described: From describe(), in the order of the folders.
         """
-        with self._lock:
-            folders = self._list_folders()
-            now = time.monotonic()
-            if self._scanned and not refresh:
-                scanned, known, exports = self._scanned
-                if known == folders and now - scanned < _SCAN_SECONDS:
-                    return exports
-            exports = self._scan()
-            self._scanned = (now, folders, exports)
-            return exports
-
-    def resolve(self, name: str) -> MessageExport:
-        """Return an export.
-
-        Raises:
-            ExportError: If there is none with this name that has something to show
-        """
-        export = self.exports().get(name)
-        if export is None or not export.path.exists():
-            raise ExportError(
-                "NO_MESSAGES", "There is nothing in this export that can be added."
-            )
-        return export
-
-    def _scan(self) -> Dict[str, MessageExport]:
-        found: Dict[Path, List[ExportInfo]] = {}
-        for info in get_registry().scan_import_directory(self.root):
-            found.setdefault(info.path, []).append(info)
+        unique: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for item in (item for items in described for item in items):
+            unique.setdefault((item["real_path"], item["platform"]), item)
+        found: Dict[Path, List[Dict[str, Any]]] = {}
+        for item in unique.values():
+            found.setdefault(Path(item["path"]), []).append(item)
         times = Counter(path.name for path in found)
         exports = {}
         contacts = self.root / CONTACTS_FILE
@@ -81,7 +71,7 @@ class MessageFolder:
             exports[CONTACTS_FILE] = MessageExport(
                 CONTACTS_FILE, contacts, (CONTACTS,), None, None
             )
-        for path, infos in found.items():
+        for path, items in found.items():
             relative = path.relative_to(self.root)
             name = path.name
             if times[name] > 1:
@@ -89,23 +79,11 @@ class MessageFolder:
             exports[name] = MessageExport(
                 name,
                 path,
-                tuple(info.platform.value for info in infos),
-                sum(info.estimated_messages for info in infos),
+                tuple(sorted(item["platform"] for item in items)),
+                sum(item["estimated"] for item in items),
                 relative.parts[0] if len(relative.parts) > 1 else None,
             )
         return exports
-
-    def _list_folders(self) -> List[Tuple[str, int]]:
-        """List what is there, to notice when that changes."""
-        found = []
-        for depth in ("*", "*/*"):
-            for path in self.root.glob(depth):
-                try:
-                    if path.is_dir() or path.name == CONTACTS_FILE:
-                        found.append((str(path), os.stat(path).st_mtime_ns))
-                except OSError:
-                    continue
-        return sorted(found)
 
 
 class Added(NamedTuple):

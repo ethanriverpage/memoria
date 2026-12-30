@@ -99,8 +99,10 @@ def test_a_run_from_start_to_end(client, manager, folders):
             "can_process": False,
             "last_run": None,
             "messages": None,
+            "is_checking": False,
         }
     ]
+    assert client.get("/api/runs/exports?wait=false").json()["exports"] == exports
     response = client.post("/api/runs", json={"exports": ["a"]})
     assert response.status_code == 201
     run = response.json()

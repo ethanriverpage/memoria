@@ -138,8 +138,8 @@ class ProcessorRegistry:
             return []
         
         exports: dict[tuple[Path, Platform], ExportInfo] = {}
-        for folder in self._list_folders(import_root):
-            for export_info in self._scan_folder(folder, only):
+        for folder in self.list_folders(import_root):
+            for export_info in self.scan_folder(folder, only):
                 key = (export_info.path.resolve(), export_info.platform)
                 exports.setdefault(key, export_info)
                 logger.info(
@@ -152,7 +152,7 @@ class ProcessorRegistry:
             exports.values(), key=lambda e: (e.platform.value, e.path.name, str(e.path))
         )
     
-    def _scan_folder(
+    def scan_folder(
         self, folder: Path, only: Optional[set[str]] = None
     ) -> list[ExportInfo]:
         """
@@ -164,7 +164,7 @@ class ProcessorRegistry:
         """
         platforms = {
             path: {platform for _, _, platform in self._detect_platforms(path)}
-            for path in self._list_folders(folder)
+            for path in self.list_folders(folder)
         }
         inside = [path for path, found in platforms.items() if found]
         own = {platform for _, _, platform in self._detect_platforms(folder)}
@@ -189,7 +189,7 @@ class ProcessorRegistry:
         return name in {platform.value for platform in Platform} | {"google"}
     
     @staticmethod
-    def _list_folders(path: Path) -> list[Path]:
+    def list_folders(path: Path) -> list[Path]:
         """List the visible folders in a folder. Those that can't be read are left out."""
         try:
             return sorted(

@@ -657,11 +657,13 @@ export async function getRunsStatus() {
 }
 
 /**
- * The exports with what can be done with them, and what was done.
+ * The exports with what can be done with them, and what was done. Returns what is known
+ * now: ask again while `checking` is true. Nothing is known yet of an export that
+ * `is_checking`.
  * @param {boolean} refresh - Look into all of them again
  */
 export async function getRunExports(refresh = false) {
-  return handleResponse(await fetch(`${API_BASE_URL}/runs/exports${refresh ? '?refresh=true' : ''}`));
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/exports?wait=false${refresh ? '&refresh=true' : ''}`));
 }
 
 /**

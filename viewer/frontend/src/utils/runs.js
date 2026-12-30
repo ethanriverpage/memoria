@@ -7,7 +7,9 @@ import { plural } from './format.js';
 export const isActive = (run) => run.state === 'queued' || run.state === 'running';
 
 /** Whether there is something to do with an export from the API. */
-export const canRun = (item) => Boolean(item.messages || item.can_process);
+export const canRun = (item) => (
+  !item.is_checking && Boolean(item.messages || item.can_process)
+);
 
 /** Whether a run, or a check of its output, is still going to change. */
 export const isChanging = (run) => (

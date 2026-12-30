@@ -24,6 +24,7 @@ It lists every export once, with what the viewer has of it and what happened to 
 | Upload to Immich | The same, if [Immich is set up](Immich-Upload) and you process |
 
 - Before an upload, the page lists the albums that can receive files. Photos and videos that Immich already has, also from another backup, are [not uploaded again](Immich-Upload#skip-what-immich-already-has).
+- What is in each export is remembered, also after a restart. "Checking" is next to those that are new or have changed: looking into large ones can take minutes, above all on a network drive. The refresh button looks into all of them again.
 - If you choose several exports, each gets its own run, so that its files go to its own albums.
 - "Empty the viewer first" deletes the messages, photos and videos of all exports from the site before anything is added, but not contacts or your export files.
 - If a run was processed but not uploaded, **Upload again** sends its output to Immich without processing it again or making another copy. That is a new run, which links to the original one. It needs the output, so "Run again" is what is left if you deleted it.
@@ -241,7 +242,7 @@ All of it needs the login, unless the site runs with `--no-login`. Names of file
 | Request | What it does |
 |---------|--------------|
 | `GET /api/runs/status` | Whether processing is on, why not, whether Immich is configured, and the free bytes in the output folder. `messages` says whether messages can be added and are being added now, and its `version` changes when there are new ones |
-| `GET /api/runs/exports` | Exports with their processors, the albums that can receive their files, what the viewer can show of them in `messages`, and their last run. `platforms` there says what it is, and `is_complete` whether all of that was added. What is in them is remembered, and `?refresh=true` looks again |
+| `GET /api/runs/exports` | Exports with their processors, the albums that can receive their files, what the viewer can show of them in `messages`, and their last run. `platforms` there says what it is, and `is_complete` whether all of that was added. What is in them is remembered, and `?refresh=true` looks again. This waits for exports that are new or have changed. With `?wait=false`, it returns what is known now: `checking` says whether that may still change, and `is_checking` in an export that nothing is known of it yet |
 | `POST /api/runs` | Adds a run: `{"exports": ["name"], "messages": true, "process": true, "upload": false, "replace_messages": false}`. Without `messages` and `process`, it only processes |
 | `GET /api/runs?limit=&before=` | Runs, newest first. `before` is the last `id` of the previous page |
 | `GET /api/runs/{id}` | A run with its progress |
