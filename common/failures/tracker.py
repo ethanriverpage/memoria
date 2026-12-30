@@ -10,16 +10,31 @@ Tracks preprocessing and processing failures including:
 Generates detailed JSON reports and organizes failed files.
 """
 
+import filecmp
 import json
 import logging
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from common.files.utils import short_path
 
 logger = logging.getLogger(__name__)
+
+
+def _find_name(path: Path, is_same: Callable[[Path], bool]) -> Path:
+    """Return a name that is free, or that has the same content already.
+
+    Args:
+        path: The name to use if possible. Others get a number.
+        is_same: Whether an existing file has the content that is to be saved.
+    """
+    found, counter = path, 1
+    while found.exists() and not is_same(found):
+        found = path.with_name(f"{path.stem}_{counter}{path.suffix}")
+        counter += 1
+    return found
 
 
 class FailureTracker:
@@ -325,16 +340,11 @@ class FailureTracker:
                 context["move_error"] = "Source file not found"
                 continue
 
-            dest_path = dest_dir / source_path.name
-            if dest_path.exists():
-                counter = 1
-                stem = dest_path.stem
-                suffix = dest_path.suffix
-                while dest_path.exists():
-                    dest_path = dest_dir / f"{stem}_{counter}{suffix}"
-                    counter += 1
-
             try:
+                dest_path = _find_name(
+                    dest_dir / source_path.name,
+                    lambda path: filecmp.cmp(source_path, path, shallow=False),
+                )
                 shutil.move(str(source_path), dest_path)
                 context["moved_to"] = str(dest_path.relative_to(output_dir))
                 moved_count += 1
@@ -375,21 +385,14 @@ class FailureTracker:
                 entry["context"]["copy_error"] = "Source file not found"
                 continue
 
-            # Preserve original filename
-            dest_path = dest_dir / source_path.name
-
-            # Handle filename collisions
-            if dest_path.exists():
-                # Add counter to filename
-                counter = 1
-                stem = dest_path.stem
-                suffix = dest_path.suffix
-                while dest_path.exists():
-                    dest_path = dest_dir / f"{stem}_{counter}{suffix}"
-                    counter += 1
-
             try:
-                shutil.copy2(source_path, dest_path)
+                # Preserve original filename. An earlier run may have copied it already
+                dest_path = _find_name(
+                    dest_dir / source_path.name,
+                    lambda path: filecmp.cmp(source_path, path, shallow=False),
+                )
+                if not dest_path.exists():
+                    shutil.copy2(source_path, dest_path)
                 entry["context"]["copied_to"] = str(dest_path.relative_to(output_dir))
                 copied_count += 1
             except Exception as e:
@@ -448,18 +451,16 @@ class FailureTracker:
             filename = "".join(c if c.isalnum() or c in "-_" else "_" for c in filename)
             if len(filename) > 200:
                 filename = filename[:200]
-            dest_path = dest_dir / f"{filename}.json"
-
-            # Handle filename collisions
-            if dest_path.exists():
-                counter = 1
-                while dest_path.exists():
-                    dest_path = dest_dir / f"{filename}_{counter}.json"
-                    counter += 1
 
             try:
-                with open(dest_path, "w", encoding="utf-8") as f:
-                    json.dump(metadata, f, indent=2, ensure_ascii=False)
+                content = json.dumps(metadata, indent=2, ensure_ascii=False)
+                data = content.encode("utf-8")
+                # An earlier run may have saved it already
+                dest_path = _find_name(
+                    dest_dir / f"{filename}.json",
+                    lambda path: path.read_bytes() == data,
+                )
+                dest_path.write_bytes(data)
                 entry["context"]["metadata_saved_to"] = str(
                     dest_path.relative_to(output_dir)
                 )

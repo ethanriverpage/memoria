@@ -277,11 +277,22 @@ def batch_correct_extensions(
     file_paths: list[Path],
 ) -> dict[str, str]:
     """Correct file extensions based on actual MIME type. Returns old->new path map."""
-    from common.files.written import note_renamed, same_source
+    from common.files.written import note_renamed, read_record, same_source
 
     corrections: dict[str, str] = {}
     corrected_count = 0
     of_this_run = {str(path) for path in file_paths}
+    records: dict[Path, dict[str, str]] = {}
+
+    def is_free(path: Path, source: Path) -> bool:
+        """Whether a file can get a name, also instead of its copy of an earlier run."""
+        if not path.exists():
+            return True
+        if str(path) in of_this_run:
+            return False
+        if path.parent not in records:
+            records[path.parent] = read_record(path.parent)
+        return same_source(source, path, records[path.parent])
 
     for file_path in file_paths:
         if not file_path.exists():
@@ -312,22 +323,12 @@ def batch_correct_extensions(
                 # Build new path with corrected extension
                 new_path = file_path.with_suffix(detected_ext)
 
-                # Handle collision if new path already exists
-                # A file that an earlier run made from the same source is replaced
-                if (
-                    new_path.exists()
-                    and new_path != file_path
-                    and (
-                        str(new_path) in of_this_run
-                        or not same_source(file_path, new_path)
-                    )
-                ):
-                    counter = 1
-                    while new_path.exists():
-                        new_path = file_path.with_stem(
-                            f"{file_path.stem}_{counter}"
-                        ).with_suffix(detected_ext)
-                        counter += 1
+                counter = 1
+                while not is_free(new_path, file_path):
+                    new_path = file_path.with_stem(
+                        f"{file_path.stem}_{counter}"
+                    ).with_suffix(detected_ext)
+                    counter += 1
 
                 # Rename the file
                 os.replace(file_path, new_path)
