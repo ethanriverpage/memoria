@@ -36,7 +36,9 @@ def extract_all_media_entries(
         metadata: Parsed metadata.json as PreprocessedMetadata TypedDict.
 
     Yields:
-        Media entry dicts with at minimum: filename, source_path
+        Media entry dicts with at minimum: filename, source_path. Those from
+        conversations also have the whole "message" and its "conversation_details",
+        as each processor names its conversations from other fields.
     """
     content_type = None
     try:
@@ -73,8 +75,15 @@ def extract_all_media_entries(
             conv_items = conversations
 
         for conv in conv_items:
-            conv_title = conv.get("conversation_title") or conv.get("conversation_name")
+            conv_title = (
+                conv.get("conversation_title")
+                or conv.get("conversation_name")
+                or conv.get("title")
+            )
             for msg in conv.get("messages", []):
+                # A file that was sent several times can have its messages inside of one
+                # entry. The first one describes it
+                message = (msg.get("messages") or [msg])[0]
                 source_paths = msg.get("source_paths", {})
                 for filename in msg.get("media_files", []):
                     media_entry = {
@@ -82,8 +91,10 @@ def extract_all_media_entries(
                         "source_path": source_paths.get(filename, ""),
                         "content_hash": file_hashes.get(filename),
                         "timestamp": get_entry_timestamp(msg),
-                        "sender": msg.get("sender"),
+                        "sender": message.get("sender"),
                         "conversation": conv_title,
+                        "message": message,
+                        "conversation_details": conv,
                     }
                     if msg.get("live_photo_pair_keys"):
                         media_entry["live_photo_pair_keys"] = msg[

@@ -176,8 +176,10 @@ class GoogleVoiceProcessor(ProcessorBase):
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
             """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-            if "conversation_name" in entry:
-                result["conversation"] = entry["conversation_name"]
+            if "conversation_details" in entry:
+                result["conversation"] = _conversation_label(
+                    entry["conversation_details"]
+                )
             if "sender" in entry:
                 result["sender"] = _sender_name(entry["sender"], export_username)
             if "timestamp" in entry:
