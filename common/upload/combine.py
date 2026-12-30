@@ -6,6 +6,7 @@ from common.upload.caption_store import CaptionStore, Saved
 from common.upload.details import (
     Details,
     can_merge,
+    correct_senders,
     find_improvements,
     get_description,
     merge_descriptions,
@@ -52,6 +53,7 @@ def improve(
     # Writing the names was interrupted, so this does it
     unfinished = saved and current == saved.previous
     shown = saved.written if saved and unfinished else current
+    original, shown = correct_senders(original), correct_senders(shown)
     more: List[Tuple[str, str]] = [(c.description, c.description) for c in copies]
     for other, before in zip(others, saved_others):
         text = _description(other)

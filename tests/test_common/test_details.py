@@ -14,6 +14,11 @@ INSTA = "Source: Instagram/jane_doe/messages"
 JANE, BO, ME = (f'\n  - {name} in "Trip": "Hi"' for name in ("Jane Doe", "Bo", "me"))
 BO_CHAT, ME_CHAT = (f'\n  - {name} in "Bo"' for name in ("Bo", "me"))
 
+DISCORD = 'Source: Discord/jane\n  - {}in "DM with friend": "Seen in "x""'
+VOICE = "Source: Google/jane/voice"
+NOBODY, ANN, I = (f'\n  - {name}in "Trip"' for name in ("", "Ann ", "me "))
+PHOTOS = "Source: Google/jane/photos"
+
 
 @pytest.mark.parametrize(
     "current, other, result",
@@ -48,6 +53,63 @@ BO_CHAT, ME_CHAT = (f'\n  - {name} in "Bo"' for name in ("Bo", "me"))
         (INSTA + JANE, INSTA + ME_CHAT, INSTA + JANE + ME_CHAT),
         # Another platform always had "me", or doesn't use it
         (CHAT, CHAT.replace("Ann", "me"), CHAT + '\n  - me in "One": "Hi"'),
+        # There used to be no sender. Discord exports only have messages of the owner
+        (DISCORD.format(""), DISCORD.format("me "), DISCORD.format("me ")),
+        (DISCORD.format("me "), DISCORD.format(""), None),
+        (DISCORD.format(""), "", DISCORD.format("me ")),
+        (DISCORD.format(""), CHAT, DISCORD.format("me ") + "\n" + CHAT),
+        (VOICE + NOBODY, VOICE + ANN, VOICE + ANN),
+        (VOICE + ANN, VOICE + NOBODY, None),
+        (VOICE + NOBODY, "", None),
+        (VOICE + NOBODY, VOICE + I + ANN, VOICE + I + ANN),
+        (VOICE + NOBODY + I, VOICE + I, VOICE + I),
+        (VOICE + I, VOICE + ANN, VOICE + I + ANN),
+        (
+            VOICE + NOBODY,
+            VOICE + '\n  - me in "Two"',
+            VOICE + NOBODY + '\n  - me in "Two"',
+        ),
+        # Someone unknown stays unknown elsewhere
+        (
+            CHAT.replace("Ann ", ""),
+            CHAT,
+            CHAT.replace("Ann ", "") + '\n  - Ann in "One": "Hi"',
+        ),
+        # Messages that were combined from another source
+        (
+            PHOTOS + '\n+Discord/jane: in "x": "Hi"',
+            PHOTOS + '\n+Discord/jane: me in "x": "Hi"',
+            PHOTOS + '\n+Discord/jane: me in "x": "Hi"',
+        ),
+        (
+            PHOTOS + '\n+././voice: jane in "Ann"',
+            "",
+            PHOTOS + '\n+././voice: me in "Ann"',
+        ),
+        (PHOTOS + '\n+./bo/voice: jane in "Ann"', "", None),
+        (
+            CHAT + '\n+Google/jane/voice: jane in "Ann"',
+            "",
+            CHAT + '\n+Google/jane/voice: me in "Ann"',
+        ),
+        *[
+            (f"{source}\n{old}", f"{source}\n{new}", f"{source}\n{new}")
+            for source, old, new in [
+                (PHOTOS, "+Discord/jane", "+Discord/jane: me"),
+                (
+                    PHOTOS,
+                    "+Discord/jane: (2024-01-02)",
+                    "+Discord/jane: me (2024-01-02)",
+                ),
+                (PHOTOS, "+././voice: jane", "+././voice: me"),
+                (
+                    "Source: iMessage/mac",
+                    "+Google/jane/voice: jane (2024-01-02)",
+                    "+Google/jane/voice: me (2024-01-02)",
+                ),
+            ]
+        ],
+        (PHOTOS + "\n+././voice: Ann\n+././chat: jane\n+iMessage/mac", "", None),
         # Written by the user or by a camera
         ("Our holiday", CHAT, "Our holiday"),
         (CHAT, "Our holiday", CHAT),

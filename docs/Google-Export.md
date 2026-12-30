@@ -115,10 +115,11 @@ For videos, the same information is embedded in the `Comment` and `Description` 
 For Google Chat and Google Voice, the embedded metadata includes conversation context:
 
 ```text
-Source: Google Chat/john.doe
-Conversation: "Family Group"
-Sender: "Jane Smith"
+Source: Google/john.doe/voice
+  - Jane Smith in "DM with Jane Smith"
 ```
+
+In Google Voice, messages that you sent have `me` as the sender. Files from before this was added have no sender. If such a caption is in Immich, uploading a copy that was processed again fills in the sender, and doesn't add the same message a second time. Captions that `memoria captions` wrote contact names into stay without a sender.
 
 This metadata is visible in most photo applications and ensures your files remain properly attributed even if moved to different systems.
 

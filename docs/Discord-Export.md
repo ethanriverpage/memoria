@@ -210,22 +210,26 @@ Memoria embeds comprehensive metadata into all processed Discord files.
 
 ```
 Source: Discord/johndoe
-  - johndoe in "general in ServerName": "Check this out!"
+  - me in "#general in ServerName": "Check this out!"
 ```
 
 **Direct Message:**
 
 ```
 Source: Discord/johndoe
-  - johndoe in "Direct Message with friend#1234": "Here's the photo"
+  - me in "DM with friend": "Here's the photo"
 ```
 
 **Group DM:**
 
 ```
 Source: Discord/johndoe
-  - johndoe in "Group DM": "Shared with the group"
+  - me in "Group DM": "Shared with the group"
 ```
+
+The sender is always `me`, as an export only has messages that you sent.
+
+Files from before this was added have no sender. If you upload them, or another copy, memoria adds `me` to the captions in Immich. This works with the processed files, so you don't need the original export or links that still work. The files themselves aren't changed.
 
 ---
 
