@@ -19,7 +19,9 @@ from common.config.runtime import (
     parse_int_env,
 )
 from common.dedup.config import is_dedup_enabled
+from common.failures.outcomes import Outcomes, recording
 from common.output.logging import add_export_log_handler, remove_export_log_handler
+from common.runs.accounting import check_exports
 from common.runs.check import check_uploaded
 from common.runs.copies import clean_up_copies
 from common.runs.dedup import run_phased_dedup_processing
@@ -481,7 +483,7 @@ def _run(
             processor_events.start()
             success = False
             try:
-                with processor_events.activity():
+                with processor_events.activity(), recording(Outcomes()) as outcomes:
                     success = processor.process_consolidated(
                         [str(p) for p in paths],
                         consolidated_output,
@@ -492,6 +494,20 @@ def _run(
 
                 if success:
                     consolidated_paths.update(paths)
+                    if not options.processor:
+                        check_exports(
+                            paths,
+                            [processor],
+                            outcomes,
+                            output_base_str,
+                            events,
+                            failed=False,
+                            folder=(
+                                Path(consolidated_output)
+                                if consolidated_output
+                                else None
+                            ),
+                        )
                     total_exports_success += 1
                     export_results.append(
                         (f"{processor.get_name()} (consolidated)", "SUCCESS")

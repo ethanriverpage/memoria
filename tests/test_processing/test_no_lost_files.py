@@ -329,7 +329,12 @@ class TestFinishing:
         for name in ("one", "two"):
             work = tmp_path / name
             write_unique_jpg(work / "issues/failed-matching/media/x.jpg", name)
-            (work / "issues/failure-report.json").write_text("{}")
+            tracker = FailureTracker("Google Chat", str(tmp_path / f"export-{name}"))
+            tracker.add_orphaned_media(work / "x.jpg", "No matching metadata found", {})
+            tracker.orphaned_media[0]["context"]["copied_to"] = (
+                "issues/failed-matching/media/x.jpg"
+            )
+            tracker.save_report(work)
             (work / "metadata.json").write_text("{}")
             # Running again must not add more copies
             for _ in range(2):
@@ -341,6 +346,17 @@ class TestFinishing:
             "failure-report__preprocessing_one.json",
             "failure-report__preprocessing_two.json",
         }
+        # The report has the new name of the file
+        report = json.loads(
+            (out / "issues/failure-report__preprocessing_two.json").read_text()
+        )
+        (entry,) = report["failed_matching"]["orphaned_media"]
+        assert entry["context"]["copied_to"] == "issues/failed-matching/media/x_1.jpg"
+
+        # Nothing is left of it once the problem is solved
+        (tmp_path / "two/issues/failure-report.json").unlink()
+        ProcessorBase.carry_over_preprocessing_issues(tmp_path / "two", out)
+        assert not (out / "issues/failure-report__preprocessing_two.json").exists()
 
 
 @needs_exiftool

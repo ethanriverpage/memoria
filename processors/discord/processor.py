@@ -21,12 +21,12 @@ from common.dedup.service import (
     get_canonical_timestamp,
     save_dedup_metadata,
 )
-from common.failures import FailureTracker
+from common.failures import UNSUPPORTED_TYPE, FailureTracker
+from common.failures.outcomes import FailedCopy, copy_original
 from common.files.naming import FilenameGenerator
 from common.files.written import Source
 from common.files.timestamps import update_file_timestamps
 from common.files.types import get_media_type
-from common.files.utils import copy_file, short_path
 from common.media.exiftool import (
     DEFAULT_PREAMBLE,
     DescriptionWriteSpec,
@@ -332,7 +332,7 @@ def _process_file_worker(args_tuple):
         output_path = output_dir / output_filename
 
         # Copy file to output
-        copy_file(media_path, output_path)
+        copy_original(media_path, output_path)
 
         # Update filesystem timestamps
         timestamp_str = message_info["message"].get(
@@ -354,7 +354,7 @@ def _process_file_worker(args_tuple):
         logger.error("Error processing %s: %s", media_path.name, e)
         return (
             False,
-            None,
+            FailedCopy.from_error(media_path, e),
             message_info,
             export_username,
             content_hash,
@@ -441,6 +441,7 @@ def _process_working_directory(
     failure_tracker = FailureTracker(
         processor_name="Discord",
         export_directory=str(working_dir),
+        report_namespace=Path(working_dir).name,
     )
 
     # Build filename index
@@ -453,27 +454,21 @@ def _process_working_directory(
     media_files = []
     # The files in an export can have other names, also the same in several folders
     names: Dict[Path, str] = {}
-    invalid_sources = 0
-    invalid_examples: list[str] = []
     for filename, info in filename_index.items():
         message = info.get("message", {})
         source_paths = message.get("source_paths", {})
         source_path_str = source_paths.get(filename)
         if source_path_str:
             source_path = Path(source_path_str)
-            if source_path.exists() and get_media_type(source_path):
-                media_files.append(source_path)
+            if get_media_type(source_path):
+                media_files.append(source_path)  # Copying reports it if it is gone
                 names[source_path] = filename
             else:
-                invalid_sources += 1
-                if len(invalid_examples) < 5:
-                    invalid_examples.append(short_path(source_path))
-    if invalid_sources:
-        logger.warning(
-            "Source file missing or not media for %d entries (e.g. %s)",
-            invalid_sources,
-            ", ".join(invalid_examples),
-        )
+                failure_tracker.add_orphaned_media(
+                    media_path=source_path,
+                    reason=UNSUPPORTED_TYPE,
+                    context={"timestamp": message.get("timestamp")},
+                )
     log.found_files(len(media_files), "media")
 
     # Filter out secondary files based on dedup manifest (using hash-based lookup)
@@ -615,7 +610,9 @@ def _process_working_directory(
             r[5],
         )  # (output_path, message_info, exp_username, hash, original_filename)
 
-    collected = DiscordProcessor.collect_processing_results(results, extract_info)
+    collected = DiscordProcessor.collect_processing_results(
+        results, extract_info, failure_tracker
+    )
 
     log.copied_files(collected.success_count, collected.failed_count)
 
@@ -678,7 +675,7 @@ def _process_working_directory(
 
     if orphaned_media_files:
         log.logger.info(
-            "Orphaned media files were tracked via FailureTracker (see issues/failure-report.json)."
+            "Orphaned media files were tracked via FailureTracker (see the report in issues/)."
         )
 
     return True

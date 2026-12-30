@@ -13,7 +13,7 @@ This document defines how Memoria classifies failures and what the system must d
 ## Non-Goals
 
 - Backwards compatibility for internal report formats or directory layouts (this is a batch reprocessor).
-- User-facing remediation UI (this is a CLI batch processor).
+- Fixing problems automatically. The Issues tab of the web interface shows them.
 
 ## Severity Levels
 
@@ -58,14 +58,32 @@ Processors must use `FailureTracker` to record soft-fails and matching failures.
   - `metadata/`: orphaned metadata (metadata references missing file)
 - `issues/failed-processing/` *(to be implemented consistently across processors)*
   - output files that were created/copied but failed during processing (EXIF/timestamps/validation/etc.)
+  - originals that couldn't be copied to the output, if they can be read
+- `issues/not-accounted-for/`
+  - media files of the export that nothing else says anything about (see below)
 - `issues/needs_matching/`
   - ambiguous matching cases materialized for human inspection (see `ProcessorBase.materialize_ambiguous_cases()`)
   - the web interface finishes them with `processors/snapchat_messages/matching.py`
+
+Each export has its own report, `failure-report__<export>_<processor>_<hash>.json`, so that two exports of one account don't overwrite each other's. If an export has no failures anymore, its report from an earlier run is removed.
 
 **Policy**:
 
 - For **failed-matching**, we keep originals intact and **copy** evidence into `issues/failed-matching/`.
 - For **failed-processing**, we must ensure failed outputs do not remain mixed with successful outputs; the preferred behavior is to **move** failed output files into `issues/failed-processing/`.
+
+### Accounting for every file
+
+After all processors of an export are done, memoria walks the whole export and compares it with what became of each file (`common/failures/accounting.py`). Every media file has exactly one outcome:
+
+- **Processed**
+- **Duplicate** of a file that was processed
+- **Reported** in `issues/` with a reason
+- **Left out on purpose**, which is counted for each reason, such as thumbnails and hidden files
+
+Everything else is **not accounted for**. It is listed in `failure-report__check_<export>.json` and copied to `issues/not-accounted-for/`. If a folder can't be read or a processor failed, the check is incomplete, which is never shown as clean. After a failed processor the files are only listed, as it could be the whole export.
+
+A new processor needs no code for this if it copies files with `copy_file()`. If it leaves out files on purpose, add a reason to the check instead of skipping them silently.
 
 ## Terminology: orphaned vs unmatched (matching concepts)
 
@@ -78,7 +96,7 @@ These terms are easy to mix up because they all come from the same underlying pr
 - **How it’s recorded**: `FailureTracker.add_orphaned_media(...)`
 - **Where it shows up**:
   - Evidence copy: `issues/failed-matching/media/`
-  - Summary + context: `issues/failure-report.json`
+  - Summary + context: `issues/failure-report__*.json`
 
 ### Orphaned metadata (matching failure)
 
@@ -87,7 +105,7 @@ These terms are easy to mix up because they all come from the same underlying pr
 - **How it’s recorded**: `FailureTracker.add_orphaned_metadata(...)`
 - **Where it shows up**:
   - JSON entries: `issues/failed-matching/metadata/`
-  - Summary + context: `issues/failure-report.json`
+  - Summary + context: `issues/failure-report__*.json`
 
 ### Unmatched media (processable, but incomplete context)
 
@@ -217,6 +235,18 @@ These are real patterns from real runs that should be explicitly categorized:
   - If source file is missing: **soft-fail (media-level)** as a matching failure (orphaned metadata) and ensure it’s in `issues/failed-matching/metadata/`.
   - If file exists but is not a supported media type: **warning** or **soft-fail** depending on whether the file should have been filtered earlier.
 
+### C.1) A file can't be copied to the output
+
+- **Observed pattern**: "Failed to copy", or a source file that was there during preprocessing and is gone.
+- **Policy**: **soft-fail (media-level)**, tracked with `FailureTracker.add_failed_copy(...)`.
+  - If the export has an identical file, that one is used instead, and nothing is reported.
+  - Otherwise the entry has the places of all copies, and the original is copied to `issues/failed-processing/` if it can be read.
+
+### C.2) Media types that no processor supports
+
+- **Observed pattern**: Files such as `.cr2`, `.3gp` and `.amr`, with or without details in the export.
+- **Policy**: **soft-fail (media-level)** as orphaned media, with the reason "Unsupported file type". It is never reported as missing from the export.
+
 ### D) ExifTool reports "File format error" / probe failures ("moov atom not found")
 
 - **Observed pattern**: ExifTool stderr contains "File format error"; FFprobe reports "moov atom not found".
@@ -296,6 +326,7 @@ Two distinct cases appear in logs:
   - `add_orphaned_media()` - track orphaned media files for `issues/failed-matching/`
   - `add_orphaned_metadata()` - track orphaned metadata entries
   - `add_processing_failure()` - track failed outputs for `issues/failed-processing/`
+  - `add_failed_copy()` - track originals that couldn't be copied to the output
   - `add_export_failure()` - track export-level failures (e.g., no media files)
   - `handle_failures(output_dir)` - copy orphaned media, move failed outputs, write report
 

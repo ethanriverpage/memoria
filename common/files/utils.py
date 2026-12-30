@@ -16,6 +16,7 @@ import platform
 import re
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Union
 
@@ -181,7 +182,13 @@ def copy_file(
     dst: Union[str, Path],
     preserve_metadata: bool = True,
 ) -> None:
-    """Copy file with reflink optimization on supported filesystems."""
+    """Copy file with reflink optimization on supported filesystems.
+
+    The file only gets its name once it is complete, so a copy that fails leaves
+    nothing behind, and doesn't damage a file that was there before.
+    """
+    from common.failures.outcomes import note_copied
+
     src = Path(src)
     dst = Path(dst)
 
@@ -191,6 +198,18 @@ def copy_file(
     # Ensure destination directory exists
     dst.parent.mkdir(parents=True, exist_ok=True)
 
+    # Starts with a dot, so that scans and uploads leave it out
+    unfinished = dst.with_name(f".{uuid.uuid4().hex}.part")
+    try:
+        _copy(src, unfinished, preserve_metadata)
+        os.replace(unfinished, dst)
+    except BaseException:
+        unfinished.unlink(missing_ok=True)
+        raise
+    note_copied(src, dst)
+
+
+def _copy(src: Path, dst: Path, preserve_metadata: bool) -> None:
     system = platform.system()
 
     # Try reflink copy first
@@ -209,7 +228,7 @@ def copy_file(
                     check=True,
                     timeout=60,
                 )
-                logger.debug(f"Reflink: {src.name} -> {short_path(dst)}")
+                logger.debug(f"Reflink: {src.name}")
                 return
 
             elif system == "Darwin":
@@ -225,7 +244,7 @@ def copy_file(
                     check=True,
                     timeout=60,
                 )
-                logger.debug(f"Clone: {src.name} -> {short_path(dst)}")
+                logger.debug(f"Clone: {src.name}")
                 return
 
         except subprocess.CalledProcessError as e:
@@ -277,6 +296,7 @@ def batch_correct_extensions(
     file_paths: list[Path],
 ) -> dict[str, str]:
     """Correct file extensions based on actual MIME type. Returns old->new path map."""
+    from common.failures.outcomes import note_moved
     from common.files.written import note_renamed, read_record, same_source
 
     corrections: dict[str, str] = {}
@@ -340,6 +360,7 @@ def batch_correct_extensions(
             logger.debug(f"python-magic failed for {file_path.name}: {e}")
 
     note_renamed(corrections)
+    note_moved(corrections)
     if corrected_count > 0:
         logger.info(f"Corrected {corrected_count} file extension(s)")
 

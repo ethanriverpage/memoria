@@ -36,6 +36,7 @@ Ignore types and fields that you don't know. They may be added without a new ver
 | `processor_started` | `export`, `processor` |
 | `progress` | `export`, `processor`, `step`, `action`, `done`, `total` |
 | `processor_finished` | `export`, `processor`, `status`, `files` |
+| `export_checked` | `exports`, `status`, `unaccounted`, `unreadable_folders`, `left_out` |
 | `upload_started` | `album`, `processor`, `files` |
 | `upload_finished` | `album`, `processor`, `files`, `status`, and unless `--no-skip-uploaded` is used also `new`, `already_uploaded`, `in_trash` and `unsupported` |
 | `output_checked` | `output`, `status`, `reason`, and unless nothing could be compared also `files`, `found`, `missing`, `in_trash`, `unsupported`, `unreadable`, `not_in_album` and `album_unknown` |
@@ -43,11 +44,14 @@ Ignore types and fields that you don't know. They may be added without a new ver
 | `warning` | `code`, `message`, and `export`, `exports`, `processor` or `album` if it is about one |
 | `run_finished` | `status`, `reason`, `unit`, `succeeded`, `failed`, `uploads_succeeded`, `uploads_failed` |
 
-- `status` is `succeeded` or `failed`, except in `output_checked`. A processor or run can also be `interrupted`.
+- `status` is `succeeded` or `failed`, except in `output_checked` and `export_checked`. A processor or run can also be `interrupted`.
 - Exports that are processed together have no `export_started`. Their `processor_started` has `export: null` and a list in `exports`.
 - `progress` counts items within one `action`, such as "Copying files". The next action starts at 0 again. `total` is `null` if it isn't known. There are about two of these per second for each processor.
 - `progress` with `export: null` and `processor: null` is about the whole run, while memoria compares files between exports or with Immich.
 - `files` in `processor_finished` has `succeeded`, `failed` and `total`. It is `null` if the processor stopped before it handled any files, or had none to handle.
+- `export_checked` is the comparison of an export with what became of its files, after all its processors. It is missing with `--processor` and if memoria was stopped.
+  - `status` is `complete`, `incomplete` if a folder couldn't be read or a processor failed, or `failed` if the comparison itself failed.
+  - `unaccounted` is the number of media files that nothing else says anything about. `left_out` counts files that were left out on purpose, by reason: `emoji`, `hidden`, `link_preview`, `other_program`, `page_icon`, `profile_picture`, `thumbnail` and `unused_overlay`.
 - `files` in the upload events is the number of files offered to Immich. It includes files that Immich already had, and is `null` if they could not be counted.
 - Unless `--no-skip-uploaded` is used, comparing the files comes before `upload_started`. `upload_finished` then says what became of them:
   - `new`: uploaded, and Immich confirmed it.

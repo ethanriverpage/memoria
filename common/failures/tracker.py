@@ -6,21 +6,29 @@ Tracks preprocessing and processing failures including:
 - Orphaned media (files without metadata)
 - Orphaned metadata (metadata without files)
 - Processing failures (files that failed during processing)
+- Failed copies (files of the export that could not be written to the output)
 
 Generates detailed JSON reports and organizes failed files.
 """
 
 import filecmp
+import hashlib
 import json
 import logging
 import shutil
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from common.files.utils import short_path
+from common.dedup.hashing import compute_content_hash
+from common.failures.outcomes import FailedCopy, current, note_moved, note_reported
+from common.files.utils import copy_file, short_path
 
 logger = logging.getLogger(__name__)
+
+# Reason for media that is there, but of a type that no processor handles
+UNSUPPORTED_TYPE = "Unsupported file type"
 
 
 def _find_name(path: Path, is_same: Callable[[Path], bool]) -> Path:
@@ -37,6 +45,78 @@ def _find_name(path: Path, is_same: Callable[[Path], bool]) -> Path:
     return found
 
 
+def report_file_name(report_namespace: Optional[str] = None) -> str:
+    """Return the name of a report. Without a namespace it can only be the only one."""
+    if report_namespace:
+        return f"failure-report__{report_namespace}.json"
+    return "failure-report.json"
+
+
+def copy_to_issues(
+    entries: List[Dict[str, Any]], output_dir: Path, dest_dir: Path
+) -> int:
+    """Copy the files that entries of a report are about, and note where they went.
+
+    Preserves original filenames. Files that an earlier run copied are not added again.
+
+    Args:
+        entries: Entries with a file_path and a context
+        output_dir: Folder that has the issues folder
+        dest_dir: Folder in there
+
+    Returns:
+        Number of files that are there now
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for entry in entries:
+        context = entry.setdefault("context", {})
+        paths = [Path(entry["file_path"]), *map(Path, context.get("other_copies", []))]
+        source = next((path for path in paths if path.exists()), None)
+        if source is None:
+            logger.warning(f"File no longer exists: {short_path(paths[0])}")
+            context["copy_error"] = "Source file not found"
+            continue
+        try:
+            dest = _find_name(
+                dest_dir / source.name,
+                lambda path: filecmp.cmp(source, path, shallow=False),
+            )
+            if not dest.exists():
+                copy_file(source, dest)
+            context["copied_to"] = str(dest.relative_to(output_dir))
+            # The same file can be in the reports of several runs
+            context["content_hash"] = compute_content_hash(dest)
+            copied += 1
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Failed to copy {short_path(source)} to issues/: {e}")
+            context["copy_error"] = str(e)
+    return copied
+
+
+def note_entries(report: Dict[str, Any]) -> None:
+    """Remember which files of the export have an entry in a report."""
+    matching = report["failed_matching"]
+    for entry in (*matching["orphaned_media"], *report.get("failed_copies", [])):
+        note_reported(entry["file_path"])
+    for entry in matching["orphaned_metadata"]:
+        # Files that are there, but have no content
+        if entry["context"].get("source_path"):
+            note_reported(entry["context"]["source_path"])
+
+
+def write_report(path: Path, report: Dict[str, Any]) -> None:
+    """Write a report at once, as the web interface can read it at any time."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = path.with_name(f".{uuid.uuid4().hex}.part")
+    try:
+        with open(unfinished, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2, ensure_ascii=False)
+        unfinished.replace(path)
+    finally:
+        unfinished.unlink(missing_ok=True)
+
+
 class FailureTracker:
     """
     Tracks failures during preprocessing and processing.
@@ -45,16 +125,25 @@ class FailureTracker:
     then generates comprehensive JSON reports and organizes failed files.
     """
 
-    def __init__(self, processor_name: str, export_directory: str):
+    def __init__(
+        self,
+        processor_name: str,
+        export_directory: str,
+        report_namespace: Optional[str] = None,
+    ):
         """
         Initialize failure tracker.
 
         Args:
             processor_name: Name of the processor (e.g., "Google Photos")
             export_directory: Path to the export directory being processed
+            report_namespace: Added to the name of the report, as several exports can
+                share an output folder
         """
         self.processor_name = processor_name
         self.export_directory = export_directory
+        self.report_namespace = report_namespace
+        self.is_handled = False
         self.timestamp = datetime.now().isoformat()
 
         # Track failures
@@ -62,6 +151,11 @@ class FailureTracker:
         self.orphaned_metadata: List[Dict[str, Any]] = []
         self.processing_failures: List[Dict[str, Any]] = []
         self.export_failures: List[Dict[str, Any]] = []
+        self.failed_copies: List[Dict[str, Any]] = []
+
+        outcomes = current()
+        if outcomes:
+            outcomes.add_tracker(self)
 
     def add_orphaned_media(
         self,
@@ -151,6 +245,25 @@ class FailureTracker:
 
         self.processing_failures.append(entry)
 
+    def add_failed_copy(self, failed: FailedCopy) -> None:
+        """
+        Track a file of the export that could not be written to the output.
+
+        Unlike processing failures, which are about files in the output, this is about
+        the original. So it is copied to issues/, and never moved.
+
+        Args:
+            failed: The original and what went wrong
+        """
+        self.failed_copies.append(
+            {
+                "file_path": failed.source,
+                "reason": failed.reason,
+                "error_details": failed.error,
+                "context": {"other_copies": list(failed.other_copies)},
+            }
+        )
+
     def add_export_failure(
         self,
         reason: str,
@@ -181,6 +294,7 @@ class FailureTracker:
             self.orphaned_media
             or self.orphaned_metadata
             or self.processing_failures
+            or self.failed_copies
             or self.export_failures
         )
 
@@ -195,9 +309,11 @@ class FailureTracker:
         return {
             "total_failures": failed_matching
             + len(self.processing_failures)
+            + len(self.failed_copies)
             + len(self.export_failures),
             "failed_matching": failed_matching,
             "failed_processing": len(self.processing_failures),
+            "failed_copies": len(self.failed_copies),
             "export_failures": len(self.export_failures),
         }
 
@@ -288,6 +404,9 @@ class FailureTracker:
                         f"Tracked {len(paths)} processing failures ({reason}), e.g.: {samples}"
                     )
 
+        if self.failed_copies:
+            logger.debug(f"Tracked {len(self.failed_copies)} failed copies")
+
         if self.export_failures:
             reason_counts: Dict[str, int] = {}
             for entry in self.export_failures:
@@ -313,6 +432,7 @@ class FailureTracker:
                 "orphaned_metadata": self.orphaned_metadata,
             },
             "failed_processing": self.processing_failures,
+            "failed_copies": self.failed_copies,
             "export_failures": self.export_failures,
         }
 
@@ -335,6 +455,8 @@ class FailureTracker:
         for entry in self.processing_failures:
             source_path = Path(entry["file_path"])
             context = entry.setdefault("context", {})
+            if "moved_to" in context:
+                continue
 
             if not source_path.exists():
                 context["move_error"] = "Source file not found"
@@ -346,6 +468,7 @@ class FailureTracker:
                     lambda path: filecmp.cmp(source_path, path, shallow=False),
                 )
                 shutil.move(str(source_path), dest_path)
+                note_moved({str(source_path): str(dest_path)})
                 context["moved_to"] = str(dest_path.relative_to(output_dir))
                 moved_count += 1
             except Exception as e:
@@ -368,40 +491,28 @@ class FailureTracker:
         if not self.orphaned_media:
             return
 
-        # Create destination directory
         dest_dir = output_dir / "issues" / "failed-matching" / "media"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-
         logger.info(f"Copying {len(self.orphaned_media)} orphaned media files...")
-
-        copied_count = 0
-        for entry in self.orphaned_media:
-            source_path = Path(entry["file_path"])
-
-            if not source_path.exists():
-                logger.warning(
-                    f"Orphaned media file no longer exists: {short_path(source_path)}"
-                )
-                entry["context"]["copy_error"] = "Source file not found"
-                continue
-
-            try:
-                # Preserve original filename. An earlier run may have copied it already
-                dest_path = _find_name(
-                    dest_dir / source_path.name,
-                    lambda path: filecmp.cmp(source_path, path, shallow=False),
-                )
-                if not dest_path.exists():
-                    shutil.copy2(source_path, dest_path)
-                entry["context"]["copied_to"] = str(dest_path.relative_to(output_dir))
-                copied_count += 1
-            except Exception as e:
-                logger.error(f"Failed to copy orphaned media {source_path}: {e}")
-                entry["context"]["copy_error"] = str(e)
-
+        copied_count = copy_to_issues(self.orphaned_media, output_dir, dest_dir)
         logger.info(
             f"Copied {copied_count}/{len(self.orphaned_media)} orphaned media files"
         )
+
+    def copy_failed_copies(self, output_dir: Path) -> None:
+        """
+        Copy originals that could not be processed to issues/failed-processing/.
+
+        That can work even though the first try did not, such as after a full disk.
+
+        Args:
+            output_dir: Processor output directory (e.g., {base}/Google Photos/)
+        """
+        if self.failed_copies:
+            copy_to_issues(
+                self.failed_copies,
+                output_dir,
+                output_dir / "issues" / "failed-processing",
+            )
 
     def save_orphaned_metadata(self, output_dir: Path) -> None:
         """
@@ -422,8 +533,8 @@ class FailureTracker:
         )
 
         saved_count = 0
-        for idx, entry in enumerate(self.orphaned_metadata):
-            # Generate filename from metadata or use index
+        for entry in self.orphaned_metadata:
+            # Generate filename from metadata or use a hash of it
             metadata = entry["metadata_entry"]
 
             # Try to extract a meaningful filename from metadata
@@ -441,9 +552,12 @@ class FailureTracker:
                         filename = Path(metadata[field]).stem
                         break
 
-            # Fallback to index-based naming
+            content = json.dumps(metadata, indent=2, ensure_ascii=False, default=str)
+            data = content.encode("utf-8", "replace")
+            # The order can be another one in the next run, so a number won't do
             if not filename:
-                filename = f"orphaned_metadata_{idx:04d}"
+                digest = hashlib.sha256(data).hexdigest()[:8]
+                filename = f"orphaned_metadata_{digest}"
 
             # Ensure filename is safe and not too long
             # Max filename length on most filesystems is 255 bytes
@@ -453,8 +567,6 @@ class FailureTracker:
                 filename = filename[:200]
 
             try:
-                content = json.dumps(metadata, indent=2, ensure_ascii=False)
-                data = content.encode("utf-8")
                 # An earlier run may have saved it already
                 dest_path = _find_name(
                     dest_dir / f"{filename}.json",
@@ -485,6 +597,7 @@ class FailureTracker:
                 If provided, the report is saved as failure-report__{namespace}.json.
                 Useful for processors processing multiple exports into the same output.
         """
+        report_namespace = report_namespace or self.report_namespace
         if not self.has_failures():
             logger.info("No failures to report")
             return
@@ -493,17 +606,10 @@ class FailureTracker:
         issues_dir = output_dir / "issues"
         issues_dir.mkdir(parents=True, exist_ok=True)
 
-        # Determine report filename
-        if report_namespace:
-            report_filename = f"failure-report__{report_namespace}.json"
-        else:
-            report_filename = "failure-report.json"
-        report_path = issues_dir / report_filename
+        report_path = issues_dir / report_file_name(report_namespace)
 
         try:
-            report = self.generate_report()
-            with open(report_path, "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=2, ensure_ascii=False)
+            write_report(report_path, self.generate_report())
             logger.info(f"Failure report saved to: {report_path}")
         except Exception as e:
             logger.error(f"Failed to save failure report to {report_path}: {e}")
@@ -526,10 +632,17 @@ class FailureTracker:
                 If provided, the report is saved as failure-report__{namespace}.json.
                 Useful for processors processing multiple exports into the same output.
         """
+        output_path = Path(output_dir)
+        report_namespace = report_namespace or self.report_namespace
         if not self.has_failures():
+            if report_namespace:
+                # An earlier run may have had problems that are solved now
+                name = report_file_name(report_namespace)
+                (output_path / "issues" / name).unlink(missing_ok=True)
+            self.is_handled = True
             return
 
-        output_path = Path(output_dir)
+        note_entries(self.generate_report())
 
         # Log grouped summary of what was tracked
         self.log_tracking_summary()
@@ -539,6 +652,9 @@ class FailureTracker:
         # Copy orphaned media files
         self.copy_orphaned_media(output_path)
 
+        # Copy originals that could not be processed
+        self.copy_failed_copies(output_path)
+
         # Save orphaned metadata
         self.save_orphaned_metadata(output_path)
 
@@ -547,10 +663,12 @@ class FailureTracker:
 
         # Save failure report
         self.save_report(output_path, report_namespace=report_namespace)
+        self.is_handled = True
 
         summary = self.get_summary()
         logger.info(
             f"Failure handling complete: {summary['failed_matching']} matching failures, "
             f"{summary['failed_processing']} processing failures, "
+            f"{summary['failed_copies']} failed copies, "
             f"{summary['export_failures']} export-level failures"
         )

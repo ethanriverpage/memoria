@@ -555,3 +555,14 @@ test('an upload of videos that got their overlay on the site', () => {
   assert.equal(describeTask({ ...run, id: 'run_2' }), 'Upload again');
   assert.equal(getRunName({ exports: [] }), 'Import');
 });
+
+test('files that are not accounted for are never a plain success', () => {
+  const run = {
+    state: 'succeeded', upload_result: 'not_requested', exports: ['a'], process: true,
+    progress: { files: { succeeded: 5, failed: 0, total: 5 } }, files_unaccounted: 2,
+  };
+  assert.deepEqual(describeStatus(run), { label: 'Processed, 2 not accounted for', icon: 'alert' });
+  assert.equal(describeOutcome(run), 'Processed 5 files, 2 not accounted for');
+  const unreadable = { ...run, files_unaccounted: 0, folders_unreadable: 1 };
+  assert.equal(describeStatus(unreadable).label, 'Processed, 1 folder unreadable');
+});

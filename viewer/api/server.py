@@ -30,6 +30,7 @@ from viewer.api.routes import settings
 from viewer.api.routes import stats
 from viewer.api.routes import weaver
 from viewer.api.routes import runs
+from viewer.api.routes import issues
 from viewer.api.routes import captions
 from viewer.api.routes import immich
 
@@ -173,6 +174,7 @@ app.include_router(settings.router, tags=["settings"])
 app.include_router(stats.router, tags=["stats"])
 app.include_router(weaver.router, tags=["weaver"])
 app.include_router(runs.router, tags=["runs"])
+app.include_router(issues.router, tags=["issues"])
 app.include_router(captions.router, tags=["captions"])
 app.include_router(immich.router, tags=["immich"])
 

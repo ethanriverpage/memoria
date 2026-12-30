@@ -117,7 +117,7 @@ When processing:
 - Links are never opened. The log says how many attachments were skipped because they are only links.
 - The folder can have a data package from Discord as well. Attachments that DiscordChatExporter downloaded are not downloaded again.
 - Photos that a data package had already are recognized by their content, also in a later run, so Immich doesn't get them twice. A message that mentions somebody can be in the description twice, as only DiscordChatExporter writes the name.
-- Stickers are left out.
+- Stickers, emoji, profile pictures and previews of links are left out.
 
 ---
 

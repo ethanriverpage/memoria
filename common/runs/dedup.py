@@ -10,9 +10,11 @@ from typing import Optional
 from common.dedup.config import get_dedup_config
 from common.dedup.database import HashDatabase
 from common.dedup.service import DeduplicationService, save_manifest
+from common.failures.outcomes import Outcomes, recording
 from common.output.console import console, phase_header, section_header
 from common.output.paths import build_processor_output_path
 from common.processing import cleanup_preprocessing_cache, prepare_working_dir
+from common.runs.accounting import check_exports
 from common.runs.events import (
     EventSink,
     NullEvents,
@@ -40,7 +42,14 @@ def _process_export_worker_dedup(
     processor_filter: Optional[str] = None,
     events: Optional[EventSink] = None,
     upload: bool = False,
-) -> tuple[str, int, int, list[tuple[str, str]], list[tuple[str, str, str, str | None]]]:
+) -> tuple[
+    str,
+    int,
+    int,
+    list[tuple[str, str]],
+    list[tuple[str, str, str, str | None]],
+    Outcomes,
+]:
     """Process a single export directory in dedup mode (multiprocessing worker).
 
     This function is designed to be called by ProcessPoolExecutor for parallel
@@ -65,6 +74,7 @@ def _process_export_worker_dedup(
             - failed_count: Number of processors that failed
             - results: List of (processor_path, status) tuples
             - upload_targets: List of (path, album, processor_name, manifest_path) tuples
+            - outcomes: What became of each file
     """
     import json as json_module
 
@@ -103,6 +113,7 @@ def _process_export_worker_dedup(
     failed_count = 0
     results: list[tuple[str, str]] = []
     upload_targets: list[tuple[str, str, str, str | None]] = []
+    outcomes = Outcomes()
 
     # Detect matching processors
     matching_processors = registry.detect_all(export_dir)
@@ -143,7 +154,7 @@ def _process_export_worker_dedup(
             processor_events.start()  # The others started in Phase 0
 
         try:
-            with processor_events.activity():
+            with processor_events.activity(), recording(outcomes):
                 success = processor.process(
                     str(working_dir),
                     output_dir,
@@ -193,7 +204,14 @@ def _process_export_worker_dedup(
             results.append((f"{export_dir.name}/{processor_name}", "ERROR"))
             processor_events.finish("failed")
 
-    return export_dir_str, success_count, failed_count, results, upload_targets
+    return (
+        export_dir_str,
+        success_count,
+        failed_count,
+        results,
+        upload_targets,
+        outcomes,
+    )
 
 
 def _preprocess_worker(
@@ -770,9 +788,26 @@ def run_phased_dedup_processing(
     # Display catalog results summary table
     _print_catalog_summary_table(catalog_results, total_files)
 
+    def check_all(outcomes: Outcomes, failed: set[Path] | None = None) -> None:
+        # A single processor can't know about the files of the others
+        if processor_filter:
+            return
+        for export_dir in dirs_to_process:
+            matching = registry.detect_all(export_dir)
+            if matching:
+                check_exports(
+                    [export_dir],
+                    matching,
+                    outcomes,
+                    options.output,
+                    events,
+                    failed=failed is None or export_dir in failed,
+                )
+
     # Exports without usable files still go through Phase 3, which reports why
     if total_files == 0 and not preprocessed_dirs:
         logger.info("No files to process. Exiting.")
+        check_all(Outcomes())
         # Clean up empty run
         db.clear_run(run_id)
         cleanup_preprocessing_cache()
@@ -808,6 +843,9 @@ def run_phased_dedup_processing(
     failed_count = len(unmatched_exports)
     results: list[tuple[str, str]] = [(name, "FAILED") for name in unmatched_exports]
     upload_targets: list[tuple[str, str, str, str | None]] = []
+    # Of all exports together, as files can be duplicates of those in another one
+    outcomes = Outcomes()
+    failed_exports: set[Path] = set()
 
     if parallel_enabled and len(dirs_to_process) > 1:
         # Parallel processing across exports
@@ -860,7 +898,11 @@ def run_phased_dedup_processing(
                             exp_failed,
                             exp_results,
                             exp_uploads,
+                            exp_outcomes,
                         ) = future.result()
+                        outcomes.add(exp_outcomes)
+                        if exp_failed:
+                            failed_exports.add(export_dir)
                         success_count += exp_success
                         failed_count += exp_failed
                         results.extend(exp_results)
@@ -868,6 +910,7 @@ def run_phased_dedup_processing(
                     except Exception as e:
                         logger.error("Processing failed for %s: %s", export_dir.name, e)
                         failed_count += 1
+                        failed_exports.add(export_dir)
                         results.append((f"{export_dir.name}", "ERROR"))
                         warn(events, "export_failed", export=export_dir.name)
     else:
@@ -927,7 +970,7 @@ def run_phased_dedup_processing(
                         "temp_dir": temp_dir,
                     }
 
-                    with processor_events.activity():
+                    with processor_events.activity(), recording(outcomes):
                         success = processor.process(
                             str(working_dir),
                             output_dir,
@@ -971,6 +1014,7 @@ def run_phased_dedup_processing(
                             )
                     else:
                         failed_count += 1
+                        failed_exports.add(export_dir)
                         status = "FAILED"
                         results.append(
                             (f"{export_dir.name}/{processor.get_name()}", "FAILED")
@@ -979,6 +1023,7 @@ def run_phased_dedup_processing(
                 except Exception as e:
                     logger.error("    ERROR: %s", e)
                     failed_count += 1
+                    failed_exports.add(export_dir)
                     status = "ERROR"
                     results.append(
                         (f"{export_dir.name}/{processor.get_name()}", "ERROR")
@@ -992,6 +1037,8 @@ def run_phased_dedup_processing(
                         status=status,
                         elapsed_s=perf_counter() - started,
                     )
+
+    check_all(outcomes, failed_exports)
 
     phase_header("DEDUP PROCESSING COMPLETE")
     logger.info("Results: %d succeeded, %d failed", success_count, failed_count)

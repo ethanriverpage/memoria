@@ -1,4 +1,4 @@
-"""Group the failure reports of a run by reason.
+"""Read the failure reports of runs, and group them by reason.
 
 The reports hold file names and message text, and some reasons do too. Only the fixed
 texts below leave this module, and list_problem_files() the names of files. Those come
@@ -12,6 +12,8 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+from common.failures import UNSUPPORTED_TYPE
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,14 @@ REASONS = {
     "Missing or unreadable timestamp": "The date is missing or can't be read",
     "Placeholder attachment": "The file was never downloaded from iCloud",
     "Voice message": "Voice messages are not processed",
+    "Unsupported file type": "This type isn't supported",
+    "Attachment has an unsupported file type": "This type isn't supported",
+    "Not accounted for, and it can't be read": "The file can't be read",
+    "Not accounted for": "Nothing says what became of this file",
+    "folder_unreadable": "The folder can't be read, so files can be missing",
+    "channel_unreadable": "The messages of this channel can't be read",
+    "source_missing": "The file disappeared during the run",
+    "copy_failed": "The file couldn't be read or saved",
     "Download failed: File not found (404)": "The download link has expired",
     "Download failed: Access denied (403)": "The download link has expired",
     "Download failed": "The file could not be downloaded",
@@ -81,11 +91,11 @@ def summarize_problems(output: Path) -> List[Dict[str, Any]]:
 
     Returns:
         Dicts with kind, reason, count and processors, most frequent first. kind is
-        unmatched_media, missing_media, failed_file or failed_export.
+        unmatched_media, not_accounted, missing_media, failed_file or failed_export.
     """
     counts: Counter = Counter()
     processors: Dict[Tuple[str, str], Set[str]] = {}
-    for path in _find_reports(output):
+    for path in find_reports(output):
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
             found = list(_problems(report))
@@ -123,13 +133,13 @@ def list_problem_files(output: Path, reason: str) -> Tuple[List[str], int]:
     """
     names: List[str] = []
     unnamed = 0
-    for path in _find_reports(output):
+    for path in find_reports(output):
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
             roots = [Path(report["export_directory"]), path.parent.parent]
             found = [
-                _name_file(kind, entry, roots)
-                for kind, entry in _entries(report)
+                name_file(kind, entry, roots)
+                for kind, entry in list_entries(report)
                 if kind != "failed_export" and describe_reason(entry.get("reason")) == reason
             ]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -140,8 +150,10 @@ def list_problem_files(output: Path, reason: str) -> Tuple[List[str], int]:
     return sorted(names), unnamed
 
 
-def _name_file(kind: str, entry: Dict[str, Any], roots: List[Path]) -> Optional[str]:
+def name_file(kind: str, entry: Dict[str, Any], roots: List[Path]) -> Optional[str]:
     """Return the name of the file that an entry of a report is about."""
+    if kind == "failed_export":
+        return None
     if kind != "missing_media":
         path = Path(entry["file_path"])
         for root in roots:
@@ -171,7 +183,7 @@ def count_set_aside(output: Path) -> Dict[str, int]:
         Number of files for each processor that has any.
     """
     counts: Counter = Counter()
-    for path in _find_reports(output):
+    for path in find_reports(output):
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
             files = {
@@ -186,7 +198,8 @@ def count_set_aside(output: Path) -> Dict[str, int]:
     return dict(+counts)
 
 
-def _find_reports(output: Path) -> Iterator[Path]:
+def find_reports(output: Path) -> Iterator[Path]:
+    """Yield the failure reports in an output folder."""
     for folder, folders, files in os.walk(output):
         if os.path.basename(folder) == "issues":
             folders.clear()
@@ -196,17 +209,24 @@ def _find_reports(output: Path) -> Iterator[Path]:
 
 
 def _problems(report: Dict[str, Any]) -> Iterator[Tuple[str, str]]:
-    for kind, entry in _entries(report):
+    for kind, entry in list_entries(report):
         yield kind, describe_reason(entry.get("reason"))
 
 
-def _entries(report: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
+def list_entries(report: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
+    """Yield the entries of a report with their kind."""
     matching = report.get("failed_matching", {})
     for kind, entries in (
         ("unmatched_media", matching.get("orphaned_media", [])),
         ("missing_media", matching.get("orphaned_metadata", [])),
+        ("not_accounted", report.get("not_accounted_for", [])),
         ("failed_file", report.get("failed_processing", [])),
+        ("failed_file", report.get("failed_copies", [])),
         ("failed_export", report.get("export_failures", [])),
     ):
         for entry in entries:
-            yield kind, entry
+            is_unsupported = str(entry.get("reason")).startswith(UNSUPPORTED_TYPE)
+            if is_unsupported and kind != "missing_media":
+                yield "failed_file", entry  # Nothing is wrong with its details
+            else:
+                yield kind, entry

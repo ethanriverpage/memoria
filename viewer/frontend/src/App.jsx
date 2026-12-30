@@ -6,6 +6,8 @@ import ViewerInterface from './components/ViewerInterface';
 import MediaInterface from './components/MediaInterface';
 import ContactsInterface from './components/ContactsInterface';
 import RunsInterface from './components/RunsInterface';
+import IssuesInterface from './components/IssuesInterface';
+import { useIssueCount } from './hooks/useIssueCount';
 import { useNewMessages } from './hooks/useNewMessages';
 import { TabBar } from './components/ui/Field';
 import styles from './styles/App.module.css';
@@ -15,6 +17,7 @@ const TAB_OPTIONS = [
   { value: 'media', label: 'Media' },
   { value: 'contacts', label: 'Contacts' },
   { value: 'exports', label: 'Exports' },
+  { value: 'issues', label: 'Issues' },
   { value: 'settings', label: 'Settings' },
 ];
 
@@ -38,6 +41,11 @@ const TABS = {
     filters: { sort: 'identity_count', platforms: [], hasMessages: false, search: '' },
   },
   exports: { selection: ['view', 'run'], sorts: [], filters: {} },
+  issues: {
+    selection: ['run', 'kind', 'reason', 'item'],
+    sorts: [],
+    filters: { platforms: [], exports: [], reviewed: false },
+  },
   settings: { selection: ['section'], sorts: [], filters: {} },
 };
 
@@ -121,13 +129,28 @@ function App() {
   
   const checkForMessages = useNewMessages(handleDataChange);
   
+  const { count: issueCount, refresh: refreshIssues } = useIssueCount();
+  const handleRunsChange = useCallback(() => {
+    checkForMessages();
+    refreshIssues();
+  }, [checkForMessages, refreshIssues]);
+  const tabs = TAB_OPTIONS.map((option) => (option.value === 'issues'
+    ? { ...option, count: issueCount, countLabel: `${issueCount} not reviewed` } : option));
+
   const activeTab = route.active;
+  // Runs can end while another tab is open, or on the command line
+  useEffect(() => {
+    if (activeTab === 'issues') refreshIssues();
+  }, [activeTab, refreshIssues]);
 
   const changeRoute = useCallback((active, tab, changes) => {
     const next = { ...routeRef.current, active, [tab]: { ...routeRef.current[tab], ...changes } };
     // An item left open would keep reacting to the keyboard
     if (active !== 'media' && next.media.item) {
       next.media = { ...next.media, item: null };
+    }
+    if (active !== 'issues' && next.issues.item) {
+      next.issues = { ...next.issues, item: null };
     }
     routeRef.current = next;
     setRoute(next);
@@ -166,6 +189,10 @@ function App() {
   const handleContactsFiltersChange = useCallback(
     (filters) => changeFilters('contacts', filters), [changeFilters]);
   const handleRunsOpen = useCallback((changes) => navigate('exports', changes), [navigate]);
+  const handleIssuesOpen = useCallback(
+    (changes, options) => navigate('issues', changes, options), [navigate]);
+  const handleIssuesFiltersChange = useCallback(
+    (filters) => changeFilters('issues', filters), [changeFilters]);
   const handleSettingsSectionChange = useCallback(
     (section) => navigate('settings', { section }), [navigate]);
   const handleOpenExports = useCallback(
@@ -228,8 +255,22 @@ function App() {
         runId={route.exports.run}
         showRuns={route.exports.view === 'runs'}
         onOpen={handleRunsOpen}
-        onRunsChange={checkForMessages}
+        onRunsChange={handleRunsChange}
         dataVersion={dataVersion}
+      />
+    ),
+    issues: (
+      <IssuesInterface
+        visible={activeTab === 'issues'}
+        kind={route.issues.kind}
+        reason={route.issues.reason}
+        itemId={route.issues.item}
+        runId={route.issues.run}
+        urlFilters={route.issues.filters}
+        onOpen={handleIssuesOpen}
+        onFiltersChange={handleIssuesFiltersChange}
+        dataVersion={dataVersion}
+        onChange={refreshIssues}
       />
     ),
     settings: (
@@ -248,7 +289,7 @@ function App() {
         <div className={styles.app}>
           <header className={styles.bar}>
             <h1 className={styles.brand}>Memoria</h1>
-            <TabBar options={TAB_OPTIONS} value={activeTab} onChange={(tab) => navigate(tab)} label="Main" />
+            <TabBar options={tabs} value={activeTab} onChange={(tab) => navigate(tab)} label="Main" />
           </header>
           <main className={styles.main}>
             {TAB_OPTIONS.map(({ value }) => (

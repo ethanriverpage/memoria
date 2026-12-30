@@ -23,7 +23,9 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+
+from common.files.types import ALL_EXTENSIONS, UNSUPPORTED_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +157,37 @@ def unpack_memories(export: Path, target: Path) -> None:
     logger.info("Unpacked %d Memories from the Snapchat zips", len(metadata))
 
 
+def unpack_unread_media(export: Path, target: Path) -> int:
+    """Unpack the photos and videos that the other functions leave out.
+
+    Those are in other folders of the zips, or have names that Snapchat didn't use so
+    far. Nothing is done if there are no zips with messages or Memories.
+
+    Returns:
+        Number of files
+    """
+    messages, memories = has_messages(export), has_memories(export)
+    if not (messages or memories):
+        return 0
+
+    def is_unread(entry: _Entry) -> bool:
+        name = entry.info.filename
+        if messages and _CHAT_MEDIA.fullmatch(name):
+            return False
+        if memories and _MEMORY.fullmatch(name):
+            return False
+        suffix = os.path.splitext(name)[1].lower()
+        return suffix in ALL_EXTENSIONS | UNSUPPORTED_EXTENSIONS
+
+    with _open(export, strict=False) as entries:
+        files = _select(filter(is_unread, entries))
+        if files:
+            _check_space(target, list(files.values()))
+        for name, entry in files.items():
+            _extract(entry, target / name)
+    return len(files)
+
+
 def _zips(export: Path) -> List[Path]:
     try:
         return sorted(
@@ -202,7 +235,7 @@ def _find(entries: List[_Entry], name: str) -> Optional[_Entry]:
     return found[0] if found else None
 
 
-def _select(entries: Iterator[_Entry]) -> Dict[str, _Entry]:
+def _select(entries: Iterable[_Entry]) -> Dict[str, _Entry]:
     """Choose a file name for every file.
 
     Snapchat repeats names, even within a zip. Mostly these are copies, of which one is
@@ -210,7 +243,7 @@ def _select(entries: Iterator[_Entry]) -> Dict[str, _Entry]:
     """
     versions: Dict[str, Dict[Tuple[int, int], _Entry]] = defaultdict(dict)
     for entry in entries:
-        same = versions[entry.info.filename.rsplit("/", 1)[1]]
+        same = versions[entry.info.filename.rsplit("/", 1)[-1]]
         known = same.get(entry.content)
         # Always the earliest, so that a video and its overlay keep the same time
         if known is None or entry.time < known.time:

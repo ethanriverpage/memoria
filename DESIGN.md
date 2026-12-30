@@ -269,19 +269,19 @@ It looks native on each device and loads nothing. There is no display font and n
 
 ## Layout
 
-The window never scrolls; panes do. A 52px top bar holds the name and the five tabs: Messages, Media, Contacts, Exports and Settings. All tabs stay mounted and keep their scroll position, and selection and filters are in the URL.
+The window never scrolls; panes do. A 52px top bar holds the name and the six tabs: Messages, Media, Contacts, Exports, Issues and Settings. Issues has the number of files that are left to look at. All tabs stay mounted and keep their scroll position, and selection and filters are in the URL.
 
 There are three page shapes:
-- **List and detail:** a 340px list next to the selected item, for Messages, Contacts and the list of runs in Exports. Messages are centered in at most 860px.
+- **List and detail:** a 340px list next to the selected item, for Messages, Contacts, Issues and the list of runs in Exports. Messages are centered in at most 860px.
 - **Single column:** at most 640px wide and centered, with 24px padding, for Exports, runs, contact details and Settings.
-- **Grid:** square tiles of at least 150px with 4px gaps, for Media.
+- **Grid:** square tiles of at least 150px with 4px gaps, for Media and the files of an issue.
 
 Spacing has no tokens. It mostly uses 4, 8, 12, 16 and 24px: 8px between related things, 10 to 12px between an avatar or icon and its text, 16px between blocks and 24px between groups.
 
 **Breakpoints:**
 - **900px:** the media viewer becomes one scrolling column with the media on top.
 - **768px:** the detail replaces the list, with a Back button; the app name goes; columns use 16px padding; media tiles shrink to 100px with 2px gaps.
-- **480px:** segments get tighter.
+- **480px:** segments get tighter, and the tabs use the smallest text so that all six fit on a phone.
 - **`pointer: coarse`:** buttons, icon buttons and fields grow to 40px and menu items to 42px. Fields use 1rem text, so that iOS doesn't zoom in.
 - **`hover: none`:** what appears on hover is always visible, but fainter.
 

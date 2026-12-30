@@ -6,10 +6,12 @@ import { useRun } from '../../hooks/useRuns';
 import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  announceCheck, announceCopies, canUploadAgain, describeActivity, describeCounts, describeMessages, describeOutcome,
+  announceCheck, announceCopies, canUploadAgain, countLost, describeActivity, describeCounts,
+  describeMessages, describeOutcome,
   describeStatus, describeTask, explainOutcome, getRunName, groupProblems, isActive, isContactsRun,
   isUploadProblem,
 } from '../../utils/runs';
+import { describeLeftOut } from '../../utils/issues';
 import { Button } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
 import { BackButton } from '../ui/ListDetail';
@@ -213,6 +215,14 @@ function ProblemGroup({ run }) {
             onClick={run.shows_files && hasFiles ? () => setShown(reason) : undefined}
           />
         ))}
+        {data.total > 0 && run.shows_files && !run.upload_of && (
+          <Row
+            label="Show in Issues"
+            onClick={() => {
+              window.location.hash = `issues?run=${run.id}`;
+            }}
+          />
+        )}
       </Group>
       {shown && (
         <FilesDialog title={shown} fetchFiles={fetchFiles} onClose={() => setShown(null)} />
@@ -234,7 +244,8 @@ function RunLink({ id, children }) {
 }
 
 function FactsGroup({ run }) {
-  const { files } = run.progress;
+  const { files, accounts } = run.progress;
+  const leftOut = describeLeftOut(accounts);
   return (
     <Group title="Details">
       {run.exports.length > 1 && <Row label="Exports" detail={run.exports.join(', ')} />}
@@ -253,6 +264,19 @@ function FactsGroup({ run }) {
       {files.total > 0 && <Row label="Files processed" value={files.succeeded.toLocaleString()} />}
       {run.files_set_aside > 0 && (
         <Row label="Files set aside" value={run.files_set_aside.toLocaleString()} />
+      )}
+      {run.files_unaccounted > 0 && (
+        <Row label="Files not accounted for" value={run.files_unaccounted.toLocaleString()} />
+      )}
+      {run.folders_unreadable > 0 && (
+        <Row label="Folders that can't be read" value={run.folders_unreadable.toLocaleString()} />
+      )}
+      {leftOut.total > 0 && (
+        <Row
+          label="Left out on purpose"
+          detail={leftOut.detail}
+          value={leftOut.total.toLocaleString()}
+        />
       )}
       {files.failed > 0 && <Row label="Files failed" value={files.failed.toLocaleString()} />}
       {run.output && (
@@ -321,6 +345,7 @@ function RunDetail({
     const status = describeStatus(run);
     const explanations = active ? [] : explainOutcome(run);
     const isDone = run.state === 'succeeded' && !isUploadProblem(run) && !run.files_missing
+      && !countLost(run)
       && (!run.messages || run.messages.state === 'succeeded');
     let headline = describeActivity(run).title === 'Waiting' ? 'Waiting to start' : 'Processing';
     if (run.cancelling) headline = 'Stopping';

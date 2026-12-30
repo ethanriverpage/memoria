@@ -803,6 +803,52 @@ export async function cancelRun(id) {
 }
 
 // ============================================================================
+// What runs couldn't process
+// ============================================================================
+
+function buildIssueQuery({ kind, reason, platforms = [], exports: names = [], run, reviewed, limit, offset }) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ kind, reason, run, reviewed, limit, offset })) {
+    if (value !== undefined && value !== null) params.set(key, String(value));
+  }
+  platforms.forEach((name) => params.append('platform', name));
+  names.forEach((name) => params.append('export', name));
+  return params;
+}
+
+/** How many issues there are by kind and reason, and what they can be filtered by. */
+export async function getIssues(filters) {
+  return handleResponse(await fetch(`${API_BASE_URL}/issues?${buildIssueQuery(filters)}`));
+}
+
+/** The runs with Snapchat overlays that the user has to match: {runs: [{run, count}]}. */
+export async function getUnclearOverlays() {
+  return handleResponse(await fetch(`${API_BASE_URL}/issues/overlays`));
+}
+
+/** A page of the files with an issue: {total, files}. Needs `shows_files`. */
+export async function getIssueFiles(filters) {
+  return handleResponse(await fetch(`${API_BASE_URL}/issues/files?${buildIssueQuery(filters)}`));
+}
+
+/** The URL of the file of an issue, as browsers can show it or as it is. */
+export function getIssueUrl(id, isOriginal = false) {
+  return `/api/issues/files/${encodeURIComponent(id)}${isOriginal ? '?original=true' : ''}`;
+}
+
+/** Mark issues as reviewed or not, by ID or all that match. Returns {ids} of those that changed. */
+export async function reviewIssues({ ids, kind, reason, platforms, exports: names, run, reviewed }) {
+  const body = ids
+    ? { ids, reviewed }
+    : { kind, reason, platform: platforms, export: names, run, reviewed };
+  return handleResponse(await fetch(`${API_BASE_URL}/issues/reviewed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }));
+}
+
+// ============================================================================
 // Contact names in the captions in Immich
 // ============================================================================
 

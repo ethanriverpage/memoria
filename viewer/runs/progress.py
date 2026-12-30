@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _UPLOAD_OFF = ("immich_not_configured", "immich_cli_missing", "immich_auth_failed")
 # Problems that keep files from being uploaded
@@ -73,6 +73,20 @@ def read_events(
     return EventPage(events, position, False)
 
 
+def read_checks(path: Path, run_id: str) -> Tuple[Set[str], Set[str]]:
+    """Return the exports whose files a run could account for, and all others.
+
+    The others are missing if the run was stopped before it checked them.
+    """
+    complete: Set[str] = set()
+    incomplete: Set[str] = set()
+    for event in read_events(path, run_id).events:
+        if event.get("type") == "export_checked":
+            is_complete = event.get("status") == "complete"
+            (complete if is_complete else incomplete).update(event.get("exports") or ())
+    return complete, incomplete
+
+
 class RunProgress:
     """Adds up the events of a run."""
 
@@ -85,6 +99,7 @@ class RunProgress:
         self.uploads: List[Dict[str, Any]] = []
         self.warnings: List[Dict[str, Any]] = []
         self.checked: Optional[Dict[str, Any]] = None  # The result of a check
+        self.accounts: List[Dict[str, Any]] = []  # What is known of all files
         self.copies: Optional[Dict[str, Any]] = None  # The copies that were found
 
     def follow(self, path: Path, run_id: str) -> None:
@@ -154,6 +169,16 @@ class RunProgress:
         elif kind == "warning":
             fields = ("code", "message", "export", "exports", "processor", "album")
             self.warnings.append({k: event[k] for k in fields if k in event})
+        elif kind == "export_checked":
+            self.current = None
+            fields = (
+                "exports",
+                "status",
+                "unaccounted",
+                "unreadable_folders",
+                "left_out",
+            )
+            self.accounts.append({k: event.get(k) for k in fields})
         elif kind == "output_checked":
             self.checked = event
         elif kind == "copies_found":
@@ -202,7 +227,11 @@ class RunProgress:
                 key: sum(f.get(key) or 0 for f in files)
                 for key in ("succeeded", "failed", "total")
             }
-            | {"set_aside": sum(set_aside.values())},
+            | {
+                "set_aside": sum(set_aside.values()),
+                "unaccounted": sum(a["unaccounted"] or 0 for a in self.accounts),
+            },
+            "accounts": self.accounts,
         }
 
     def upload_result(self) -> Tuple[str, Optional[str]]:

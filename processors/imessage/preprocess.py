@@ -28,6 +28,7 @@ from common.media.probe import (
 )
 from common.dedup import compute_content_hash
 from common.files.types import (
+    ALL_EXTENSIONS,
     LIVE_PHOTO_IMAGE_EXTENSIONS,
     LIVE_PHOTO_VIDEO_EXTENSIONS,
     MediaType,
@@ -1050,6 +1051,7 @@ class IMessagePreprocessor(PreprocessorBase):
             media_iter = iter_media_files(
                 attachments_dir,
                 banned_filter=self.banned_filter,
+                extensions=ALL_EXTENSIONS,  # Voice messages as well
                 skip_hidden=True,
                 skip_overlays=False,  # iMessage doesn't have overlay concept
                 skip_thumbnails=False,  # iMessage doesn't have thumbnail files

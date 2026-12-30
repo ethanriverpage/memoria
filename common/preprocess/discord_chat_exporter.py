@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 # How every file starts. Reading that is enough to recognize one
@@ -19,6 +19,17 @@ _CHANNEL_TYPE = re.compile(
 # Types of channels
 DIRECT = "DirectTextChat"
 DIRECT_GROUP = "DirectGroupTextChat"
+
+# Kinds of pictures that are saved next to the attachments
+EMOJI = "emoji"  # And stickers
+PREVIEW = "preview"  # Of a link in a message
+PROFILE = "profile"  # Of a person or server
+_KINDS = {
+    "embeds": PREVIEW,
+    "emoji": EMOJI,
+    "inlineEmojis": EMOJI,
+    "stickers": EMOJI,
+}
 
 
 def find_files(folder: Path) -> List[Path]:
@@ -177,6 +188,45 @@ class ChatExports:
         path = self.folder / url.replace("\\", "/")
         inside = path.resolve().is_relative_to(self.folder.resolve())
         return path if inside and path.is_file() else None
+
+
+def find_other_pictures(folder: Path) -> Dict[Path, str]:
+    """Find the pictures that nobody sent, such as avatars. "Download assets" saves them.
+
+    Returns:
+        The kind of each one. Files that are an attachment as well are not included
+    """
+    found: Dict[Path, str] = {}
+    sent = set()
+    exports = ChatExports(folder, None)
+    for path in find_files(folder):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue  # Processing says so
+        for kind, url in _find_urls(data):
+            file = exports.find_attachment({"url": url})
+            if file and kind:
+                found.setdefault(file, kind)
+            elif file:
+                sent.add(file)
+    return {file: kind for file, kind in found.items() if file not in sent}
+
+
+def _find_urls(data: Any, kind: str = PROFILE) -> Iterator[Tuple[Optional[str], str]]:
+    """Return all links with their kind, which is None for attachments."""
+    if isinstance(data, list):
+        for item in data:
+            yield from _find_urls(item, kind)
+    elif isinstance(data, dict):
+        for key, value in data.items():
+            if key == "attachments":
+                for attachment in dicts(value):
+                    yield None, str(attachment.get("url") or "")
+            elif isinstance(value, str) and key.lower().endswith("url"):
+                yield kind, value
+            else:
+                yield from _find_urls(value, _KINDS.get(key, kind))
 
 
 def is_link(attachment: dict) -> bool:

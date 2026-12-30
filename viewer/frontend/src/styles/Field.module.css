@@ -96,6 +96,13 @@
   transition: background-color var(--medium) var(--ease-out), color var(--medium) var(--ease-out);
 }
 
+.count {
+  margin-left: 5px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .segment:hover {
   color: var(--text);
 }
@@ -135,5 +142,23 @@
 @media (max-width: 480px) {
   .segment {
     padding-inline: 10px;
+  }
+
+  /* Six tabs have to fit on a phone */
+  .segments[data-many] {
+    gap: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  [data-many] .segment {
+    padding-inline: 5px;
+    font-size: var(--text-xs);
+  }
+
+  [data-many] .count {
+    margin-left: 3px;
+    font-size: 0.625rem;
   }
 }

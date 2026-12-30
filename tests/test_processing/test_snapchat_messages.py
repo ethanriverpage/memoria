@@ -288,8 +288,7 @@ class TestSnapchatMessagesOverlayFailure:
         assert len(mkv_files) == 0, f"Should have no MKV files, found: {mkv_files}"
 
         # Check failure report exists and contains overlay_embed_failed
-        failure_report_path = messages_dir / "issues" / "failure-report.json"
-        assert failure_report_path.exists(), "Failure report should exist"
+        (failure_report_path,) = (messages_dir / "issues").glob("failure-report__*.json")
 
         failure_report = json.loads(failure_report_path.read_text())
 

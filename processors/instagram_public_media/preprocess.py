@@ -489,7 +489,8 @@ class InstagramPreprocessor(PreprocessorBase):
                     self.stats["missing_files"] += 1
 
                     # Track orphaned metadata
-                    self.failure_tracker.add_orphaned_metadata(
+                    self.add_missing_media(
+                        names=[filename],
                         metadata_entry={
                             "media_type": post.get("media_type"),
                             "media_path": media_path,

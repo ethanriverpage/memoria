@@ -24,10 +24,16 @@ from common.dedup.description import (
     PLATFORM_IMESSAGE,
 )
 from common.failures import FailureTracker
+from common.failures.outcomes import (
+    FailedCopy,
+    Outcomes,
+    copy_original,
+    recording,
+)
 from common.files.naming import FilenameGenerator
 from common.files.written import Source, listed_sources
 from common.files.timestamps import update_file_timestamps
-from common.files.utils import copy_file, short_path
+from common.files.utils import short_path
 from common.media.exiftool import (
     PREAMBLE_WITH_IGNORE_ERRORS,
     DescriptionWriteSpec,
@@ -380,16 +386,34 @@ class IMessageProcessor(ProcessorBase):
         if not cls.check_dependencies():
             return False
 
-        temp_caches: List[Path] = []
-        try:
-            # Calculate output directory using the subdirectory helper
-            if output_dir:
-                processor_output = Path(output_dir) / cls.get_output_subdirectory()
-            else:
-                processor_output = Path(
-                    kwargs.pop("output", None) or cls.get_default_output()
-                )
+        # Calculate output directory using the subdirectory helper
+        if output_dir:
+            processor_output = Path(output_dir) / cls.get_output_subdirectory()
+        else:
+            processor_output = Path(
+                kwargs.pop("output", None) or cls.get_default_output()
+            )
 
+        with recording() as outcomes:
+            outcomes.take_open_trackers()  # Of a processor before this one
+            return cls._process_all(
+                input_dirs, processor_output, outcomes, dedup_manifest, **kwargs
+            )
+
+    @classmethod
+    def _process_all(
+        cls,
+        input_dirs: List[str],
+        processor_output: Path,
+        outcomes: Outcomes,
+        dedup_manifest: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> bool:
+        """Do the work of process_consolidated()."""
+        temp_caches: List[Path] = []
+        # Whose findings are not in the output yet
+        waiting: List[Path] = []
+        try:
             threads = kwargs.get("threads")
             temp_dir = kwargs.get("temp_dir")
 
@@ -484,6 +508,7 @@ class IMessageProcessor(ProcessorBase):
             # Process each preprocessed directory (all write to same output)
             # Use namespace when processing multiple dirs to avoid artifact overwrites
             use_namespace = len(dirs_to_process) > 1
+            waiting = list(dirs_to_process)
             for preprocessed_dir in dirs_to_process:
                 # Use directory name as namespace for artifact filenames
                 export_namespace = preprocessed_dir.name if use_namespace else None
@@ -494,6 +519,7 @@ class IMessageProcessor(ProcessorBase):
                     dedup_manifest=dedup_manifest,
                     export_namespace=export_namespace,
                 )
+                waiting.remove(preprocessed_dir)
                 cls.carry_over_preprocessing_issues(
                     Path(preprocessed_dir), processor_output
                 )
@@ -504,6 +530,15 @@ class IMessageProcessor(ProcessorBase):
 
         except Exception as e:
             logger.error("Error in %s: %s", cls.get_name(), e)
+            # What was found until then would be lost
+            cls.write_open_reports(outcomes, processor_output)
+            for preprocessed_dir in waiting:
+                try:
+                    cls.carry_over_preprocessing_issues(
+                        preprocessed_dir, processor_output
+                    )
+                except Exception as error:
+                    logger.error("Can't keep a failure report: %s", error)
             return False
         finally:
             if should_cleanup_preprocessing():
@@ -835,7 +870,7 @@ def _process_file_worker(args_tuple):
         output_path = output_dir / output_filename
 
         # Copy file
-        copy_file(media_path, output_path)
+        copy_original(media_path, output_path)
 
         # Update timestamps
         timestamp_str = _extract_message_timestamp(message)
@@ -854,7 +889,7 @@ def _process_file_worker(args_tuple):
         logger.error("Error processing %s: %s", media_path.name, e)
         return (
             False,
-            None,
+            FailedCopy.from_error(media_path, e),
             message,
             export_username,
             content_hash,
@@ -982,6 +1017,7 @@ def _process_working_directory(
     failure_tracker = FailureTracker(
         processor_name="iMessage",
         export_directory=str(working_dir),
+        report_namespace=Path(working_dir).name,
     )
 
     # Build filename index
@@ -995,8 +1031,6 @@ def _process_working_directory(
     skipped_secondary_files: list[str] = []
     missing_source_path = 0
     missing_path_examples: list[str] = []
-    missing_file_count = 0
-    missing_file_examples: list[str] = []
 
     # Match files to messages and pre-generate filenames
     log.generating_filenames()
@@ -1036,13 +1070,6 @@ def _process_working_directory(
             missing_source_path += 1
             if len(missing_path_examples) < 5:
                 missing_path_examples.append(media_filename)
-            continue
-
-        source_path = Path(source_path_str)
-        if not source_path.exists():
-            missing_file_count += 1
-            if len(missing_file_examples) < 5:
-                missing_file_examples.append(short_path(source_path))
             continue
 
         # Dedup filtering
@@ -1196,12 +1223,6 @@ def _process_working_directory(
             missing_source_path,
             ", ".join(missing_path_examples),
         )
-    if missing_file_count > 0:
-        logger.info(
-            "Source file not found for %d files (e.g. %s)",
-            missing_file_count,
-            ", ".join(missing_file_examples),
-        )
 
     log.matched_files(len(matched_files))
 
@@ -1262,7 +1283,9 @@ def _process_working_directory(
             r[5],
         )  # (output_path, message, exp_username, hash, original_filename)
 
-    collected = IMessageProcessor.collect_processing_results(results, extract_info)
+    collected = IMessageProcessor.collect_processing_results(
+        results, extract_info, failure_tracker
+    )
 
     log.copied_files(collected.success_count, collected.failed_count)
 

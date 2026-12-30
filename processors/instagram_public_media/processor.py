@@ -496,6 +496,7 @@ def _process_working_directory(
     failure_tracker = FailureTracker(
         processor_name="Instagram Public Media",
         export_directory=str(working_dir),
+        report_namespace=Path(working_dir).name,
     )
 
     # Create output directory
@@ -640,7 +641,9 @@ def _process_working_directory(
     )
 
     # Collect successful files for EXIF processing
-    collected = InstagramPublicMediaProcessor.collect_processing_results(results)
+    collected = InstagramPublicMediaProcessor.collect_processing_results(
+        results, failure_tracker=failure_tracker
+    )
 
     log.copied_files(collected.success_count, collected.failed_count)
 
