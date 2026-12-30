@@ -61,7 +61,7 @@ def get_attachment(attachment_id: str):
     if processed:
         path = Path(processed.path)
         name = Path(row['original_filename'] or path.name).stem + path.suffix
-        response = _serve(path, _processed_mime_type(path, row['mime_type']), name)
+        response = serve_file(path, _processed_mime_type(path, row['mime_type']), name)
         if response:
             return response
     
@@ -69,9 +69,9 @@ def get_attachment(attachment_id: str):
     if row['source_path']:
         file_path = Path(row['source_path'])
         if file_path.is_file():
-            mime_type = row['mime_type'] or _guess_mime_type(file_path)
+            mime_type = row['mime_type'] or guess_mime_type(file_path)
             name = row['original_filename'] or file_path.name
-            response = _serve(file_path, mime_type, name)
+            response = serve_file(file_path, mime_type, name)
             # Some players know formats that browsers don't
             return response or FileResponse(
                 path=str(file_path), media_type=mime_type, filename=name
@@ -102,7 +102,7 @@ def get_attachment_thumbnail(attachment_id: str):
     # Generating can take seconds, so the connection is already back in the pool
     thumbnail_data = row['thumbnail_data']
     if not thumbnail_data:
-        thumbnail_data = processed and _make_thumbnail(
+        thumbnail_data = processed and make_thumbnail(
             Path(processed.path),
             _processed_mime_type(Path(processed.path), row['mime_type']),
         )
@@ -228,14 +228,14 @@ def _find_processed(
 
 def _processed_mime_type(path: Path, original: Optional[str]) -> str:
     """Return the MIME type of a processed file. Its extension can be another one."""
-    mime_type = _guess_mime_type(path)
+    mime_type = guess_mime_type(path)
     # These two are the same to browsers, but some only accept one of the names
     if mime_type == 'video/quicktime' and original == 'video/mp4':
         return original
     return mime_type
 
 
-def _serve(path: Path, mime_type: str, name: str) -> Optional[Response]:
+def serve_file(path: Path, mime_type: str, name: str) -> Optional[Response]:
     """Serve a file in a format that browsers know. None if that isn't possible."""
     # Convert HEIC/HEIF images to JPEG for browser compatibility
     if mime_type in ('image/heic', 'image/heif'):
@@ -255,7 +255,7 @@ def _serve(path: Path, mime_type: str, name: str) -> Optional[Response]:
     return FileResponse(path=str(path), media_type=mime_type, filename=name)
 
 
-def _guess_mime_type(file_path: Path) -> str:
+def guess_mime_type(file_path: Path) -> str:
     """Guess MIME type from file extension when database doesn't have it."""
     extension_map = {
         '.caf': 'audio/x-caf',
@@ -418,8 +418,8 @@ def _generate_thumbnail(source_path: Optional[str], mime_type: Optional[str]) ->
             }
         )
     
-    mime_type = mime_type or _guess_mime_type(source_file)
-    thumbnail_data = _make_thumbnail(source_file, mime_type)
+    mime_type = mime_type or guess_mime_type(source_file)
+    thumbnail_data = make_thumbnail(source_file, mime_type)
     if not thumbnail_data:
         raise HTTPException(
             status_code=404,
@@ -434,7 +434,7 @@ def _generate_thumbnail(source_path: Optional[str], mime_type: Optional[str]) ->
     return thumbnail_data
 
 
-def _make_thumbnail(path: Path, mime_type: str) -> Optional[bytes]:
+def make_thumbnail(path: Path, mime_type: str) -> Optional[bytes]:
     """Make a JPEG thumbnail of an image or video, or return None."""
     if mime_type.startswith('image/'):
         return _generate_image_thumbnail(path)

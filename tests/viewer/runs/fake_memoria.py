@@ -134,6 +134,26 @@ def main() -> int:
         report = {"processor_name": "P", "failed_processing": [entry]}
         report["export_directory"] = "/x"
         (issues / "failure-report.json").write_text(json.dumps(report))
+    if mode == "lost-files":
+        issues = output / "Google/me/issues"
+        issues.mkdir(parents=True)
+        report = {
+            "processor_name": "Google",
+            "export_directory": str(export),
+            "not_accounted_for": [
+                {"file_path": str(export / name), "reason": "Not accounted for"}
+                for name in ("a.jpg", "b.jpg")
+            ],
+        }
+        (issues / "failure-report__check_x.json").write_text(json.dumps(report))
+        events.emit(
+            "export_checked",
+            exports=[export.name],
+            status="incomplete",
+            unaccounted=2,
+            unreadable_folders=1,
+            left_out={"thumbnail": 3},
+        )
     if mode == "crash":
         os._exit(1)
     if mode == "foreign":

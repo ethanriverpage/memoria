@@ -100,6 +100,10 @@ You can import a moved export again, which adds only messages that are not there
 
 ## Finding out what went wrong
 
+- **Issues** has everything that runs couldn't process, also from the folder of `--older-output`: media without details, files that nothing says anything about, files that couldn't be processed, and what is missing from the export. The number in the tab is what you didn't mark as reviewed.
+  - The same file in several runs is one issue. It goes away once a later run of that export processes it.
+  - **Mark as reviewed** only hides files in the list, and can be undone. It never changes or deletes a file.
+  - Exports whose output is from an older version were never checked for lost files. They are listed as such until you process them again.
 - Click a problem in a run to see its files. Files of the export and of the output are shown with their folder in there, others only with their name.
 - **Log** in the details of a run downloads its log. It names files, conversations and albums. Paths of your folders are shortened, and what could have the text of messages is left out: the output of other programs, and commands with captions. The whole log is in `runs/` in the data folder.
 - Both need a password, so they are off with `--no-login`.
@@ -118,6 +122,8 @@ You can import a moved export again, which adds only messages that are not there
 If a run only adds to the viewer, this is the state of that. In a run that also processes, `messages` has its own `state` with the same values. Its `succeeded` means that all messages were added or were there already.
 
 Files that memoria could process only in part, for example because they are damaged, are in the `issues/failed-processing` folders of the output. They count as processed, but they are never uploaded. `files_set_aside` in a run says how many there are, and the page shows such a run as done with problems.
+
+After processing, memoria checks what became of each media file of the export. `files_unaccounted` is the number of files that nothing says anything about, and `folders_unreadable` the number of folders that couldn't be checked. The page shows a run with either as done with problems too.
 
 The upload has its own result, as memoria also succeeds if files were processed but not uploaded:
 
@@ -198,5 +204,18 @@ All of it needs the login, unless the site runs with `--no-login`. Names of file
 | `POST /api/runs/{id}/overlays/{case}` | Adds the overlays: `{"overlays": [1, null]}` has the overlay of each video, or `null`. Answers when the videos are written. `upload` is the run that uploads them, or `null` |
 
 `{id}` can be `older` in these three, for the folder of `--older-output`.
+
+The issues of all runs:
+
+| Request | What it does |
+|---------|--------------|
+| `GET /api/issues` | Number of issues by kind and reason, and by platform and export. `left` is the number that isn't reviewed, `unchecked` has the exports that were never checked for lost files, and `is_reading` says whether reports are still being read |
+| `GET /api/issues/files?limit=&offset=` | Files with an issue. `has_file` says whether there is one to show |
+| `GET /api/issues/files/{id}` | The file, converted if browsers don't know its format. `?original=true` downloads it as it is |
+| `GET /api/issues/files/{id}/thumbnail` | A small picture of it |
+| `GET /api/issues/overlays` | Runs with Snapchat overlays that aren't clear |
+| `POST /api/issues/reviewed` | Marks files: `{"reviewed": true, "ids": ["…"]}`, or all that match `kind`, `reason`, `platform`, `export` and `run`. Returns the `ids` that changed, to undo it |
+
+The first two take `kind`, `reason`, `platform`, `export`, `run` and `reviewed` as filters. `platform` and `export` can be repeated. Everything but the first and the overlays needs a password. Files are only found by ID, and only those in the exports or in an `issues` folder of the output are sent.
 
 The older requests under `/api/import` still work, and use the same queue: `start`, `status`, `cancel` and `history`.

@@ -33,6 +33,7 @@ from viewer.runs import import_step
 from viewer.runs import store as states
 from viewer.runs.errors import RunError
 from viewer.runs.exports import ExportError, ExportFolder
+from viewer.runs.issues import Filter, IssueIndex, Source
 from viewer.runs.log import find_log, read_log
 from viewer.runs.messages import MessageExport, MessageFolder, count_added
 from viewer.runs.overlays import OverlayMatcher
@@ -143,6 +144,11 @@ def _set_aside(run: Run) -> Optional[int]:
     return run.progress["files"].get("set_aside") if run.progress else None
 
 
+def _count_accounts(run: Run, key: str) -> int:
+    accounts = (run.progress or {}).get("accounts") or []
+    return sum(account.get(key) or 0 for account in accounts)
+
+
 class RunManager:
     """Runs exports one at a time, in the order they were asked for."""
 
@@ -210,6 +216,7 @@ class RunManager:
         self._thread: Optional[threading.Thread] = None
         self._data_lock: Optional[AbstractContextManager] = None
         self._store: Optional[RunStore] = None
+        self._issue_index: Optional[IssueIndex] = None
         self._forget()
 
     def _forget(self) -> None:
@@ -239,8 +246,13 @@ class RunManager:
         self._store = RunStore(self._data / "runs.db")
         self._stopping = False
         self._forget()
+        self._issue_index = IssueIndex(
+            self._data / "runs.db", self.exports.root if self.exports else None
+        )
+        self._issue_index.start()
         self._linker.start()
         self.link_outputs()
+        self._read_all_issues()
         self._thread = threading.Thread(target=self._work, name="runs", daemon=True)
         self._thread.start()
 
@@ -257,6 +269,9 @@ class RunManager:
         if isinstance(self._child, import_step.ImportThread):
             self._child.cancel(wait=True)
         self._linker.stop()
+        if self._issue_index:
+            self._issue_index.stop()
+            self._issue_index = None
         if self._store:
             self._store.close()
             self._store = None
@@ -280,6 +295,20 @@ class RunManager:
         )
         if output and is_complete and not run.upload_of:
             self._linker.add(output)
+
+    def _read_all_issues(self) -> None:
+        if self._older_output:
+            self._issues.add(Source(OLDER_OUTPUT, 0, self._older_output))
+        for run in self._db.with_output():
+            self._read_issues(run)
+
+    def _read_issues(self, run: Run) -> None:
+        output = self._output_of(run)
+        # Reports are still being written before that
+        if output and run.is_over and not run.upload_of and self._has_begun(run):
+            self._issues.add(
+                Source(run.id, run.number, output, run.exports, self._events_file(run))
+            )
 
     # Requests
 
@@ -741,6 +770,57 @@ class RunManager:
         output = self._output_of(run)
         return list_problem_files(output, reason) if output else ([], 0)
 
+    @property
+    def _issues(self) -> IssueIndex:
+        if self._issue_index is None:
+            raise RunError(503, "RUNS_OFF", "The site is stopping.")
+        return self._issue_index
+
+    def issues(self, wanted: Filter) -> Dict[str, Any]:
+        """Count what all runs couldn't process, by kind and reason."""
+        return {**self._issues.summarize(wanted), "shows_files": self._show_names}
+
+    def unclear_overlays(self) -> List[Dict[str, Any]]:
+        """Count the Snapchat messages whose overlay the user has to choose.
+
+        Returns:
+            Dicts with the ID of the run, or OLDER_OUTPUT, and the number of messages.
+        """
+        with self._lock:
+            runs = self._db.with_output()
+        found = []
+        newest: Set[str] = set()
+        for run in reversed(runs):
+            # A later run has the same messages again
+            if not run.is_over or newest.issuperset(run.exports):
+                continue
+            newest.update(run.exports)
+            output = self._output_of(run)
+            count = len(self._overlays.list(output)) if output else 0
+            if count:
+                found.append({"run": run.id, "exports": run.exports, "count": count})
+        older = len(self.overlay_cases(OLDER_OUTPUT))
+        if older:
+            found.append({"run": OLDER_OUTPUT, "exports": [], "count": older})
+        return found
+
+    def issue_files(self, wanted: Filter, limit: int, offset: int) -> Dict[str, Any]:
+        """Return a page of the files that runs couldn't process."""
+        self._require_names()
+        return self._issues.list(wanted, limit, offset)
+
+    def issue_file(self, id: str) -> Tuple[Path, str]:
+        """Return the path and name of the file of an issue."""
+        self._require_names()
+        return self._issues.file(id)
+
+    def review_issues(
+        self, wanted: Filter, ids: Optional[List[str]], reviewed: bool
+    ) -> List[str]:
+        """Mark issues as reviewed, or undo that. Returns the IDs that changed."""
+        self._require_names()
+        return self._issues.review(wanted, ids, reviewed)
+
     def check_files(self, id: str, kind: str) -> List[str]:
         """Return the files that the last check with a result didn't find.
 
@@ -965,6 +1045,8 @@ class RunManager:
             "upload_result": run.upload_result,
             "upload_reason": run.upload_reason,
             "files_set_aside": _set_aside(run) or 0,
+            "files_unaccounted": _count_accounts(run, "unaccounted"),
+            "folders_unreadable": _count_accounts(run, "unreadable_folders"),
             "files_missing": missing,
             "files_expected": expected,
             "is_checking": last_check is not None and not last_check.is_over,
@@ -1557,6 +1639,7 @@ class RunManager:
         if run.state == states.RUNNING:
             self._forget()
         self._link(self._find(run.id))
+        self._read_issues(self._find(run.id))
         if upload[0] in _UPLOADED and state != states.CANCELLED:
             self._add_check(run.upload_of or run.id)
 
