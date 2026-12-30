@@ -104,6 +104,17 @@ CHECK_MESSAGES = {
     "unexpected_error": "An unexpected error stopped the check. Try again.",
 }
 
+COPIES_MESSAGES = {
+    **CHECK_MESSAGES,
+    "copies_changed": "The number of copies has changed, so nothing was moved.",
+    "did_not_start": "memoria couldn't start.",
+    "stopped_from_outside": "It was stopped from outside the site.",
+    "stopped_unexpectedly": "It stopped unexpectedly.",
+    "trash_off": "The trash is turned off in Immich, so nothing was moved.",
+    "unexpected_error": "An unexpected error stopped it. Try again.",
+}
+
+_COPIES_COUNTS = ("files", "in_immich", "extra", "moved", "left")
 _CHECK_COUNTS = (
     "files",
     "found",
@@ -602,22 +613,99 @@ class RunManager:
                     "This output is being uploaded. It will be checked after that.",
                 )
             self._require_no_matching(run)
-            if not self._add_check(original):
-                raise RunError(
-                    409, "ALREADY_CHECKING", "This output is already being checked."
-                )
+            self._require_no_check(original)
+            self._add_check(original)
         self._wake.set()
         return self.get(id)
 
-    def cancel_check(self, id: str) -> Dict[str, Any]:
+    def clean_up_copies(self, id: str, expected: Optional[int] = None) -> Dict[str, Any]:
+        """Look for extra copies of the output of a run in Immich, or move them.
+
+        Args:
+            id: The run.
+            expected: Move this number of copies to the trash of Immich. It has to be
+                what the last search found. Nothing is moved if there is another number
+                by the time it starts. None only looks for them.
+
+        Returns:
+            The run.
+
+        Raises:
+            RunError: If there is nothing to look for, or the number is another one
+        """
+        self._require_processing()
+        self._require_immich()
+        with self._lock:
+            run = self._find(id)
+            if run.from_command_line:
+                raise RunError(
+                    409,
+                    "COMMAND_LINE_RUN",
+                    "This run was started on the command line. Look for copies there, "
+                    "with --find-copies.",
+                )
+            can_check = self._can_check(run)
+            if can_check is None:
+                raise RunError(
+                    409, "NOTHING_TO_CHECK", "This run has not uploaded anything."
+                )
+            if can_check == "output_missing":
+                raise RunError(409, "OUTPUT_MISSING", COPIES_MESSAGES["output_missing"])
+            original = run.upload_of or run.id
+            if any(not r.is_over for r in self._db.runs_of(original)):
+                raise RunError(
+                    409,
+                    "ALREADY_UPLOADING",
+                    "This output is being uploaded. Try again after that.",
+                )
+            self._require_no_matching(run)
+            self._require_no_check(original)
+            if expected is not None:
+                last = self._db.last_check(original, kind=states.COPIES)
+                if not expected or expected != self._count_movable(last):
+                    raise RunError(
+                        409, "COPIES_CHANGED", "Look for copies again before moving them."
+                    )
+            self._add_check(original, states.COPIES, expected)
+        self._wake.set()
+        return self.get(id)
+
+    @staticmethod
+    def _count_movable(check: Optional[Check]) -> int:
+        """Return how many copies can be moved, by the last search of an output."""
+        if check is None or check.state != states.FINISHED or not check.counts:
+            return 0
+        # Only a new search can tell what is left after some were moved
+        if check.expected is not None and check.reason != "copies_changed":
+            return 0
+        return check.counts["extra"]
+
+    def _require_no_check(self, original: str) -> None:
+        active = [c for c in self._db.active_checks() if c.run_id == original]
+        if any(c.kind == states.COPIES for c in active):
+            raise RunError(
+                409,
+                "ALREADY_CLEANING_UP",
+                "The copies of this output are already being looked for or moved.",
+            )
+        if active:
+            raise RunError(
+                409, "ALREADY_CHECKING", "This output is already being checked."
+            )
+
+    def cancel_check(self, id: str, kind: str = states.ARCHIVE) -> Dict[str, Any]:
         """Cancel the check of the output of a run. Returns the run.
+
+        Args:
+            id: The run.
+            kind: Which one, as an output can have checks of several kinds.
 
         Raises:
             RunError: If there is no check that could be cancelled
         """
         with self._lock:
             run = self._find(id)
-            check = self._db.last_check(run.upload_of or run.id)
+            check = self._db.last_check(run.upload_of or run.id, kind=kind)
             if (
                 check is None
                 or check.is_over
@@ -627,7 +715,7 @@ class RunManager:
                     and self._follow(check).finished
                 )
             ):
-                raise RunError(409, "CHECK_IS_OVER", "The check is already over.")
+                raise RunError(409, "CHECK_IS_OVER", "It is already over.")
             if not check.cancel_requested_at:
                 self._db.update_check(check.id, cancel_requested_at=now())
             if check.state == states.QUEUED:
@@ -635,13 +723,17 @@ class RunManager:
         self._wake.set()
         return self.get(id)
 
-    def _add_check(self, original: str) -> bool:
-        """Queue a check, unless there is one already. Returns whether it did."""
-        last = self._db.last_check(original)
-        if last and not last.is_over:
-            return False
-        self._db.add_check(f"check_{new_run_id()[-12:]}", original)
-        return True
+    def _add_check(
+        self,
+        original: str,
+        kind: str = states.ARCHIVE,
+        expected: Optional[int] = None,
+    ) -> None:
+        """Queue a check, unless there is one of this kind already."""
+        last = self._db.last_check(original, kind=kind)
+        if last is None or last.is_over:
+            id = f"check_{new_run_id()[-12:]}"
+            self._db.add_check(id, original, kind, expected)
 
     def _can_check(self, run: Run) -> Optional[str]:
         """Return "available" or "output_missing", or None if nothing was uploaded."""
@@ -701,6 +793,8 @@ class RunManager:
             result["earlier_check"] = (
                 self._describe_check(known) if known and known != check else None
             )
+            copies = self._db.last_check(original, kind=states.COPIES)
+            result["copies"] = self._describe_copies(copies) if copies else None
             result["can_check"] = self._can_check(run)
             later = self._db.last_upload_of(original)
             if later and later.number > run.number:
@@ -923,9 +1017,8 @@ class RunManager:
 
     def _require_unused_output(self, run: Run) -> None:
         original = run.upload_of or run.id
-        check = self._db.last_check(original)
-        if any(not r.is_over for r in [run, *self._db.runs_of(original)]) or (
-            check and not check.is_over
+        if any(not r.is_over for r in [run, *self._db.runs_of(original)]) or any(
+            check.run_id == original for check in self._db.active_checks()
         ):
             raise RunError(
                 409,
@@ -980,7 +1073,11 @@ class RunManager:
                 if other.state == states.RUNNING or other.number < run.number
             )
         missing, expected = self._count_missing(run)
-        last_check = self._db.last_check(run.upload_of or run.id)
+        checks = {
+            check.kind
+            for check in self._db.active_checks()
+            if check.run_id == (run.upload_of or run.id)
+        }
         return {
             "id": run.id,
             "state": run.state,
@@ -992,7 +1089,8 @@ class RunManager:
             "files_set_aside": _set_aside(run) or 0,
             "files_missing": missing,
             "files_expected": expected,
-            "is_checking": last_check is not None and not last_check.is_over,
+            "is_checking": states.ARCHIVE in checks,
+            "is_cleaning_up": states.COPIES in checks,
             "reason": run.reason,
             "message": (MESSAGES if run.process else IMPORT_MESSAGES).get(
                 run.reason or ""
@@ -1068,15 +1166,29 @@ class RunManager:
 
     def _describe_check(self, check: Check) -> Dict[str, Any]:
         """Return a check for the API."""
+        return {
+            **self._describe_any_check(check),
+            "status": check.status,
+            "message": CHECK_MESSAGES.get(check.reason or ""),
+            "has_files": self._show_names and self._db.has_check_files(check.id),
+        }
+
+    def _describe_copies(self, check: Check) -> Dict[str, Any]:
+        """Return a search for copies for the API."""
+        return {
+            **self._describe_any_check(check),
+            "message": COPIES_MESSAGES.get(check.reason or ""),
+            "expected": check.expected,
+            "movable": self._count_movable(check),
+        }
+
+    def _describe_any_check(self, check: Check) -> Dict[str, Any]:
         is_running = check.state == states.RUNNING
         return {
             "id": check.id,
             "state": check.state,
-            "status": check.status,
             "reason": check.reason,
-            "message": CHECK_MESSAGES.get(check.reason or ""),
             "counts": check.counts,
-            "has_files": self._show_names and self._db.has_check_files(check.id),
             "current": self._follow(check).current if is_running else None,
             "waits_for_run": check.state == states.QUEUED
             and any(r.state == states.RUNNING for r in self._db.active()),
@@ -1267,7 +1379,12 @@ class RunManager:
             return False
         try:
             (self._folder / check.id).mkdir(mode=0o700)
-            source = ["--check-uploaded", str(output)]
+            if check.kind == states.COPIES:
+                source = ["--find-copies", str(output)]
+                if check.expected is not None:
+                    source += ["--move-to-trash", str(check.expected)]
+            else:
+                source = ["--check-uploaded", str(output)]
             self._start_process(check, self._command(check, source))
         except OSError:
             logger.exception("Can't start a check")
@@ -1323,6 +1440,8 @@ class RunManager:
         if self._env_file:
             command += ["--env-file", str(self._env_file)]
         if isinstance(item, Check):
+            if item.kind == states.COPIES:
+                return command
             return [*command, "--check-names", str(self._check_names_file(item))]
         if not item.upload_of:
             command += ["-o", str(output)]
@@ -1493,6 +1612,10 @@ class RunManager:
                 self._finish_check(check, states.INTERRUPTED, "stopped_unexpectedly")
         elif finished.get("status") == "interrupted":
             self._finish_check(check, states.INTERRUPTED, "stopped_from_outside")
+        elif check.kind == states.COPIES and progress.copies:
+            self._finish_check(
+                check, states.FINISHED, finished.get("reason"), progress.copies
+            )
         elif progress.checked:
             self._finish_check(
                 check, states.FINISHED, progress.checked.get("reason"), progress.checked
@@ -1512,7 +1635,9 @@ class RunManager:
     ) -> None:
         """Store how a check ended. The run stays as it is."""
         event = event or {}
-        counts = {key: event[key] for key in _CHECK_COUNTS if key in event}
+        is_archive = check.kind == states.ARCHIVE
+        keys = _CHECK_COUNTS if is_archive else _COPIES_COUNTS
+        counts = {key: event[key] for key in keys if key in event}
         self._db.update_check(
             check.id,
             state=state,
@@ -1521,7 +1646,7 @@ class RunManager:
             status=event.get("status"),
             counts=counts or None,
         )
-        if counts:
+        if counts and is_archive:
             self._keep_check_files(check, event["output"])
         if check.state == states.RUNNING:
             self._forget()

@@ -226,7 +226,7 @@ The path can also be a folder with several outputs, or one of their subfolders. 
 ./memoria.py --find-copies /path/to/processed/output --move-to-trash 120
 ```
 
-If it finds another number by then, it moves nothing.
+If it finds another number by then, it moves nothing. The [web interface](Web-Runs#cleaning-up-copies) can do the same for the output of a run.
 
 A copy is only moved if it shows [exactly the same](#how-files-are-recognized) and is from the same minute. The one that stays is the one with a place, camera details or the more exact time. Before the others are moved, it gets their albums, tags, captions and seconds, and memoria checks that Immich saved them.
 
@@ -237,7 +237,7 @@ These always stay:
 - Favorites, and archived, stacked, edited or rated photos.
 - Copies with a place, camera details, a rotation, colors or a description of your own that the other one lacks.
 
-You can restore copies from the trash until Immich deletes them, after 30 days by default. The added captions, albums and tags stay. If the trash is turned off in Immich, memoria moves nothing. The key also needs permission to delete assets.
+You can restore copies from the trash until Immich deletes them, after 30 days by default. The added captions, albums and tags stay. If the trash is turned off in Immich, memoria moves nothing. The key also needs permission to delete assets, which is `asset.delete`.
 
 ---
 

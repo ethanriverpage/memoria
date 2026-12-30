@@ -12,7 +12,9 @@ import time
 import pytest
 import requests
 
+from common.upload.immich import upload as immich_upload
 from tests.helpers.fake_immich import KEY, FakeImmich
+from tests.helpers.media import picture, write_tags
 from tests.helpers.sample_exports import copy_sample_exports
 from tests.helpers.snapchat_overlays import make_unclear_export
 from viewer.auth import set_password
@@ -132,6 +134,36 @@ def test_matched_overlays_can_be_uploaded(
     again = wait_until_over(manager, manager.upload_again(run["id"]), 60)
     assert again["upload_result"] == "complete"
     assert sum(u["new"] for u in again["progress"]["uploads"]) == 2
+
+
+def test_copies_go_to_the_trash(folders, make_real, immich, tmp_path, monkeypatch):
+    """The same photo twice in an output, from before copies were recognized."""
+    immich.reads_details = True
+    for name, value in immich.environment().items():
+        monkeypatch.setenv(name, value)
+    manager = make_real()
+    run = manager.create([NAMES[2]], upload=True)
+    run = wait_until_checked(manager, wait_until_over(manager, run, 60))
+    folder = folders.output / run["output"] / "Copies/x/posts"
+    for name, progressive in (("a.jpg", False), ("b.jpg", True)):
+        path = picture(folder / name, 1, progressive=progressive)
+        write_tags(path, "-DateTimeOriginal=2021:07:25 12:30:41")
+    immich_upload(path=str(folder), album="Copies/x", url=immich.url, key=KEY)
+
+    def wait_until_cleaned():
+        wait_for(lambda: not manager.get(run["id"])["is_cleaning_up"], 60)
+        return manager.get(run["id"])["copies"]
+
+    def in_trash():
+        return [a["name"] for a in immich.assets.values() if a["isTrashed"]]
+
+    manager.clean_up_copies(run["id"])
+    copies = wait_until_cleaned()
+    assert (copies["counts"]["extra"], copies["movable"], in_trash()) == (1, 1, [])
+    manager.clean_up_copies(run["id"], 1)
+    copies = wait_until_cleaned()
+    assert (copies["counts"]["moved"], copies["movable"], len(in_trash())) == (1, 0, 1)
+    assert in_trash()[0] in ("a.jpg", "b.jpg")
 
 
 @pytest.mark.parametrize("source", ["env_file", "page"])

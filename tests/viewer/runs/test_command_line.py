@@ -150,6 +150,9 @@ def test_no_check(manager, folders, monkeypatch):
     with pytest.raises(RunError, match="command line") as error:
         manager.start_check(id)
     assert error.value.code == "COMMAND_LINE_RUN"
+    with pytest.raises(RunError) as error:
+        manager.clean_up_copies(id)
+    assert error.value.code == "COMMAND_LINE_RUN"
 
 
 def test_exports_elsewhere(used, make_manager, tmp_path):

@@ -92,4 +92,4 @@ There are no events if the command itself is wrong, for example because of an un
 
 ## Reasons
 
-`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload`, `copies_changed` (`--find-copies` found another number than `--move-to-trash` says), `unexpected_error`, or with `--check-uploaded` one of the reasons of `output_checked`.
+`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload`, `copies_changed` (`--find-copies` found another number than `--move-to-trash` says), `trash_off` (Immich has no trash to move copies to), `immich_auth_failed` (with `--find-copies`, Immich refused the key), `unexpected_error`, or with `--check-uploaded` one of the reasons of `output_checked`.

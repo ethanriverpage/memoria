@@ -9,8 +9,10 @@ export const isActive = (run) => run.state === 'queued' || run.state === 'runnin
 /** Whether there is something to do with an export from the API. */
 export const canRun = (item) => Boolean(item.messages || item.can_process);
 
-/** Whether a run, or the check of its output, is still going to change. */
-export const isChanging = (run) => isActive(run) || Boolean(run.is_checking);
+/** Whether a run, or a check of its output, is still going to change. */
+export const isChanging = (run) => (
+  isActive(run) || Boolean(run.is_checking || run.is_cleaning_up)
+);
 
 export const isUploadProblem = (run) => ['incomplete', 'not_attempted'].includes(run.upload_result);
 
@@ -343,6 +345,77 @@ export function listCheckDetails(counts) {
     { label: 'Album not checked', count: counts.album_unknown },
     { label: "Of a type that Immich doesn't take", count: counts.unsupported },
   ].filter(({ count }) => count > 0);
+}
+
+/** What a check that isn't over is doing. */
+export function describeCheckActivity(check) {
+  if (check.cancelling) return 'Stopping the check';
+  return check.state === 'queued' ? 'Waiting to check the archive' : 'Checking the archive';
+}
+
+/** The same for a search for copies in Immich, or for moving them. */
+export function describeCopiesActivity({ state, cancelling, expected }) {
+  if (cancelling) return 'Stopping';
+  if (expected === null) return state === 'queued' ? 'Waiting to look for copies' : 'Looking for copies';
+  return state === 'queued' ? 'Waiting to move copies' : 'Moving copies to the trash';
+}
+
+const countCopies = (count) => plural(count, 'copy', 'copies');
+
+/**
+ * What became of a search for copies in Immich, or of moving them.
+ *
+ * @param {Object} copies - Must be over
+ * @returns {{title: string, detail: string|undefined, icon: string, tone: 'success'|undefined}}
+ */
+export function describeCopies({ state, reason, counts, expected, started_at: startedAt }) {
+  const isMove = expected !== null;
+  if (!counts) {
+    let title = isMove ? "Couldn't move the copies" : "Couldn't look for copies";
+    if (state === 'cancelled') title = isMove ? 'Moving was cancelled' : 'The search was cancelled';
+    if (state === 'interrupted') title = isMove ? "Moving didn't finish" : "The search didn't finish";
+    // Nobody knows how far it came
+    const isPartial = isMove && startedAt && state !== 'failed';
+    return {
+      title,
+      detail: isPartial ? 'Some copies may be in the trash of Immich already.' : undefined,
+      icon: 'close',
+    };
+  }
+  const { extra, moved } = counts;
+  if (isMove && reason !== 'copies_changed') {
+    if (moved === extra) {
+      return { title: `${countCopies(moved)} moved to the trash of Immich`, icon: 'check', tone: 'success' };
+    }
+    return {
+      title: `${moved.toLocaleString()} of ${countCopies(extra)} moved to the trash of Immich`,
+      detail: 'Check that the key has the asset.delete permission, and look for copies again.',
+      icon: 'alert',
+    };
+  }
+  if (!extra) return { title: 'No copies to move', icon: 'check' };
+  return { title: `${countCopies(extra)} can be moved to the trash`, icon: 'alert' };
+}
+
+const COPIES_LEFT = {
+  other_time: 'From another minute',
+  live_photo: 'Part of a Live Photo',
+  marked: 'Favorite, archived, stacked, edited or rated',
+  other_details: 'With details that the other one lacks',
+  not_ready: 'Not read by Immich yet',
+};
+
+/** How many copies stay in Immich for each reason: [{label, count}]. */
+export function listCopiesLeft(counts) {
+  return Object.entries(COPIES_LEFT)
+    .map(([key, label]) => ({ label, count: counts?.left?.[key] || 0 }))
+    .filter(({ count }) => count > 0);
+}
+
+/** Copies for screen readers, like announceCheck. */
+export function announceCopies(copies) {
+  if (!copies) return '';
+  return isActive(copies) ? describeCopiesActivity(copies) : describeCopies(copies).title;
 }
 
 /** A check for screen readers. Changes only when there is something new to say. */

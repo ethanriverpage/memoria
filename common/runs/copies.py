@@ -9,7 +9,12 @@ from common.files.scanner import iter_all_files
 from common.output.console import console
 from common.runs.events import EventSink, report_activity
 from common.runs.options import RunResult
-from common.upload.copies import CopySearch, find_copies, move_copies_to_trash
+from common.upload.copies import (
+    CopySearch,
+    TrashOffError,
+    find_copies,
+    move_copies_to_trash,
+)
 from common.upload.immich_api import ImmichAPIClient, ImmichAPIError
 from common.upload.new_files import open_memory
 
@@ -76,7 +81,12 @@ def clean_up_copies(
             memory.close()
     except (ImmichAPIError, ValueError) as e:
         logger.error("Immich could not do this: %s", e)
-        return RunResult(unit="file", reason="immich_unavailable")
+        reason = "immich_unavailable"
+        if isinstance(e, TrashOffError):
+            reason = "trash_off"
+        elif isinstance(e, ImmichAPIError) and e.status_code in (401, 403):
+            reason = "immich_auth_failed"
+        return RunResult(unit="file", reason=reason)
     except (OSError, sqlite3.Error) as e:
         logger.error("Could not compare the files: %s", e)
         return RunResult(unit="file", reason="memory_unavailable")
