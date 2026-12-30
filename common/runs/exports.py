@@ -8,10 +8,12 @@ from pathlib import Path
 from time import perf_counter
 from typing import Optional
 
+from common.failures.outcomes import Outcomes, recording
 from common.config.runtime import should_cleanup_preprocessing
 from common.output.logging import add_export_log_handler, remove_export_log_handler
 from common.output.paths import build_processor_output_path
 from common.processing import prepare_working_dir
+from common.runs.accounting import check_exports
 from common.runs.events import EventSink, NullEvents, ProcessorEvents, warn
 from common.runs.options import RunOptions
 from common.runs.registry import REPO_ROOT, load_all_processors
@@ -232,6 +234,8 @@ def process_single_export(
     failed_count = 0
     results = []
     upload_tasks = []  # Collect upload tasks if queuing
+    outcomes = Outcomes()  # What became of each file
+    unpacked = []  # Working folders that are needed until the end
 
     for idx, processor in enumerate(matching_processors, 1):
         processor_name = processor.get_name()
@@ -274,14 +278,16 @@ def process_single_export(
                 kwargs["dedup_manifest"] = {}
 
             # Raw exports have to be preprocessed first
-            with processor_events.activity():
+            with processor_events.activity(), recording(outcomes):
                 working_dir, created = prepare_working_dir(
                     processor, input_path, options.threads
                 )
                 try:
                     success = processor.process(str(working_dir), output_dir, **kwargs)
                 finally:
-                    if created and should_cleanup_preprocessing():
+                    if created and (working_dir / "unpacked").is_dir():
+                        unpacked.append(working_dir)
+                    elif created and should_cleanup_preprocessing():
                         shutil.rmtree(working_dir, ignore_errors=True)
             processor_events.finish("succeeded" if success else "failed")
 
@@ -424,6 +430,20 @@ def process_single_export(
                 status=status,
                 elapsed_s=perf_counter() - started,
             )
+
+    # A single processor can't know about the files of the others
+    if not processor_filter:
+        check_exports(
+            [input_path],
+            matching_processors,
+            outcomes,
+            options.output,
+            events,
+            failed=failed_count > 0,
+        )
+    if should_cleanup_preprocessing():
+        for working_dir in unpacked:
+            shutil.rmtree(working_dir, ignore_errors=True)
 
     # Summary
     separator = "=" * 70
