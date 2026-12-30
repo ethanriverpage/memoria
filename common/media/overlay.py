@@ -33,6 +33,7 @@ from typing import Optional, Tuple
 
 from PIL import Image  # type: ignore
 
+from common.failures.outcomes import note_copied
 from common.files.utils import copy_file
 from common.media.encoder import (
     get_encoder_args,
@@ -771,6 +772,8 @@ def create_image_with_overlay(
                     # Save the result
                     result_img.save(output_path, quality=quality, optimize=True)
                     result_img.close()
+                    note_copied(image_path, output_path)
+                    note_copied(overlay_path, output_path)
                     return True
                 finally:
                     # Ensure overlay_img is closed
@@ -885,6 +888,8 @@ def create_video_with_overlay(
             if not success:
                 return False
             unfinished_path.replace(output_path)
+            note_copied(video_path, output_path)
+            note_copied(overlay_path, output_path)
         except Exception as e:
             logger.error(f"[{video_path.name}] Pass 3 failed: {e}")
             return False

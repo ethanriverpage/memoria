@@ -314,13 +314,13 @@ Snapchat Messages/
     └── messages/
         ├── ...processed files...
         └── issues/
-        ├── failure-report.json   # Comprehensive failure tracking
+        ├── failure-report__*.json   # Comprehensive failure tracking
         └── failed-matching/
             ├── media/            # Copy of orphaned media files
             └── metadata/         # References to missing files
 ```
 
-The `failure-report.json` includes detailed statistics and context for each orphaned media file and orphaned metadata entry, helping you understand what couldn't be matched and why.
+The `failure-report__*.json` files, one for each export, include detailed statistics and context for each orphaned media file and orphaned metadata entry, helping you understand what couldn't be matched and why.
 
 **Note**: Unmatched media is still processed (but with incomplete context). Orphaned matching failures are recorded under `issues/` for review.
 
@@ -510,7 +510,7 @@ The processing is fully automatic - just point Memoria at your export directory.
             ├── conversation_2/
             │   └── ...
             └── issues/               # All issue artifacts
-                ├── failure-report.json
+                ├── failure-report__*.json
                 ├── failed-matching/
                 │   ├── media/
                 │   └── metadata/
@@ -609,7 +609,7 @@ Memoria automatically falls back to copying the original video file if overlay e
 If you see many files without conversation attribution, you’re typically looking at **unmatched media** (processable, but missing conversation context).
 
 - **`issues/failed-matching/media/`**: Orphaned media (matching failure: media exists on disk but no metadata match)
-- **`issues/failure-report.json`**: Detailed report explaining why items couldn't be matched
+- **`issues/failure-report__*.json`**: Detailed report explaining why items couldn't be matched
 
 Check the failure report for specific reasons:
 

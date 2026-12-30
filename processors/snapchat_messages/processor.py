@@ -21,11 +21,12 @@ from common.dedup.description import (
 )
 from common.detection import detect_from_dirname
 from common.failures import FailureTracker
+from common.failures.outcomes import FailedCopy, copy_original
 from common.files.naming import FilenameGenerator
 from common.files.written import Source
 from common.files.timestamps import update_file_timestamps
 from common.files.types import get_media_type, MediaType
-from common.files.utils import copy_file, short_path
+from common.files.utils import short_path
 from common.media.exiftool import (
     DEFAULT_PREAMBLE,
     DescriptionWriteSpec,
@@ -615,7 +616,7 @@ def _create_file_worker(args_tuple):
                         # Fallback: copy original video with original extension
                         fallback_filename = output_filename.replace(".mkv", file_ext)
                         fallback_path = output_dir / fallback_filename
-                        copy_file(media_path, fallback_path)
+                        copy_original(media_path, fallback_path)
                         _update_snapchat_timestamps(fallback_path, message)
                         # Fallback file needs batch EXIF processing
                         return (
@@ -638,7 +639,7 @@ def _create_file_worker(args_tuple):
                     )
                     fallback_filename = output_filename.replace(".mkv", file_ext)
                     fallback_path = output_dir / fallback_filename
-                    copy_file(media_path, fallback_path)
+                    copy_original(media_path, fallback_path)
                     _update_snapchat_timestamps(fallback_path, message)
                     # Return success with fallback path and failure context
                     overlay_failure_context = {
@@ -682,7 +683,7 @@ def _create_file_worker(args_tuple):
                         media_path.name,
                         e,
                     )
-                    copy_file(media_path, output_path)
+                    copy_original(media_path, output_path)
                     _update_snapchat_timestamps(output_path, message)
                     # Return success with failure context
                     overlay_failure_context = {
@@ -703,7 +704,7 @@ def _create_file_worker(args_tuple):
                     )
             else:
                 # Unknown file type with overlay - just copy
-                copy_file(media_path, output_path)
+                copy_original(media_path, output_path)
                 _update_snapchat_timestamps(output_path, message)
                 return (
                     True,
@@ -717,7 +718,7 @@ def _create_file_worker(args_tuple):
                 )
         else:
             # No overlay - just copy
-            copy_file(media_path, output_path)
+            copy_original(media_path, output_path)
             _update_snapchat_timestamps(output_path, message)
             # File needs batch EXIF processing
             return (
@@ -735,7 +736,7 @@ def _create_file_worker(args_tuple):
         logger.error("Error processing %s: %s", media_path.name, e)
         return (
             False,
-            None,
+            FailedCopy.from_error(media_path, e),
             False,
             message,
             export_username,
@@ -855,6 +856,7 @@ def _process_snapchat_working_directory(
     failure_tracker = FailureTracker(
         processor_name="Snapchat Messages",
         export_directory=str(working_dir),
+        report_namespace=Path(working_dir).name,
     )
 
     # Build media index
@@ -876,8 +878,6 @@ def _process_snapchat_working_directory(
     media_files: list[Path] = []
     missing_source_path = 0
     missing_path_examples: list[str] = []
-    missing_file_count = 0
-    missing_file_examples: list[str] = []
     for filename, ctx in filename_index.items():
         source_path_str: Optional[str] = None
         if isinstance(ctx, dict) and ctx.get("source_path"):
@@ -893,25 +893,14 @@ def _process_snapchat_working_directory(
                 missing_path_examples.append(filename)
             continue
 
-        source_path = Path(source_path_str)
-        if source_path.exists():
-            media_files.append(source_path)
-        else:
-            missing_file_count += 1
-            if len(missing_file_examples) < 5:
-                missing_file_examples.append(short_path(source_path))
+        # Copying reports it if it is gone
+        media_files.append(Path(source_path_str))
 
     if missing_source_path > 0:
         logger.info(
             "Missing source_path for %d files (e.g. %s)",
             missing_source_path,
             ", ".join(missing_path_examples),
-        )
-    if missing_file_count > 0:
-        logger.info(
-            "Source file not found for %d files (e.g. %s)",
-            missing_file_count,
-            ", ".join(missing_file_examples),
         )
 
     logger.info("Found %d media files from metadata", len(media_files))
@@ -1120,7 +1109,7 @@ def _process_snapchat_working_directory(
         )  # (output_path, message, exp_username, hash, original_filename)
 
     collected = SnapchatMessagesProcessor.collect_processing_results(
-        results, extract_non_mkv_info
+        results, extract_non_mkv_info, failure_tracker
     )
 
     logger.info(
@@ -1187,7 +1176,7 @@ def _process_snapchat_working_directory(
 
     if orphaned_media_files:
         logger.info(
-            "Orphaned media files were tracked via FailureTracker (see issues/failure-report.json)."
+            "Orphaned media files were tracked via FailureTracker (see the report in issues/)."
         )
 
     logger.info("Note: Videos with overlays are saved as multi-track MKV files:")

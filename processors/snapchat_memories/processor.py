@@ -20,7 +20,7 @@ from common.dedup.description import (
     PLATFORM_SNAPCHAT,
     SERVICE_MEMORIES,
 )
-from common.files.utils import copy_file, short_path
+from common.files.utils import short_path
 from common.media.exiftool import (
     DEFAULT_PREAMBLE,
     DescriptionWriteSpec,
@@ -32,6 +32,7 @@ from common.config.runtime import default_thread_count
 from common.dedup.service import get_canonical_timestamp, save_dedup_metadata
 from common.detection import detect_from_dirname
 from common.failures import FailureTracker
+from common.failures.outcomes import FailedCopy, copy_original
 from common.files.filter import BannedFilesFilter
 from common.files.naming import FilenameGenerator
 from common.files.written import Source, listed_sources
@@ -408,6 +409,19 @@ def _update_memory_timestamps(file_path: str, media_data: dict) -> bool:
 
 
 def _create_memory_file(args_tuple):
+    """Call _write_memory(), and return what went wrong if that fails."""
+    media_data, _name, source, _overlay, _dir, username, content_hash, original = (
+        args_tuple
+    )
+    try:
+        return _write_memory(args_tuple)
+    except Exception as e:
+        logger.error("Error processing %s: %s", short_path(source), e)
+        failed = FailedCopy.from_error(source, e)
+        return False, failed, False, media_data, username, content_hash, None, original
+
+
+def _write_memory(args_tuple):
     """Create output file with overlay if needed (worker function).
 
     Takes source paths directly from preprocessed metadata.
@@ -436,19 +450,6 @@ def _create_memory_file(args_tuple):
     media_path = Path(media_source_path)
     output_dir_path = Path(output_dir)
 
-    if not media_path.exists():
-        logger.warning("Media file not found: %s", short_path(media_source_path))
-        return (
-            False,
-            None,
-            False,
-            media_data,
-            export_username,
-            content_hash,
-            str(media_source_path),
-            original_filename,
-        )
-
     # Determine if this is a video or image
     is_video = get_media_type(media_path) == MediaType.VIDEO
     is_image = get_media_type(media_path) == MediaType.IMAGE
@@ -463,7 +464,7 @@ def _create_memory_file(args_tuple):
             )
             # Copy file without overlay
             output_path = output_dir_path / output_filename
-            copy_file(media_path, output_path)
+            copy_original(media_path, output_path)
             _update_memory_timestamps(str(output_path), media_data)
             return (
                 True,
@@ -512,7 +513,7 @@ def _create_memory_file(args_tuple):
                 else:
                     # Fallback - copy original video
                     fallback_path = output_dir_path / output_filename
-                    copy_file(media_path, fallback_path)
+                    copy_original(media_path, fallback_path)
                     _update_memory_timestamps(str(fallback_path), media_data)
                     return (
                         True,
@@ -531,7 +532,7 @@ def _create_memory_file(args_tuple):
                     e,
                 )
                 fallback_path = output_dir_path / output_filename
-                copy_file(media_path, fallback_path)
+                copy_original(media_path, fallback_path)
                 _update_memory_timestamps(str(fallback_path), media_data)
                 return (
                     True,
@@ -567,7 +568,7 @@ def _create_memory_file(args_tuple):
                     short_path(media_path),
                     e,
                 )
-                copy_file(media_path, output_path)
+                copy_original(media_path, output_path)
                 _update_memory_timestamps(str(output_path), media_data)
                 return (
                     True,
@@ -582,7 +583,7 @@ def _create_memory_file(args_tuple):
         else:
             # Unknown file type with overlay - just copy
             output_path = output_dir_path / output_filename
-            copy_file(media_path, output_path)
+            copy_original(media_path, output_path)
             _update_memory_timestamps(str(output_path), media_data)
             return (
                 True,
@@ -597,7 +598,7 @@ def _create_memory_file(args_tuple):
     else:
         # No overlay - just copy
         output_path = output_dir_path / output_filename
-        copy_file(media_path, output_path)
+        copy_original(media_path, output_path)
         _update_memory_timestamps(str(output_path), media_data)
         return (
             True,
@@ -665,6 +666,7 @@ def _process_preprocessed(
     failure_tracker = FailureTracker(
         processor_name="Snapchat Memories",
         export_directory=str(input_path),
+        report_namespace=Path(input_path).name,
     )
 
     # Create output directory
@@ -806,7 +808,7 @@ def _process_preprocessed(
         return (r[1], r[3], r[4], r[5], r[7])
 
     collected = SnapchatMemoriesProcessor.collect_processing_results(
-        results, extract_non_mkv_info
+        results, extract_non_mkv_info, failure_tracker
     )
 
     # Track failures
@@ -821,13 +823,7 @@ def _process_preprocessed(
             failure_info,
             _original_filename,
         ) = r
-        if not (success and output_path) and failure_info:
-            failure_tracker.add_orphaned_metadata(
-                metadata_entry=media_data,
-                reason="Media file not found in filesystem",
-                context={"expected_path": failure_info},
-            )
-        elif success and output_path and failure_info:
+        if success and output_path and failure_info:
             if str(failure_info).startswith("overlay_corrupt:"):
                 failure_tracker.add_processing_failure(
                     media_path=Path(output_path),

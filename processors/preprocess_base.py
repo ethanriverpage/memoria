@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
 import json
 
@@ -34,8 +34,9 @@ from common.dedup.config import get_dedup_config
 from common.dedup.database import get_thread_db
 from common.dedup.hashing import compute_content_hash
 from common.detection import DetectionResult, detect_from_dirname
-from common.failures import FailureTracker
+from common.failures import UNSUPPORTED_TYPE, FailureTracker
 from common.files.filter import BannedFilesFilter
+from common.files.types import UNSUPPORTED_EXTENSIONS
 from common.metadata.schema import validate_metadata, CONTENT_KEYS
 from common.output.progress import PHASE_PREPROCESS, futures_progress
 from common.validation.invariants import (
@@ -334,6 +335,13 @@ class PreprocessorBase(ABC):
 
         # Unmatched media tracking (files processable but lacking full context)
         self._unmatched_media: List[Dict[str, Any]] = []
+
+        # Files with the same content: the one in metadata.json -> all others
+        self._identical_files: Dict[str, List[str]] = {}
+
+        # Media of types that no processor handles, by name. Filled when needed
+        self._unsupported_files: Optional[Dict[str, List[Path]]] = None
+        self._unsupported_reported: Set[Optional[Path]] = set()
 
         # Ambiguous cases tracking (e.g., overlay matching ambiguity)
         self._ambiguous_cases: List[Dict[str, Any]] = []
@@ -759,6 +767,11 @@ class PreprocessorBase(ABC):
             primary = group[0]
             primaries[content_hash] = primary
 
+            others = {str(t.source_path): None for t in group[1:]}
+            others.pop(str(primary.source_path), None)
+            if others:
+                self._identical_files[str(primary.source_path)] = list(others)
+
             # Store in registry with merged context
             merged_context = dict(primary.context)
             for duplicate in group[1:]:
@@ -1026,6 +1039,62 @@ class PreprocessorBase(ABC):
 
         self._unmatched_media.append(entry)
 
+    def add_missing_media(
+        self,
+        names: List[Optional[str]],
+        metadata_entry: Dict[str, Any],
+        reason: str,
+        context: Dict[str, Any],
+        folder: Optional[Path] = None,
+    ) -> None:
+        """Track details whose file wasn't found.
+
+        The file can be there all the same, but have a type that isn't supported. Then
+        that is reported instead, and the file is copied to issues/.
+
+        Args:
+            names: Names that the file can have, best first. Without an extension they
+                match any.
+            metadata_entry: Details of the file.
+            reason: What to report if it really isn't there.
+            context: Additional context information.
+            folder: Where it has to be (default: anywhere in the export).
+        """
+        for name in names:
+            path = self._find_unsupported(name, folder)
+            if path in self._unsupported_reported:
+                return
+            if path:
+                self._unsupported_reported.add(path)
+                self.failure_tracker.add_orphaned_media(
+                    media_path=path, reason=UNSUPPORTED_TYPE, context=dict(context)
+                )
+                return
+        self.failure_tracker.add_orphaned_metadata(
+            metadata_entry=metadata_entry, reason=reason, context=context
+        )
+
+    def _find_unsupported(
+        self, name: Optional[str], folder: Optional[Path]
+    ) -> Optional[Path]:
+        if self._unsupported_files is None:
+            found: Dict[str, List[Path]] = {}
+            for root, _, files in os.walk(self.export_path):
+                for file in sorted(files):
+                    path = Path(root, file)
+                    if path.suffix.lower() in UNSUPPORTED_EXTENSIONS:
+                        for key in {file.lower(), path.stem.lower()}:
+                            found.setdefault(key, []).append(path)
+            self._unsupported_files = found
+        key = re.split(r"[/\\]", name or "")[-1].lower()
+        paths = [
+            path
+            for path in self._unsupported_files.get(key, [])
+            if folder is None or path.is_relative_to(folder)
+        ]
+        # A name that several files have doesn't say which one is meant
+        return paths[0] if len(paths) == 1 else None
+
     def build_file_hashes(self) -> Dict[str, str]:
         """Build file_hashes lookup from hash registry.
 
@@ -1109,6 +1178,10 @@ class PreprocessorBase(ABC):
         # Include unmatched_media if present
         if self._unmatched_media:
             metadata["unmatched_media"] = self._unmatched_media
+
+        # If a file can't be copied later, one of these is used
+        if self._identical_files:
+            metadata["identical_files"] = self._identical_files
 
         # Include ambiguous_cases if present (for processor materialization)
         if self._ambiguous_cases:

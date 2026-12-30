@@ -949,7 +949,8 @@ class GoogleChatPreprocessor(PreprocessorBase):
                         self.stats["missing_files"] += 1
 
                         # Track orphaned metadata
-                        self.failure_tracker.add_orphaned_metadata(
+                        self.add_missing_media(
+                            names=[export_name],
                             metadata_entry={
                                 "conversation_id": conv_id,
                                 "conversation_name": conversation["conversation_name"],

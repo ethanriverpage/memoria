@@ -1061,7 +1061,9 @@ class GooglePhotosPreprocessor(PreprocessorBase):
                     )
                     metadata_content = {"filename": metadata_name}
 
-                self.failure_tracker.add_orphaned_metadata(
+                self.add_missing_media(
+                    names=[metadata_content.get("title"), metadata_name],
+                    folder=metadata_path.parent,
                     metadata_entry=metadata_content,
                     reason="Media file not found in filesystem",
                     context={

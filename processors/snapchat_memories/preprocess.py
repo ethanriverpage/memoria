@@ -282,7 +282,8 @@ class SnapchatMemoriesPreprocessor(PreprocessorBase):
             if media_filename not in file_catalog:
                 # Orphaned metadata - media file not found
                 self.stats["orphaned_metadata"] += 1
-                self.failure_tracker.add_orphaned_metadata(
+                self.add_missing_media(
+                    names=[media_filename],
                     metadata_entry=memory,
                     reason="Media file not found in media/ directory",
                     context={

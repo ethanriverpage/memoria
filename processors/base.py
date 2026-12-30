@@ -4,7 +4,6 @@
 import filecmp
 import json
 import logging
-import os
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -23,6 +22,7 @@ from typing import (
 
 if TYPE_CHECKING:
     from common.failures import FailureTracker
+    from common.failures.outcomes import FailedCopy, Outcomes
     from common.media.exiftool import BatchWriteOutcome
 
 from common.config.dependencies import (
@@ -33,6 +33,7 @@ from common.config.dependencies import (
     print_ffmpeg_error,
     print_pillow_error,
 )
+from common.failures.outcomes import current
 from common.files.utils import short_path
 from common.metadata.schema import PreprocessedMetadata, validate_metadata
 from common.output.paths import OutputInfo
@@ -84,12 +85,14 @@ class ProcessingResults:
     Attributes:
         success_count: Number of successfully processed files.
         failed_count: Number of failed processing attempts.
+        failures: Files that could not be written, with the reason.
         file_paths: List of output file paths for successful files.
         file_info: List of metadata tuples for successful files.
     """
 
     success_count: int = 0
     failed_count: int = 0
+    failures: List["FailedCopy"] = field(default_factory=list)
     file_paths: List[str] = field(default_factory=list)
     file_info: List[Tuple] = field(default_factory=list)
 
@@ -249,30 +252,51 @@ class ProcessorBase(ABC):
         Returns:
             True if processing succeeded, False otherwise.
         """
+        from common.failures.outcomes import recording
+
         if not cls.check_dependencies():
             return False
 
-        try:
-            # Calculate processor output directory
-            if output_dir:
-                processor_output = str(Path(output_dir) / cls.get_output_subdirectory())
-            else:
-                processor_output = (
-                    kwargs.pop("output", None) or cls.get_default_output()
-                )
+        # Calculate processor output directory
+        if output_dir:
+            processor_output = str(Path(output_dir) / cls.get_output_subdirectory())
+        else:
+            processor_output = kwargs.pop("output", None) or cls.get_default_output()
 
-            result = cls._process_impl(
-                input_dir=input_dir,
-                output_dir=processor_output,
-                dedup_manifest=dedup_manifest,
-                **kwargs,
-            )
-            cls.carry_over_preprocessing_issues(Path(input_dir), Path(processor_output))
+        with recording() as outcomes:
+            outcomes.take_open_trackers()  # Of a processor before this one
+            try:
+                result = cls._process_impl(
+                    input_dir=input_dir,
+                    output_dir=processor_output,
+                    dedup_manifest=dedup_manifest,
+                    **kwargs,
+                )
+            except Exception as e:
+                logger.error("Error in %s: %s", cls.get_name(), e)
+                result = False
+            # Also after an error, as what was found until then would be lost
+            cls.write_open_reports(outcomes, Path(processor_output))
+            try:
+                cls.carry_over_preprocessing_issues(
+                    Path(input_dir), Path(processor_output)
+                )
+            except Exception as e:
+                logger.error("Error in %s: %s", cls.get_name(), e)
+                result = False
             return result
 
-        except Exception as e:
-            logger.error("Error in %s: %s", cls.get_name(), e)
-            return False
+    @staticmethod
+    def write_open_reports(outcomes: "Outcomes", output_dir: Path) -> None:
+        """Write the reports that a processor didn't get to, as it stopped early.
+
+        This also moves files with problems out of the output.
+        """
+        for tracker in outcomes.take_open_trackers():
+            try:
+                tracker.handle_failures(output_dir)
+            except Exception as e:
+                logger.error("Can't write a failure report: %s", e)
 
     @staticmethod
     def carry_over_preprocessing_issues(working_dir: Path, output_dir: Path) -> None:
@@ -281,32 +305,60 @@ class ProcessorBase(ABC):
         Preprocessing records unmatched media and its failure report next to its
         metadata.json, in a cache that is deleted after the run.
         """
+        from common.failures.tracker import (
+            note_entries,
+            report_file_name,
+            write_report,
+        )
         from common.files.utils import copy_file
 
-        issues_dir = working_dir / "issues"
-        if not issues_dir.is_dir() or not (working_dir / "metadata.json").exists():
+        if not (working_dir / "metadata.json").exists():
             return
+        issues_dir = working_dir / "issues"
+        report_path = issues_dir / report_file_name()
+        dest_report = (
+            output_dir
+            / "issues"
+            / report_file_name(f"preprocessing_{working_dir.name}")
+        )
+        if not report_path.is_file():
+            # An earlier run may have had problems that are solved now
+            dest_report.unlink(missing_ok=True)
 
+        # Where files are now, as the report has their names in the cache
+        saved: Dict[str, str] = {}
         for source in sorted(p for p in issues_dir.rglob("*") if p.is_file()):
+            if source == report_path:
+                continue
+            # Exports of the same account share an output folder
             relative = source.relative_to(issues_dir)
-            if relative.name == "failure-report.json":
-                relative = relative.with_name(
-                    f"failure-report__preprocessing_{working_dir.name}.json"
+            dest = output_dir / "issues" / relative
+            counter = 1
+            while dest.exists() and not filecmp.cmp(source, dest, shallow=False):
+                dest = (output_dir / "issues" / relative).with_name(
+                    f"{relative.stem}_{counter}{relative.suffix}"
                 )
-                dest = output_dir / "issues" / relative
-            else:
-                # Exports of the same account share an output folder
-                dest = output_dir / "issues" / relative
-                counter = 1
-                while dest.exists() and not filecmp.cmp(source, dest, shallow=False):
-                    dest = (output_dir / "issues" / relative).with_name(
-                        f"{relative.stem}_{counter}{relative.suffix}"
-                    )
-                    counter += 1
+                counter += 1
             try:
                 copy_file(source, dest)
+                saved[str(source.relative_to(working_dir))] = str(
+                    dest.relative_to(output_dir)
+                )
             except OSError as e:
                 logger.error("Failed to save %s: %s", short_path(source), e)
+
+        if not report_path.is_file():
+            return
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        matching = report["failed_matching"]
+        note_entries(report)
+        for entry in (*matching["orphaned_media"], *matching["orphaned_metadata"]):
+            for key in ("copied_to", "metadata_saved_to"):
+                if entry["context"].get(key) in saved:
+                    entry["context"][key] = saved[entry["context"][key]]
+                else:
+                    entry["context"].pop(key, None)
+        write_report(dest_report, report)
 
     @staticmethod
     def track_missing_timestamp(
@@ -711,6 +763,9 @@ class ProcessorBase(ABC):
         """
         with open(metadata_path, "r", encoding="utf-8") as f:
             metadata = cast(PreprocessedMetadata, json.load(f))
+        outcomes = current()
+        if outcomes:
+            outcomes.identical(cast(dict, metadata).get("identical_files", {}))
 
         if validate:
             validate_metadata(metadata, require_source_paths=require_source_paths)
@@ -994,9 +1049,13 @@ class ProcessorBase(ABC):
 
         from common.dedup.service import is_file_primary_by_hash
 
-        return not is_file_primary_by_hash(
+        skip = not is_file_primary_by_hash(
             dedup_manifest, content_hash, processor_name, source_path
         )
+        outcomes = current()
+        if outcomes:
+            outcomes.deduplicated(dedup_manifest, content_hash, source_path, skip)
+        return skip
 
     @staticmethod
     def correct_extensions_and_update_info(
@@ -1290,6 +1349,7 @@ class ProcessorBase(ABC):
     def collect_processing_results(
         results: List[Tuple],
         info_extractor: Optional[Callable[[Tuple], Optional[Tuple]]] = None,
+        failure_tracker: Optional["FailureTracker"] = None,
     ) -> "ProcessingResults":
         """Collect processing results into a unified structure.
 
@@ -1299,12 +1359,14 @@ class ProcessorBase(ABC):
         Args:
             results: List of result tuples. Each tuple must have at least:
                 - results[0]: success (bool) - whether processing succeeded
-                - results[1]: output_path (Optional[str]) - path to output file
+                - results[1]: output_path (Optional[str]) - path to output file, or
+                  the FailedCopy if it could not be written
                 The remaining elements are processor-specific metadata.
             info_extractor: Optional callable that extracts the info tuple from
                 a result tuple. If provided, should return the info tuple for
                 successful results, or None to skip adding to file_info.
                 If not provided, uses result[2] as the info tuple (standard case).
+            failure_tracker: Gets the files that could not be written.
 
         Returns:
             ProcessingResults containing counts and collected file data.
@@ -1327,6 +1389,8 @@ class ProcessorBase(ABC):
                     return (r[1], r[3], r[4], r[5])
                 results = processor.collect_processing_results(results, extract_non_mkv)
         """
+        from common.failures.outcomes import FailedCopy
+
         collected = ProcessingResults()
 
         for result in results:
@@ -1347,6 +1411,10 @@ class ProcessorBase(ABC):
                         collected.file_info.append(result[2])
             else:
                 collected.failed_count += 1
+                if isinstance(output_path, FailedCopy):
+                    collected.failures.append(output_path)
+                    if failure_tracker:
+                        failure_tracker.add_failed_copy(output_path)
 
         return collected
 
@@ -1364,8 +1432,11 @@ class ProcessorBase(ABC):
         Note: Extension correction is NOT done here. It is handled by
         finalize_files() immediately before EXIF metadata writing, ensuring
         files have correct extensions for proper metadata embedding.
+
+        Returns:
+            (True, output_path, info) for each file, or (False, FailedCopy, None)
         """
-        from common.files.utils import copy_file
+        from common.failures.outcomes import FailedCopy, copy_original
         from common.files.timestamps import update_file_timestamps
 
         results: List[Tuple] = []
@@ -1377,21 +1448,13 @@ class ProcessorBase(ABC):
             src = task.source_path
             dst = task.dest_path
 
-            if not os.path.exists(src):
-                logger.warning("Media file not found: %s", short_path(src))
-                results.append((False, None, None))
-                continue
-
             try:
-                copy_file(src, dst)
+                copy_original(src, dst)
                 file_info.append((dst, *task.info_rest))
                 timestamp_meta.append(task.timestamp_str)
             except Exception as e:  # noqa: BLE001
                 logger.error("Failed to copy %s: %s", short_path(src), e)
-                results.append((False, None, None))
-
-        if not file_info:
-            return results if results else [(False, None, None)] * len(batch_tasks)
+                results.append((False, FailedCopy.from_error(src, e), None))
 
         # Phase 2: Update timestamps and compile results
         for idx, info in enumerate(file_info):

@@ -375,7 +375,8 @@ class ImazingPreprocessor(PreprocessorBase):
             if cache_key not in self.matched_csv_keys:
                 orphaned_count += 1
                 timestamp_str, attachment_filename = cache_key
-                self.failure_tracker.add_orphaned_metadata(
+                self.add_missing_media(
+                    names=[attachment_filename],
                     metadata_entry={
                         "attachment": attachment_filename,
                         "message_date": timestamp_str,

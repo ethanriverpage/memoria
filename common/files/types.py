@@ -48,6 +48,62 @@ AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".caf"}
 ALL_MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 ALL_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
+# Media that no processor can handle. It is still reported if an export has it
+UNSUPPORTED_EXTENSIONS = {
+    # Images
+    ".heics",
+    ".jfif",
+    ".jp2",
+    ".jpe",
+    ".jxl",
+    ".psd",
+    # Camera RAW
+    ".3fr",
+    ".arw",
+    ".cr2",
+    ".cr3",
+    ".crw",
+    ".erf",
+    ".iiq",
+    ".nef",
+    ".nrw",
+    ".orf",
+    ".pef",
+    ".raf",
+    ".raw",
+    ".rw2",
+    ".rwl",
+    ".sr2",
+    ".srf",
+    ".srw",
+    ".x3f",
+    # Videos
+    ".3g2",
+    ".3gp",
+    ".3gpp",
+    ".asf",
+    ".flv",
+    ".insv",
+    ".m2ts",
+    ".mpeg",
+    ".mpg",
+    ".mts",
+    ".ogv",
+    ".vob",
+    ".wmv",
+    # Audio
+    ".aif",
+    ".aiff",
+    ".amr",
+    ".awb",
+    ".flac",
+    ".m4b",
+    ".oga",
+    ".ogg",
+    ".opus",
+    ".wma",
+}
+
 # Live Photo file extensions (for Apple Live Photos detection)
 LIVE_PHOTO_IMAGE_EXTENSIONS = {".heic", ".heif", ".jpg", ".jpeg"}
 LIVE_PHOTO_VIDEO_EXTENSIONS = {".mov"}

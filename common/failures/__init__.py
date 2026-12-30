@@ -1,5 +1,5 @@
 """Failure tracking and reporting."""
 
-from common.failures.tracker import FailureTracker
+from common.failures.tracker import UNSUPPORTED_TYPE, FailureTracker
 
-__all__ = ["FailureTracker"]
+__all__ = ["UNSUPPORTED_TYPE", "FailureTracker"]

@@ -23,6 +23,7 @@ import requests
 
 from common.detection import resolve_username, detect_from_dirname, DetectionResult
 from common.files.scanner import iter_subdirs
+from common.files.types import ALL_EXTENSIONS, UNSUPPORTED_EXTENSIONS
 from common.output.logging import get_processor_logger
 from common.output.progress import PHASE_PREPROCESS
 from common.output.summary import print_preprocessing_stats
@@ -338,13 +339,18 @@ class DiscordPreprocessor(PreprocessorBase):
                 messages = json.load(f)
 
             if not isinstance(messages, list):
-                log.logger.warning("messages.json is not a list in %s", channel_dir)
-                return []
+                raise ValueError("messages.json is not a list")
 
             return messages
 
         except Exception as e:
             log.parse_error(str(channel_dir / "messages.json"), e)
+            # Its attachments are only links, so there is no file that could be missed
+            self.failure_tracker.add_export_failure(
+                reason="channel_unreadable",
+                error_details=str(e),
+                context={"channel": channel_dir.name},
+            )
             return []
 
     def generate_unique_filename(self, original_filename: str, message_id: int) -> str:
@@ -478,6 +484,17 @@ class DiscordPreprocessor(PreprocessorBase):
         if not is_media_file(original_filename):
             with self.stats_lock:
                 self.stats["downloads_skipped"] += 1
+            suffix = Path(original_filename).suffix.lower()
+            if suffix in ALL_EXTENSIONS | UNSUPPORTED_EXTENSIONS:
+                self.failure_tracker.add_orphaned_metadata(
+                    metadata_entry={
+                        "channel_id": channel_id,
+                        "message_id": message_id,
+                        "filename": original_filename,
+                    },
+                    reason="Attachment has an unsupported file type",
+                    context={"timestamp": timestamp},
+                )
             return {
                 "success": False,
                 "skipped": True,
@@ -592,6 +609,12 @@ class DiscordPreprocessor(PreprocessorBase):
             # Validate channel has messages.json
             if (channel_dir / "messages.json").exists():
                 channels.append(channel_dir)
+            else:
+                self.failure_tracker.add_export_failure(
+                    reason="channel_unreadable",
+                    error_details="messages.json is missing",
+                    context={"channel": channel_dir.name},
+                )
 
         return channels
 

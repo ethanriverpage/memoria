@@ -716,7 +716,8 @@ class GoogleVoicePreprocessor(PreprocessorBase):
                         self.stats["missing_files"] += 1
 
                         # Track orphaned metadata
-                        self.failure_tracker.add_orphaned_metadata(
+                        self.add_missing_media(
+                            names=[media_src],
                             metadata_entry={
                                 "conversation_name": conversation["conversation_name"],
                                 "media_src": media_src,

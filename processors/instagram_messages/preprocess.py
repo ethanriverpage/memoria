@@ -726,7 +726,8 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
                         self.stats["missing_files"] += 1
 
                         # Track orphaned metadata
-                        self.failure_tracker.add_orphaned_metadata(
+                        self.add_missing_media(
+                            names=[filename],
                             metadata_entry={
                                 "conversation_id": conversation["conversation_id"],
                                 "conversation_title": conversation[

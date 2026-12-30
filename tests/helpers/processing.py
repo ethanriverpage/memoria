@@ -119,6 +119,14 @@ def run_processor(
     return _collect_results(success, output_dir)
 
 
+def _load_report(issues_dir: Path) -> Optional[Dict[str, Any]]:
+    """Load the report of a processor. Its name has that of the export."""
+    for path in sorted(issues_dir.glob("failure-report*.json")):
+        if "__preprocessing_" not in path.name:
+            return json.loads(path.read_text())
+    return None
+
+
 def _collect_results(success: bool, output_dir: Path) -> ProcessingResult:
     """Collect processing results from output directory."""
     metadata = None
@@ -144,10 +152,7 @@ def _collect_results(success: bool, output_dir: Path) -> ProcessingResult:
 
     # Load failure report if exists
     if issues_dir:
-        failure_report_path = issues_dir / "failure-report.json"
-        if failure_report_path.exists():
-            with open(failure_report_path) as f:
-                failure_report = json.load(f)
+        failure_report = _load_report(issues_dir)
 
     # Collect all output files
     if output_dir.exists():
@@ -173,10 +178,9 @@ def load_failure_report(output_dir: Path) -> Optional[Dict[str, Any]]:
         output_dir / "messages" / "issues",
         output_dir / "memories" / "issues",
     ]:
-        failure_report_path = issues_candidate / "failure-report.json"
-        if failure_report_path.exists():
-            with open(failure_report_path) as f:
-                return json.load(f)
+        report = _load_report(issues_candidate)
+        if report is not None:
+            return report
     return None
 
 
