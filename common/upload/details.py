@@ -21,6 +21,8 @@ _OWNED_SOURCE = re.compile(
 _MESSAGE = re.compile(
     r'(?P<start>- |\+(?![^"]*: ))(?P<sender>[^"]*?)(?P<rest> in ".*)$'
 )
+# Data packages of Discord only have messages of the owner, which used to have no sender
+_WITHOUT_SENDER = re.compile(r'^(?P<start>- |\+)(?=in ")')
 _Block = Tuple[str, List[str]]  # A source, and what is known from it
 
 
@@ -192,9 +194,11 @@ def _message_key(line: str, source: str) -> str:
     """Return what to compare.
 
     Some groups used to be written as "DM with" too, and the owner of an Instagram or
-    Snapchat export with their name instead of "me".
+    Snapchat export with their name instead of "me". On Discord they were left out.
     """
     key = _squeeze(line).replace('in "DM with ', 'in "', 1)
+    if _squeeze(source).startswith("Source: Discord/"):
+        return _WITHOUT_SENDER.sub(r"\g<start>me ", key, count=1)
     owner = _OWNED_SOURCE.match(_squeeze(source))
     message = _MESSAGE.match(key)
     if owner and message and message["sender"].lower() == owner["username"].lower():

@@ -12,6 +12,8 @@ SNAP = 'Source: Snapchat/jane_doe/messages\n  - {} in "DM with friend": "Hi"'
 SNAP_ME = '\n  - me in "DM with friend": "Hi"'
 INSTA = "Source: Instagram/jane_doe/messages"
 JANE, BO, ME = (f'\n  - {name} in "Trip": "Hi"' for name in ("Jane Doe", "Bo", "me"))
+DISCORD = 'Source: Discord/jane\n  - {}in "DM with bo": "a - in "b""'
+BO_DISCORD = '\n  - bo in "DM with bo": "a - in "b""'
 BO_CHAT, ME_CHAT = (f'\n  - {name} in "Bo"' for name in ("Bo", "me"))
 
 
@@ -42,6 +44,10 @@ BO_CHAT, ME_CHAT = (f'\n  - {name} in "Bo"' for name in ("Bo", "me"))
         (INSTA + ME, INSTA + JANE, None),
         (INSTA + JANE, INSTA + ME + BO, INSTA + JANE + BO),
         (INSTA + JANE + BO, INSTA + ME + BO, None),
+        # On Discord there was no sender, as all messages were from the owner
+        (DISCORD.format(""), DISCORD.format("me "), None),
+        (DISCORD.format("me "), DISCORD.format(""), None),
+        (DISCORD.format(""), DISCORD.format("bo "), DISCORD.format("") + BO_DISCORD),
         # Someone else sent the same photo
         (INSTA + BO, INSTA + ME + BO, INSTA + BO + ME),
         (INSTA + BO_CHAT, INSTA + ME_CHAT, INSTA + BO_CHAT + ME_CHAT),

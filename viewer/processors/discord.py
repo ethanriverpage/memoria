@@ -8,9 +8,10 @@ from typing import Any, Iterator, Optional, Union
 from urllib.parse import unquote, urlparse
 
 from common.detection import detect_from_dirname
+from common.preprocess.discord_chat_exporter import count_messages, find_files
 from viewer.db.enums import MessageType, Platform
-from . import discord_chat_exporter
 from .base import BaseProcessor, parse_utc
+from .discord_chat_exporter import DiscordChatExporterReader
 from .types import (
     AttachmentRef,
     MeIdentity,
@@ -55,13 +56,13 @@ class DiscordProcessor(BaseProcessor):
         messages_dir = path / "Messages"
         if (messages_dir / "index.json").is_file() and self._channels(path):
             return True, 1.0
-        if discord_chat_exporter.find_files(path):
+        if find_files(path):
             return True, 1.0
         return False, 0.0
     
     def estimate_count(self, path: Path) -> int:
         """Count the messages."""
-        return discord_chat_exporter.count_messages(path) + sum(
+        return count_messages(path) + sum(
             len(self._load_messages(folder)) for folder in self._channels(path)
         )
     
@@ -83,8 +84,8 @@ class DiscordProcessor(BaseProcessor):
         """Extract from a Discord package, or from files of DiscordChatExporter."""
         me = self.get_me_identity(path)
         # First, as the messages that are in both are more complete there
-        if discord_chat_exporter.find_files(path):
-            yield from discord_chat_exporter.DiscordChatExporterReader(
+        if find_files(path):
+            yield from DiscordChatExporterReader(
                 path, me, self._normalize_username
             ).extract()
         
