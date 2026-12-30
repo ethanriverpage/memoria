@@ -122,7 +122,7 @@ def test_exports(call, folders, manager, monkeypatch):
 def test_errors(call):
     code, shown = call("start", "nothing")
     assert code == 1 and shown.err.startswith("nothing: There is no export")
-    assert "Immich is not configured" in call("start", "x", "--upload")[1].err
+    assert "Immich isn't set up" in call("start", "x", "--upload")[1].err
     assert "no such run" in call("follow", "run_0123456789ab")[1].err
     assert "not the ID" in call("cancel", "../exports")[1].err
     assert "unexpected answer (422)" in call("cancel", "x")[1].err

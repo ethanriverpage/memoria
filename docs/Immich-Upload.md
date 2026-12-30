@@ -17,6 +17,8 @@ Values can come from, in order of precedence:
 2. Environment variables
 3. `.env` file (loaded from `./.env` or `--env-file` path)
 
+The [web interface](Web-Runs#immich) can save the address, the key, the number of uploads at once and platform tags in its settings. What is set in the environment or `.env` wins. The command line doesn't use the saved settings, except for `memoria captions`.
+
 Supported keys:
 
 - `--immich-url` / `IMMICH_INSTANCE_URL`
@@ -206,7 +208,7 @@ The list is in `~/.local/share/memoria/uploads.db`, or where `UPLOAD_DATABASE_PA
 
 Only one upload runs at a time on a computer. Others wait for it. Two computers don't know of each other.
 
-The API key needs permission to read the user, to read, upload and update assets, to read and create albums, to add assets to albums, and to read, create and assign tags.
+The API key needs permission to read the user, to read, upload and update assets, to read and create albums, to add assets to albums, and to read, create and assign tags. The Immich CLI also needs to read the server information and asset statistics. In Immich, these are `user.read`, `server.about`, `asset.statistics`, `asset.read`, `asset.upload`, `asset.update`, `album.read`, `album.create`, `albumAsset.create`, `tag.read`, `tag.create` and `tag.asset`.
 
 ---
 
@@ -419,7 +421,7 @@ Source: iMessage/iph13p
   - Jordan Blake in "DM with Jordan Blake"
 ```
 
-It uses the contacts of `memoria serve`, so run it on the same computer, with the same `--data` folder if you set one. It needs `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`. The key must be allowed to read albums and to read and update assets.
+It uses the contacts of `memoria serve`, so run it on the same computer, with the same `--data` folder if you set one. It needs `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`, unless Immich is connected in the settings of the web interface. The key must be allowed to read albums and to read and update assets.
 
 - Only the sender and the name of the chat are replaced, never the message. Names of groups stay, and are not listed as people without a contact.
 - Your own contact is never written into captions.

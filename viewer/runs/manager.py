@@ -28,6 +28,7 @@ from common.runs.options import RUN_ID_VARIABLE, new_run_id
 from common.runs.registry import REPO_ROOT
 from common.runs.uploads import is_processed_output, list_upload_only_albums
 from viewer.db import get_db_path
+from viewer.immich import saved_variables
 from viewer.locks import Locked, file_lock
 from viewer.pipeline.coordinator import CONTACTS_FILE
 from viewer.processed import OutputLinker
@@ -91,7 +92,7 @@ CHECK_MESSAGES = {
     "did_not_start": "The check couldn't start.",
     "files_unreadable": "The site may not read some files of the output.",
     "immich_auth_failed": "Immich refused the key. Check it and its permissions.",
-    "immich_not_configured": "Immich isn't configured.",
+    "immich_not_configured": "Immich isn't set up. Connect it in Settings.",
     "immich_unavailable": "Immich didn't answer. Check that it is running.",
     "memory_unavailable": "The list of earlier uploads can't be read. Check "
     "UPLOAD_DATABASE_PATH.",
@@ -676,8 +677,8 @@ class RunManager:
             raise RunError(
                 409,
                 "IMMICH_NOT_CONFIGURED",
-                "Immich is not configured. Set IMMICH_INSTANCE_URL and "
-                "IMMICH_API_KEY, or process without uploading.",
+                "Immich isn't set up. Connect it in Settings, or process without "
+                "uploading.",
             )
 
     def recent(self, limit: int, before: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -1335,6 +1336,8 @@ class RunManager:
         environment["MEMORIA_PARALLEL"] = "false"
         # The run has its own working folder, so relative paths would change
         settings = self._settings()
+        # The run reads the environment and .env itself, but not what the page saved
+        environment |= saved_variables(self._data, self._outside_settings())
         temporary = settings.get("PREPROCESSING_DIR")
         environment["PREPROCESSING_DIR"] = (
             os.path.abspath(temporary)
@@ -1348,6 +1351,11 @@ class RunManager:
 
     def _settings(self) -> Dict[str, str]:
         """Return the settings that a run gets. They hold the key: keep them inside."""
+        outside = self._outside_settings()
+        return {**outside, **saved_variables(self._data, outside)}
+
+    def _outside_settings(self) -> Dict[str, str]:
+        """Return the settings from the environment and .env, which always win."""
         from_file = read_dotenv_file(self._env_file) if self._env_file else {}
         return {**from_file, **os.environ}
 

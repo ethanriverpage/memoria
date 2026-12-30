@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../ui/Dialog';
 import { SegmentedControl } from '../ui/Field';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
+import ImmichGroup from './ImmichGroup';
 import WeaverGroup from './WeaverGroup';
 
 const THEME_OPTIONS = [
@@ -23,7 +24,8 @@ const COUNT_OPTIONS = [
 ];
 
 /**
- * How the app looks and counts, where contacts come from, and a way to start over.
+ * How the app looks and counts, where contacts come from, where photos go, and a way to
+ * start over.
  *
  * @param {number} dataVersion - Changes when messages or contacts did
  * @param {function} onDataChange - Called when contacts were changed or everything was deleted here
@@ -76,6 +78,7 @@ function GeneralSection({ dataVersion, onDataChange }) {
       </Group>
       {error && <Notice tone="error">That didn&apos;t work. {error}</Notice>}
       <WeaverGroup dataVersion={dataVersion} onDataChange={onDataChange} />
+      <ImmichGroup dataVersion={dataVersion} />
       {loginRequired && (
         <Group>
           <Row

@@ -18,6 +18,7 @@ from common.upload.immich_api import ImmichAPIClient, ImmichAPIError
 from common.upload.new_files import open_memory
 from viewer.captions import status as states
 from viewer.captions.status import AlreadyRunning, StatusWriter, only_one
+from viewer.immich import saved_variables
 from viewer.private import make_private_file
 from viewer.serve import default_data_dir
 
@@ -87,9 +88,14 @@ def main(argv: List[str]) -> int:
         print(f"There is no viewer data in {data}. Set --data.", file=sys.stderr)
         return 1
     load_dotenv_file(None)
+    os.environ.update(saved_variables(data, os.environ))
     url, key = (os.environ.get(f"IMMICH_{n}") for n in ("INSTANCE_URL", "API_KEY"))
     if not url or not key:
-        print("Set IMMICH_INSTANCE_URL and IMMICH_API_KEY.", file=sys.stderr)
+        print(
+            "Set IMMICH_INSTANCE_URL and IMMICH_API_KEY, or connect Immich in the "
+            "settings of the web interface.",
+            file=sys.stderr,
+        )
         return 1
     try:
         import viewer.captions.sync  # noqa: F401

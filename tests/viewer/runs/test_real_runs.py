@@ -17,6 +17,7 @@ from tests.helpers.sample_exports import copy_sample_exports
 from tests.helpers.snapchat_overlays import make_unclear_export
 from viewer.auth import set_password
 from viewer.runs.manager import RunManager
+from viewer.immich import ImmichSettings
 from viewer.runs.processes import find_processes
 
 from .conftest import wait_for, wait_until_over
@@ -133,17 +134,23 @@ def test_matched_overlays_can_be_uploaded(
     assert sum(u["new"] for u in again["progress"]["uploads"]) == 2
 
 
+@pytest.mark.parametrize("source", ["env_file", "page"])
 def test_uploads_without_showing_the_key(
-    folders, make_real, immich, tmp_path, monkeypatch
+    folders, make_real, immich, tmp_path, monkeypatch, source
 ):
     # Shows everything it gets, as a real tool may do in an error
     monkeypatch.setenv("FAKE_IMMICH_SHOWS_ALL", "1")
     monkeypatch.setenv("PATH", immich.environment()["PATH"])
     env_file = tmp_path / ".env"
-    env_file.write_text(
-        f"IMMICH_INSTANCE_URL={immich.url}\nIMMICH_API_KEY={KEY}\n"
-        "IMMICH_TAG_PLATFORMS=false\n"
-    )
+    if source == "page":
+        settings = ImmichSettings(folders.data, env_file)
+        settings.connect(immich.url, KEY)
+        settings.update(2, False)
+    else:
+        env_file.write_text(
+            f"IMMICH_INSTANCE_URL={immich.url}\nIMMICH_API_KEY={KEY}\n"
+            "IMMICH_UPLOAD_CONCURRENCY=2\nIMMICH_TAG_PLATFORMS=false\n"
+        )
     manager = make_real(env_file=env_file)
     run = manager.create(NAMES, upload=True)
     arguments = ""
@@ -171,6 +178,8 @@ def test_uploads_without_showing_the_key(
     assert (counts["not_in_album"], counts["album_unknown"]) == (0, 76)
 
     assert immich.assets  # The key did reach Immich
+    assert {c[c.index("-c") + 1] for c in immich.commands} == {"2"}
+    assert not immich.tags
     assert sum(u["new"] for u in run["progress"]["uploads"]) == len(immich.assets)
     assert "memoria.py" in arguments
     assert KEY not in arguments
@@ -181,7 +190,9 @@ def test_uploads_without_showing_the_key(
     assert {"runs.db", "events.jsonl"} <= {p.name for p in written}
     assert any(p.suffix == ".log" for p in written)
     written += [p for p in folders.output.rglob("*") if p.is_file()]
-    assert [p for p in written if KEY.encode() in p.read_bytes()] == []
+    # Only where the page keeps it
+    kept = [folders.data / "immich.json"] if source == "page" else []
+    assert [p for p in written if KEY.encode() in p.read_bytes()] == kept
     assert KEY not in repr(manager.__dict__)
 
     # Names can be asked for, but no paths outside of the folders
