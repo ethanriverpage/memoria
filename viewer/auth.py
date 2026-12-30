@@ -86,7 +86,14 @@ class Authenticator:
                 self._failures.append(now)
                 return None
             self._failures.clear()
-        expires = str(int(now) + SESSION_SECONDS)
+        return self.new_session()
+
+    def new_session(self, seconds: int = SESSION_SECONDS) -> str:
+        """Return a session token without asking for the password.
+
+        Only for who can read the password file, and so everything else in its folder.
+        """
+        expires = str(int(self._clock()) + seconds)
         return f"{expires}.{self._sign(expires)}"
 
     def is_valid(self, token: Optional[str]) -> bool:

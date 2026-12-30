@@ -8,6 +8,8 @@
 
 Each line is one JSON object. New lines are added at the end, so several runs can share a file: use `run_id` to tell them apart. If the file can't be written, memoria says so once and the run continues.
 
+The [web interface](Web-Runs#runs-of-the-command-line) can list a run without this option.
+
 Events contain counts, processor names, export folder names and album names. They never contain message text, contact names, media file names or error details. Only you can read a file that memoria creates.
 
 A program that starts memoria can choose the `run_id` with the environment variable `MEMORIA_RUN_ID`, such as `run_0123456789ab` (12 hexadecimal digits). Other values are ignored.
