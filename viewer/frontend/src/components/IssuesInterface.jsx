@@ -203,7 +203,8 @@ function Kinds({ data, overlays, selected, onSelect }) {
         <Group
           key={kind}
           title={getKindName(kind)}
-          accessory={<span className={styles.count}>{total.toLocaleString()}</span>}
+          accessory={reasons.length > 1
+            && <span className={styles.count}>{total.toLocaleString()}</span>}
         >
           {reasons.map(({ reason, count }) => (
             <Row

@@ -85,6 +85,7 @@ class FakeImmich:
         self.live_photos = live_photos
         self.reads_details = False  # Read descriptions and dates, as Immich does
         self.trash = True
+        self.permissions = ["all"]  # Of the key. None if the version doesn't tell
         self.fail = lambda method, path: None  # Returns a status to answer with
         self.uploads_left = None  # Further uploads fail
         self.new_albums = False  # Leave the assets out of albums, as Immich 3 does
@@ -210,6 +211,8 @@ class FakeImmich:
         with self.lock:
             if (method, path) == ("GET", "/users/me"):
                 return 200, {"id": self.user}
+            if (method, path) == ("GET", "/api-keys/me") and self.permissions is not None:
+                return 200, {"id": "key", "permissions": self.permissions}
             if (method, path) == ("GET", "/server/version"):
                 return 200, {"major": 2}
             if (method, path) == ("GET", "/server/media-types"):
@@ -370,7 +373,8 @@ def _handler(immich: FakeImmich):
             immich.requests.append((self.command, path))
             status = immich.fail(self.command, path)
             answer = {"message": "failed"}
-            if self.headers.get("x-api-key") != KEY:
+            key = self.headers.get("x-api-key")
+            if key != KEY and (key or path != "/server/version"):  # That is public
                 status = 401
             if status == "drop":
                 self.close_connection = True
@@ -382,6 +386,8 @@ def _handler(immich: FakeImmich):
                     status = 507
             data = json.dumps(answer).encode()
             self.send_response(status)
+            if status == 302:
+                self.send_header("Location", "/sign-in")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

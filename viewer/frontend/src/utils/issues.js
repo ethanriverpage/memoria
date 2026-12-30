@@ -37,6 +37,7 @@ export function describeEmpty(data, isFiltered, isReviewed) {
 }
 
 const REASONS_LEFT_OUT = {
+  emoji: 'emoji or sticker',
   hidden: 'hidden file',
   link_preview: 'link preview',
   other_program: 'file of another program',

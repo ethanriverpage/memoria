@@ -19,6 +19,10 @@ INTERRUPTED = "interrupted"
 # Only for checks: Immich was asked, whatever it said
 FINISHED = "finished"
 
+# Kinds of checks
+ARCHIVE = "archive"  # Whether the files are in Immich
+COPIES = "copies"  # Which of them Immich has several times. Can move the extra ones
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,7 +48,7 @@ CREATE TABLE IF NOT EXISTS runs (
     progress TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_state ON runs (state);
--- Checks whether the files of an output are in Immich. They never change a run.
+-- Comparisons of the files of an output with Immich. They never change a run.
 CREATE TABLE IF NOT EXISTS checks (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
@@ -84,6 +88,13 @@ _ADDED_COLUMNS = {
     "messages_started_at": "TEXT",
     "messages_finished_at": "TEXT",
     "messages_result": "TEXT",
+    "from_command_line": "INTEGER NOT NULL DEFAULT 0",
+    "command_output": "TEXT",
+}
+
+_ADDED_CHECK_COLUMNS = {
+    "kind": f"TEXT NOT NULL DEFAULT '{ARCHIVE}'",
+    "expected": "INTEGER",
 }
 
 
@@ -119,6 +130,10 @@ class Run:
     messages_started_at: Optional[str] = None
     messages_finished_at: Optional[str] = None
     messages_result: Optional[Dict[str, Any]] = None  # Counts, and maybe an error
+    from_command_line: bool = False  # The site only lists it
+    # Whole path of the output folder of such a run, if known. Others can use it as well,
+    # so nothing in it is certain to be from this run
+    command_output: Optional[str] = None
 
     @property
     def is_over(self) -> bool:
@@ -150,7 +165,9 @@ class Check:
     pid: Optional[int] = None
     reason: Optional[str] = None
     status: Optional[str] = None  # Only if finished
-    counts: Optional[Dict[str, int]] = None  # None if nothing is known about any file
+    counts: Optional[Dict[str, Any]] = None  # None if nothing is known about any file
+    kind: str = ARCHIVE
+    expected: Optional[int] = None  # Copies to move to the trash. None only looks
 
     @property
     def is_over(self) -> bool:
@@ -174,6 +191,16 @@ def now() -> str:
     return format_time(utc_now())
 
 
+def _encode(values: Dict[str, Any]) -> Dict[str, Any]:
+    """Return values of columns the way they are stored."""
+    return {
+        name: json.dumps(value)
+        if name in ("progress", "messages_result") and value is not None
+        else value
+        for name, value in values.items()
+    }
+
+
 class RunStore:
     """Reads and writes runs. Can be used from several threads."""
 
@@ -183,10 +210,14 @@ class RunStore:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
-        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
-        for name, definition in _ADDED_COLUMNS.items():
-            if name not in columns:
-                self._db.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
+        for table, added in (("runs", _ADDED_COLUMNS), ("checks", _ADDED_CHECK_COLUMNS)):
+            rows = self._db.execute(f"PRAGMA table_info({table})")
+            columns = {row["name"] for row in rows}
+            for name, definition in added.items():
+                if name not in columns:
+                    self._db.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
+                    )
 
     def close(self) -> None:
         with self._lock:
@@ -201,7 +232,10 @@ class RunStore:
         upload_of: Optional[str] = None,
         **values: Any,
     ) -> Run:
-        """Add a run to the end of the queue. values are for other columns."""
+        """Add a run to the end of the queue. values are for other columns.
+
+        With another state than QUEUED among them, it is only listed.
+        """
         columns = {
             "id": id,
             "state": QUEUED,
@@ -210,7 +244,7 @@ class RunStore:
             "output": output,
             "upload_of": upload_of,
             "created_at": now(),
-            **values,
+            **_encode(values),
         }
         with self._lock:
             self._insert(columns)
@@ -227,9 +261,7 @@ class RunStore:
 
     def update(self, id: str, **values: Any) -> None:
         """Change columns of a run."""
-        for name in ("progress", "messages_result"):
-            if values.get(name) is not None:
-                values[name] = json.dumps(values[name])
+        values = _encode(values)
         columns = ", ".join(f"{name} = ?" for name in values)
         with self._lock:
             self._db.execute(
@@ -270,7 +302,8 @@ class RunStore:
     def with_output(self) -> List[Run]:
         """List the runs that made an output of their own, oldest first."""
         return self._select(
-            "WHERE output != '' AND upload_of IS NULL ORDER BY number"
+            "WHERE (output != '' OR command_output IS NOT NULL) AND upload_of IS NULL"
+            " ORDER BY number"
         )
 
     def importing(self) -> List[Run]:
@@ -289,12 +322,15 @@ class RunStore:
         """List the run that made an output, and those that uploaded it again."""
         return self._select("WHERE id = ? OR upload_of = ? ORDER BY number", id, id)
 
-    def add_check(self, id: str, run_id: str) -> Check:
+    def add_check(
+        self, id: str, run_id: str, kind: str = ARCHIVE, expected: Optional[int] = None
+    ) -> Check:
         """Add a check to the end of the queue."""
         with self._lock:
             self._db.execute(
-                "INSERT INTO checks (id, run_id, state, created_at) VALUES (?, ?, ?, ?)",
-                (id, run_id, QUEUED, now()),
+                "INSERT INTO checks (id, run_id, state, created_at, kind, expected)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (id, run_id, QUEUED, now(), kind, expected),
             )
             return self._select_checks("WHERE id = ?", id)[0]
 
@@ -341,16 +377,21 @@ class RunStore:
             RUNNING,
         )
 
-    def last_check(self, run_id: str, with_counts: bool = False) -> Optional[Check]:
+    def last_check(
+        self, run_id: str, with_counts: bool = False, kind: str = ARCHIVE
+    ) -> Optional[Check]:
         """Return the newest check of an output.
 
         Args:
             run_id: The run that made the output.
             with_counts: Only consider checks that found something out.
+            kind: Only consider checks of this kind.
         """
         known = " AND counts IS NOT NULL" if with_counts else ""
         checks = self._select_checks(
-            f"WHERE run_id = ?{known} ORDER BY number DESC LIMIT 1", run_id
+            f"WHERE run_id = ? AND kind = ?{known} ORDER BY number DESC LIMIT 1",
+            run_id,
+            kind,
         )
         return checks[0] if checks else None
 
@@ -394,7 +435,13 @@ class RunStore:
         for row in rows:
             columns = dict(row)
             columns["exports"] = json.loads(columns["exports"])
-            for name in ("upload", "process", "messages", "replace_messages"):
+            for name in (
+                "upload",
+                "process",
+                "messages",
+                "replace_messages",
+                "from_command_line",
+            ):
                 columns[name] = bool(columns[name])
             for name in ("progress", "messages_result"):
                 if columns[name]:

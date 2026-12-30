@@ -8,6 +8,8 @@
 
 Each line is one JSON object. New lines are added at the end, so several runs can share a file: use `run_id` to tell them apart. If the file can't be written, memoria says so once and the run continues.
 
+The [web interface](Web-Runs#runs-of-the-command-line) can list a run without this option.
+
 Events contain counts, processor names, export folder names and album names. They never contain message text, contact names, media file names or error details. Only you can read a file that memoria creates.
 
 A program that starts memoria can choose the `run_id` with the environment variable `MEMORIA_RUN_ID`, such as `run_0123456789ab` (12 hexadecimal digits). Other values are ignored.
@@ -49,7 +51,7 @@ Ignore types and fields that you don't know. They may be added without a new ver
 - `files` in `processor_finished` has `succeeded`, `failed` and `total`. It is `null` if the processor stopped before it handled any files, or had none to handle.
 - `export_checked` is the comparison of an export with what became of its files, after all its processors. It is missing with `--processor` and if memoria was stopped.
   - `status` is `complete`, `incomplete` if a folder couldn't be read or a processor failed, or `failed` if the comparison itself failed.
-  - `unaccounted` is the number of media files that nothing else says anything about. `left_out` counts files that were left out on purpose, by reason: `hidden`, `link_preview`, `other_program`, `page_icon`, `profile_picture`, `thumbnail` and `unused_overlay`.
+  - `unaccounted` is the number of media files that nothing else says anything about. `left_out` counts files that were left out on purpose, by reason: `emoji`, `hidden`, `link_preview`, `other_program`, `page_icon`, `profile_picture`, `thumbnail` and `unused_overlay`.
 - `files` in the upload events is the number of files offered to Immich. It includes files that Immich already had, and is `null` if they could not be counted.
 - Unless `--no-skip-uploaded` is used, comparing the files comes before `upload_started`. `upload_finished` then says what became of them:
   - `new`: uploaded, and Immich confirmed it.
@@ -94,4 +96,4 @@ There are no events if the command itself is wrong, for example because of an un
 
 ## Reasons
 
-`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload`, `copies_changed` (`--find-copies` found another number than `--move-to-trash` says), `unexpected_error`, or with `--check-uploaded` one of the reasons of `output_checked`.
+`reason` in `run_finished` is set if the run could not start or ended unexpectedly: `input_not_found`, `input_not_a_folder`, `no_exports_found`, `unknown_processor`, `immich_unavailable`, `memory_unavailable` (the list of earlier uploads), `nothing_to_upload`, `copies_changed` (`--find-copies` found another number than `--move-to-trash` says), `trash_off` (Immich has no trash to move copies to), `immich_auth_failed` (with `--find-copies`, Immich refused the key), `unexpected_error`, or with `--check-uploaded` one of the reasons of `output_checked`.

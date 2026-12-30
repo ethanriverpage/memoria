@@ -336,12 +336,11 @@ class IMessageProcessor(ProcessorBase):
             result: Dict[str, Any] = {}
             if "sender" in entry:
                 result["sender"] = entry["sender"]
-            if "conversation_title" in entry:
-                result["conversation"] = entry["conversation_title"]
-            if "created" in entry:
-                result["timestamp"] = entry["created"]
-            if "content" in entry:
-                result["content"] = entry["content"]
+            if "message" in entry:
+                result["conversation"] = _conversation_label(entry["message"])
+                result["content"] = entry["message"].get("content") or ""
+            if "timestamp" in entry:
+                result["timestamp"] = entry["timestamp"]
             return result
 
         catalog_iter = IMessageProcessor.catalog_from_preprocessed_if_available(
@@ -640,6 +639,14 @@ def _extract_device_from_source_export(source_export: str) -> str:
     return "unknown"
 
 
+def _conversation_label(message: Dict[str, Any]) -> str:
+    """Return how the conversation of a message is named in descriptions."""
+    title = message.get("conversation_title")
+    if message.get("conversation_type") == "dm":
+        return f"DM with {title or message.get('conversation_id', 'Unknown')}"
+    return title or "Unknown"
+
+
 def _build_description(message: dict, export_username: str) -> str:
     """Build the description string for an iMessage using unified format.
 
@@ -706,23 +713,14 @@ def _build_description(message: dict, export_username: str) -> str:
         # Merged message - list all conversations, deduplicating identical lines
         seen_lines: set = set()
         for msg in message["messages"]:
-            conv_type = msg.get("conversation_type")
-            conv_title = msg.get("conversation_title")
-            conv_id = msg.get("conversation_id", "Unknown")
             sender = msg.get("sender", "unknown")
             content = msg.get("content", "")
-
-            if conv_type == "dm":
-                display_name = conv_title if conv_title else conv_id
-                conv_name = f"DM with {display_name}"
-            else:
-                conv_name = conv_title or "Unknown"
 
             # Use unified message context format
             msg_entry = SourceEntry(
                 processor=PLATFORM_IMESSAGE,
                 sender=sender,
-                conversation=conv_name,
+                conversation=_conversation_label(msg),
                 content=content,
             )
             msg_line = format_message_line(msg_entry)
@@ -733,23 +731,14 @@ def _build_description(message: dict, export_username: str) -> str:
 
         source_description = "&#xa;".join(description_parts)
     else:
-        conv_type = message.get("conversation_type")
-        conv_title = message.get("conversation_title")
-        conv_id = message.get("conversation_id", "Unknown")
         sender = message.get("sender", "unknown")
         content = message.get("content", "")
-
-        if conv_type == "dm":
-            display_name = conv_title if conv_title else conv_id
-            conv_name = f"DM with {display_name}"
-        else:
-            conv_name = conv_title or "Unknown"
 
         # Use unified message context format
         msg_entry = SourceEntry(
             processor=PLATFORM_IMESSAGE,
             sender=sender,
-            conversation=conv_name,
+            conversation=_conversation_label(message),
             content=content,
         )
         msg_line = format_message_line(msg_entry)

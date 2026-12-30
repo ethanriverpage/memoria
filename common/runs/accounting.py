@@ -6,15 +6,27 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Type
 
 from common.dedup.config import get_dedup_config
-from common.failures.accounting import CheckResult, ExportCheck
+from common.failures.accounting import (
+    EMOJI,
+    LINK_PREVIEW,
+    PROFILE_PICTURE,
+    CheckResult,
+    ExportCheck,
+)
 from common.failures.outcomes import Outcomes
 from common.output.paths import build_processor_output_path
-from common.preprocess import snapchat_zips
+from common.preprocess import discord_chat_exporter, snapchat_zips
 from common.processing.cache import get_preprocessing_cache_path
 from common.runs.events import EventSink, report_activity
 from processors.base import ProcessorBase
 
 logger = logging.getLogger(__name__)
+
+_DISCORD_PICTURES = {
+    discord_chat_exporter.EMOJI: EMOJI,
+    discord_chat_exporter.PREVIEW: LINK_PREVIEW,
+    discord_chat_exporter.PROFILE: PROFILE_PICTURE,
+}
 
 
 def check_exports(
@@ -66,7 +78,13 @@ def check_exports(
         skip = (Path(output),) if output else ()
         with report_activity(events, export=names[0], processor=None):
             for export in exports:
-                check.look_at(export, outcomes, copy=not failed, skip=skip)
+                left_out = {}
+                if info.platform == "Discord":
+                    others = discord_chat_exporter.find_other_pictures(export)
+                    left_out = {p: _DISCORD_PICTURES[k] for p, k in others.items()}
+                check.look_at(
+                    export, outcomes, copy=not failed, skip=skip, left_out=left_out
+                )
                 for unpacked in _find_unpacked(export, processors):
                     check.look_at(
                         unpacked, outcomes, export=export.name, copy=not failed

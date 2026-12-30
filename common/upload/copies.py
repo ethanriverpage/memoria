@@ -43,6 +43,10 @@ _CAMERA = (
 )
 
 
+class TrashOffError(ImmichAPIError):
+    """The server has no trash, so copies would be gone for good."""
+
+
 @dataclass
 class CopySet:
     """An asset, and exact copies of it that can go."""
@@ -237,12 +241,10 @@ def move_copies_to_trash(
         for a set, all of its copies stay where they are.
 
     Raises:
-        ImmichAPIError: If the server has no trash.
+        TrashOffError: If the server has no trash.
     """
     if not client.has_trash():
-        raise ImmichAPIError(
-            "The trash is turned off, so copies would be gone for good"
-        )
+        raise TrashOffError("The trash is turned off, so copies would be gone for good")
     with ThreadPoolExecutor(_THREADS) as executor:
         return sum(executor.map(lambda copies: _move(client, copies, store), sets))
 

@@ -10,7 +10,17 @@ import logging
 import os
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import magic
 
@@ -33,6 +43,7 @@ FOLDER_UNREADABLE = "folder_unreadable"
 FILE_UNREADABLE = "Not accounted for, and it can't be read"
 
 # Reasons to leave out a file on purpose
+EMOJI = "emoji"
 HIDDEN = "hidden"
 LINK_PREVIEW = "link_preview"
 OTHER_PROGRAM = "other_program"
@@ -138,6 +149,7 @@ class ExportCheck:
         export: Optional[str] = None,
         copy: bool = True,
         skip: Tuple[Path, ...] = (),
+        left_out: Optional[Mapping[Path, str]] = None,
     ) -> None:
         """Go through a folder with files of the export.
 
@@ -148,14 +160,19 @@ class ExportCheck:
             copy: Whether to copy files to issues/. Not worth it if a processor
                 failed, as that can be the whole export, which has to be run again.
             skip: Folders to leave out, such as an output folder in the export.
+            left_out: Files that are left out on purpose, with the reason. Others are
+                recognized by their names.
         """
         export = export or folder.name
         known = outcomes.results()
+        reasons = {outcomes.key(p): reason for p, reason in (left_out or {}).items()}
         rest: List[Path] = []
         for path in self._walk(folder, {outcomes.key(p) for p in skip}, outcomes):
             if outcomes.key(path) in known:
                 continue
-            reason = self._why_left_out(path.relative_to(folder))
+            reason = reasons.get(outcomes.key(path)) or self._why_left_out(
+                path.relative_to(folder)
+            )
             if path.suffix == ".pluginPayloadAttachment" or is_media(path):
                 if reason:
                     self._left_out[reason] += 1

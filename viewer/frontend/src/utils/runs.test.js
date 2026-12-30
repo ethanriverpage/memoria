@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  announceCheck, canUploadAgain, chooseDefaults, countParts, describeActivity, describeCheck,
-  describeCounts, describeExportFiles, describeExportMessages, describeOutcome, describeStatus,
-  describeTask, explainOutcome, getCheckKind, getRunName, groupFiles, groupProblems, listCheckDetails,
+  announceCheck, announceCopies, canUploadAgain, chooseDefaults, countParts, describeActivity, describeCheck,
+  describeCopies, describeCounts, describeExportFiles, describeExportMessages, describeOutcome, describeStatus,
+  describeTask, explainOutcome, getCheckKind, getRunName, groupFiles, groupProblems, isChanging,
+  listCheckDetails, listCopiesLeft,
 } from './runs.js';
 
 const makeRun = (fields = {}, progress = {}) => ({
@@ -323,6 +324,65 @@ test('what else a check found', () => {
       'Not in the album: 4', "Of a type that Immich doesn't take: 6",
     ]
   );
+});
+
+const makeCopies = (counts, fields = {}) => ({
+  state: 'finished',
+  reason: null,
+  expected: null,
+  started_at: '2026-01-01T00:00:00Z',
+  counts: counts && { files: 9, in_immich: 9, extra: 0, moved: 0, left: {}, ...counts },
+  ...fields,
+});
+
+test('copies that were found or moved', () => {
+  const describe = (...args) => describeCopies(makeCopies(...args));
+  assert.equal(describe({ extra: 1200 }).title, '1,200 copies can be moved to the trash');
+  assert.equal(describe({ extra: 1 }).title, '1 copy can be moved to the trash');
+  assert.equal(describe({}).title, 'No copies to move');
+  assert.deepEqual(describe({ extra: 3, moved: 3 }, { expected: 3 }), {
+    title: '3 copies moved to the trash of Immich', icon: 'check', tone: 'success',
+  });
+  // Nothing was moved, so this is about the new number
+  assert.equal(
+    describe({ extra: 4 }, { expected: 3, reason: 'copies_changed' }).title,
+    '4 copies can be moved to the trash'
+  );
+});
+
+test('moving copies never looks like a success if it was not', () => {
+  const describe = (...args) => describeCopies(makeCopies(...args));
+  const partial = describe({ extra: 3, moved: 1 }, { expected: 3 });
+  assert.deepEqual(
+    [partial.title, partial.icon, partial.tone],
+    ['1 of 3 copies moved to the trash of Immich', 'alert', undefined]
+  );
+  for (const state of ['cancelled', 'interrupted']) {
+    const { tone, detail } = describe(null, { state, expected: 3 });
+    assert.equal(tone, undefined);
+    assert.match(detail, /may be in the trash/);
+    assert.equal(describe(null, { state }).detail, undefined);
+    // Cancelled while it was waiting
+    assert.equal(describe(null, { state, expected: 3, started_at: null }).detail, undefined);
+  }
+  assert.equal(describe(null, { state: 'failed', expected: 3 }).title, "Couldn't move the copies");
+});
+
+test('copies that stay, by reason', () => {
+  assert.deepEqual(listCopiesLeft({ left: { other_time: 2, live_photo: 0, marked: 1 } }), [
+    { label: 'From another minute', count: 2 },
+    { label: 'Favorite, archived, stacked, edited or rated', count: 1 },
+  ]);
+  assert.deepEqual(listCopiesLeft(undefined), []);
+});
+
+test('a run is followed while its copies are looked for', () => {
+  assert.equal(isChanging(makeRun({ is_cleaning_up: true })), true);
+  assert.equal(isChanging(makeRun({ is_cleaning_up: false })), false);
+  const running = makeCopies(null, { state: 'running', current: { done: 1, total: 9 } });
+  assert.equal(announceCopies(running), 'Looking for copies');
+  assert.equal(announceCopies({ ...running, expected: 3 }), 'Moving copies to the trash');
+  assert.equal(announceCopies(null), '');
 });
 
 test('files by folder', () => {

@@ -36,6 +36,7 @@ from common.dedup.hashing import compute_content_hash
 from common.detection import DetectionResult, detect_from_dirname
 from common.failures import UNSUPPORTED_TYPE, FailureTracker
 from common.files.filter import BannedFilesFilter
+from common.files.scanner import find_unreadable_folders, list_matching
 from common.files.types import UNSUPPORTED_EXTENSIONS
 from common.metadata.schema import validate_metadata, CONTENT_KEYS
 from common.output.progress import PHASE_PREPROCESS, futures_progress
@@ -516,6 +517,23 @@ class PreprocessorBase(ABC):
             return False
         return True
 
+    def require_readable(self, export_path: Path) -> bool:
+        """Require that every folder of an export can be listed.
+
+        Otherwise the files in it would be missing from the output, and nothing would
+        show that. Checks like Path.exists() don't tell these cases apart.
+
+        Args:
+            export_path: Folder with the export.
+
+        Returns:
+            True if all folders can be read, False otherwise.
+        """
+        errors = find_unreadable_folders(export_path, self.banned_filter)
+        for error in errors:
+            logger.error("Can't read a folder of the export: %s", error)
+        return not errors
+
     def require_any_files(self, directory: Path, pattern: str, *, label: str) -> bool:
         """Require that at least one file matching pattern exists in directory.
 
@@ -531,8 +549,7 @@ class PreprocessorBase(ABC):
             logger.error("%s directory not found: %s", label, directory)
             return False
 
-        matching = list(directory.glob(pattern))
-        if not matching:
+        if not list_matching(directory, pattern):
             logger.error("No %s files found in %s", label, directory)
             return False
         return True
@@ -904,18 +921,23 @@ class PreprocessorBase(ABC):
                 primary_source=file_path,
             )
 
+    def source_paths(self) -> List[Path]:
+        """Return the exports that are read. More than one if they are combined."""
+        return [self.export_path]
+
     def run(self) -> bool:
         """Run the standard preprocessing pipeline (Template Method).
 
         This method provides the common preprocessing flow:
         1. Log start information
-        2. Validate export structure
-        3. Detect username (cached for reuse)
-        4. Run platform-specific processing
-        5. Save log file
-        6. Handle failures
-        7. Print statistics
-        8. Log completion
+        2. Check that all folders can be read
+        3. Validate export structure
+        4. Detect username (cached for reuse)
+        5. Run platform-specific processing
+        6. Save log file
+        7. Handle failures
+        8. Print statistics
+        9. Log completion
 
         Subclasses implement process_export() for platform-specific logic.
 
@@ -925,6 +947,10 @@ class PreprocessorBase(ABC):
         logger.info("Starting %s Preprocessing", self.processor_name)
         logger.info("Export path: %s", self.export_path)
         logger.info("Output path: %s", self.output_dir)
+
+        # A list, so that the folders of every export are logged
+        if not all([self.require_readable(p) for p in self.source_paths()]):
+            return False
 
         if not self.validate_export():
             return False

@@ -10,10 +10,10 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlsplit
 
 import requests
 
+from viewer.addresses import localhost_hint, normalize_address
 from viewer.db import get_connection, get_transaction
 from viewer.exceptions import MessagesArchiveException
 from .matcher import ContactMatcher, SuggestedMatchCandidate
@@ -101,7 +101,7 @@ class WeaverClient:
             raise WeaverError("Weaver took too long to answer.") from e
         except (requests.RequestException, ValueError) as e:
             logger.warning("Weaver request failed: %s", e)
-            raise WeaverError(f"Couldn't reach Weaver at {url}.{_localhost_hint(url)}") from e
+            raise WeaverError(f"Couldn't reach Weaver at {url}.{localhost_hint(url)}") from e
 
         if response.status_code == 401:
             raise WeaverError("Weaver didn't accept the token. It may be expired or revoked.")
@@ -119,25 +119,9 @@ class WeaverClient:
         return response
 
 
-def _localhost_hint(url: str) -> str:
-    """In Docker, localhost is the container rather than the computer."""
-    if urlsplit(url).hostname not in ("localhost", "127.0.0.1", "::1"):
-        return ""
-    return " If Memoria runs in Docker, use host.docker.internal instead of localhost."
-
-
 def normalize_url(url: str) -> str:
     """The base address of Weaver from what the user entered. Raises ValueError."""
-    url = url.strip()
-    if "://" not in url:
-        url = f"https://{url}"
-    url = url.rstrip("/")
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("Enter an address like https://weaver.example.com.")
-    if parts.username or parts.password or parts.query or parts.fragment:
-        raise ValueError("Enter only the address, without a password or anything after it.")
-    return url.removesuffix("/console")
+    return normalize_address(url, "https://weaver.example.com").removesuffix("/console")
 
 
 def import_vcards(content: str) -> dict:

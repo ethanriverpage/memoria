@@ -4,6 +4,10 @@ import json
 
 import pytest
 
+from common.processing.occurrences import Occurrence
+from processors.discord import processor as discord
+from processors.google_voice import processor as google_voice
+from processors.google_voice.preprocess import GoogleVoicePreprocessor
 from processors.instagram_messages.preprocess import InstagramMessagesPreprocessor
 from processors.snapchat_messages.preprocess import SnapchatMessagesPreprocessor
 from processors.snapchat_messages.processor import _build_description
@@ -105,3 +109,94 @@ def test_snapchat(tmp_path, sender, is_sender, expected):
         "Source: Snapchat/jane_doe/messages&#xa;"
         f'  - {expected} in "DM with friend": "Hi"'
     )
+
+
+def test_discord():
+    conversation = {"type": "dm", "title": "Direct Message with friend#0"}
+    sent = Occurrence(conversation, {"content": "Hi"}, "")
+    assert discord._build_description({"occurrences": [sent]}, "jane_doe") == (
+        'Source: Discord/jane_doe&#xa;  - me in "DM with friend": "Hi"'
+    )
+
+
+def test_google_voice(tmp_path):
+    export = tmp_path / "google-jane-20240601"
+    calls = export / "Voice/Calls"
+    calls.mkdir(parents=True)
+    stem = "Ann Lee - Text - 2021-01-01T12_00_00Z"
+    messages = ""
+    for i, name in enumerate(("Me", "Ann Lee"), 1):
+        (calls / f"{stem}-{i}.jpg").write_bytes(b"photo %d" % i)
+        messages += (
+            '<div class="message">'
+            f'<abbr class="dt" title="2021-01-01T12:00:0{i}.000-05:00">Jan 1</abbr>'
+            '<cite class="sender vcard"><a class="tel" href="tel:+14045550123">'
+            f'<span class="fn">{name}</span></a></cite>'
+            f'<q></q><div><img src="{stem}-{i}" alt="MMS"/></div></div>'
+        )
+    (calls / f"{stem}.html").write_text(
+        f"<html><head><title>Me to Ann Lee</title></head><body>{messages}</body></html>"
+    )
+    output = tmp_path / "output"
+    assert GoogleVoicePreprocessor(export, output).run()
+    metadata = json.loads((output / "metadata.json").read_text())
+    [conversation] = metadata["conversations"]
+    senders = [message["sender"] for message in conversation["messages"]]
+    assert senders == ["me", "Ann Lee"]
+
+
+@pytest.mark.parametrize(
+    "sender, expected",
+    [
+        ("me", "me in "),
+        ("Ann Lee", "Ann Lee in "),
+        # Preprocessed before "me" was used
+        ("jane", "me in "),
+        (None, "in "),
+    ],
+)
+def test_google_voice_description(sender, expected):
+    conversation = {"conversation_name": "Ann Lee", "conversation_type": "dm"}
+    sent = Occurrence(conversation, {"sender": sender}, "")
+    [request] = google_voice._build_metadata_requests(
+        [("a.jpg", {}, [sent], "jane", None, None)]
+    )
+    assert request.description.default_description == (
+        f'Source: Google/jane/voice&#xa;  - {expected}"DM with Ann Lee"'
+    )
+
+
+@pytest.mark.parametrize(
+    "processor, conversation, sender",
+    [
+        (
+            discord.DiscordProcessor,
+            {"id": "c1", "type": "dm", "title": "friend"},
+            None,
+        ),
+        (
+            google_voice.GoogleVoiceProcessor,
+            {"conversation_name": "Ann Lee", "conversation_type": "dm"},
+            "jane",
+        ),
+    ],
+)
+def test_catalog(tmp_path, monkeypatch, processor, conversation, sender):
+    """The catalog names the sender when a photo is also in another export."""
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(b"photo")
+    message = {"media_files": ["a.jpg"], "source_paths": {"a.jpg": str(photo)}}
+    if sender:
+        message["sender"] = sender
+    metadata = {
+        "export_info": {
+            "export_path": str(tmp_path),
+            "export_username": "jane",
+            "processed_date": "2024-06-01",
+        },
+        "file_hashes": {},
+        "conversations": [{**conversation, "messages": [message]}],
+    }
+    (tmp_path / "metadata.json").write_text(json.dumps(metadata))
+    [entry] = processor.build_catalog(str(tmp_path))
+    assert entry["metadata"]["sender"] == "me"

@@ -32,6 +32,7 @@ from viewer.api.routes import weaver
 from viewer.api.routes import runs
 from viewer.api.routes import issues
 from viewer.api.routes import captions
+from viewer.api.routes import immich
 
 # Initialize database connection
 from viewer.db import init_database, init_pool, close_pool
@@ -175,6 +176,7 @@ app.include_router(weaver.router, tags=["weaver"])
 app.include_router(runs.router, tags=["runs"])
 app.include_router(issues.router, tags=["issues"])
 app.include_router(captions.router, tags=["captions"])
+app.include_router(immich.router, tags=["immich"])
 
 
 if __name__ == "__main__":

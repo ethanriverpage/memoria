@@ -198,6 +198,15 @@ Problems found while preprocessing are recorded in the preprocessing cache, whic
   - Processors check first with `ProcessorBase.track_missing_timestamp()`, which records the file as orphaned media and skips it, so one bad date does not stop the whole export.
 - **Rationale**: Output filenames encode the date (`YYYYMMDD`). A missing or unparseable timestamp indicates a bug in the processor - either the media item should have been filtered out earlier (orphaned/unmatched), or the timestamp extraction logic has a defect. Silently falling back to a placeholder date would produce incorrect filenames and embed wrong metadata.
 
+### 9) A folder of the export can't be read (hard-fail)
+
+- **Condition**: A folder can't be listed completely, such as without permission, on a disk with errors or on a network share that stops answering. Folders that scans skip don't matter, such as hidden ones.
+- **Severity**: Hard-fail (processor-level).
+- **Required behavior**:
+  - `PreprocessorBase.run()` checks the whole export first, and logs each folder that can't be read.
+  - The functions in `common/files/scanner.py` raise an `OSError` if a folder fails later. Don't use `Path.glob()`, `Path.rglob()` or `os.walk()` without `onerror` on exports, as they ignore errors.
+- **Rationale**: The files in the folder would be missing from the output, and nothing would show that.
+
 ## Additional Failure Conditions Observed in Logs (Needs Policy)
 
 These are real patterns from real runs that should be explicitly categorized:

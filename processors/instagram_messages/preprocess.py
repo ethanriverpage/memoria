@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
 from common.detection import resolve_username, detect_from_dirname, DetectionResult
-from common.files.scanner import iter_subdirs, iter_media_files
+from common.files.scanner import iter_media_files, iter_subdirs, list_matching
 from common.files.types import ALL_EXTENSIONS
 from common.output.logging import get_processor_logger
 from common.output.progress import PHASE_PREPROCESS
@@ -466,7 +466,8 @@ class InstagramMessagesPreprocessor(PreprocessorBase):
             conversation_id = conv_dir.name
             # Long conversations are split into message_1.html, message_2.html, ...
             html_paths = sorted(
-                conv_dir.glob("message_*.html"), key=lambda p: (len(p.name), p.name)
+                list_matching(conv_dir, "message_*.html"),
+                key=lambda p: (len(p.name), p.name),
             )
 
             if html_paths:

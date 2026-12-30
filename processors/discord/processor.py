@@ -36,6 +36,7 @@ from common.media.exiftool import (
 from common.output.logging import get_processor_logger
 from common.output.paths import OutputInfo
 from common.output.summary import print_processing_summary
+from common.preprocess.discord_chat_exporter import find_files
 from common.processing.occurrences import Occurrence, group_by_media
 from processors.base import ProcessorBase
 from processors.discord.preprocess import DiscordPreprocessor
@@ -51,7 +52,11 @@ class DiscordProcessor(ProcessorBase):
 
     @staticmethod
     def detect(input_path: Path) -> bool:
-        """Check if this is a Discord export (Messages/index.json or preprocessed)."""
+        """Check if this is a Discord export.
+
+        It can be a data package (Messages/index.json), have files of
+        DiscordChatExporter, or be preprocessed.
+        """
         try:
             # Check for raw Discord export structure
             messages_dir = input_path / "Messages"
@@ -66,6 +71,9 @@ class DiscordProcessor(ProcessorBase):
                     ]
                     if channel_folders:
                         return True
+
+            if find_files(input_path):
+                return True
 
             # Check for preprocessed Discord export using platform/service markers
             if ProcessorBase.is_preprocessed_for_platform(
@@ -122,12 +130,8 @@ class DiscordProcessor(ProcessorBase):
         ):
             return False
 
-        # Check for raw export structure (Messages/ directory)
-        messages_dir = input_path / "Messages"
-        if messages_dir.exists():
-            return True
-
-        return False
+        # Check for raw export structure
+        return (input_path / "Messages").exists() or bool(find_files(input_path))
 
     @staticmethod
     def preprocess(input_dir: str, cache_dir: str, **kwargs) -> Optional[str]:
@@ -162,19 +166,14 @@ class DiscordProcessor(ProcessorBase):
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
             """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-            # Build conversation from guild + channel
-            guild_name = entry.get("guild_name")
-            channel_title = entry.get("channel_title", "")
-            if guild_name:
-                result["conversation"] = f"{guild_name} / {channel_title}"
-            elif channel_title:
-                result["conversation"] = channel_title
-            if "sender" in entry:
-                result["sender"] = entry["sender"]
+            if "conversation_details" in entry:
+                result["conversation"] = _conversation_label(
+                    entry["conversation_details"]
+                )
+                result["content"] = entry["message"].get("content") or ""
+            result["sender"] = _sender_name(entry.get("message") or {})
             if "timestamp" in entry:
                 result["timestamp"] = entry["timestamp"]
-            if "content" in entry:
-                result["content"] = entry["content"]
             return result
 
         catalog_iter = DiscordProcessor.catalog_from_preprocessed_if_available(
@@ -218,39 +217,36 @@ def _build_description(message_info: dict, export_username: str) -> str:
     )
 
 
-def _source_entry(occurrence: Occurrence, export_username: str) -> SourceEntry:
-    """Describe one Discord message in the unified format."""
-    channel_type = occurrence.conversation.get("type", "unknown")
-    channel_title = occurrence.conversation.get("title", "Unknown")
-    guild_name = occurrence.conversation.get("guild_name")
+def _conversation_label(conversation: Dict[str, Any]) -> str:
+    """Return how a conversation is named in descriptions."""
+    channel_type = conversation.get("type", "unknown")
+    channel_title = conversation.get("title", "Unknown")
+    guild_name = conversation.get("guild_name")
 
-    # Build conversation name based on channel type
     if channel_type == "dm":
         # Extract username, stripping discriminator (e.g., #0) if present
         match = re.search(r"Direct Message with (.+?)(?:#\d+)?$", channel_title)
-        if match:
-            recipient = match.group(1)
-            conv_name = f"DM with {recipient}"
-        else:
-            conv_name = f"DM with {channel_title}"
-    elif channel_type == "group_dm":
-        conv_name = "Group DM"
-    elif channel_type == "server":
-        if " in " in channel_title:
-            channel_name = channel_title.split(" in ")[0]
-        else:
-            channel_name = channel_title
-        if guild_name:
-            conv_name = f"#{channel_name} in {guild_name}"
-        else:
-            conv_name = f"#{channel_name}"
-    else:
-        conv_name = channel_title
+        return f"DM with {match.group(1) if match else channel_title}"
+    if channel_type == "group_dm":
+        return "Group DM"
+    if channel_type == "server":
+        channel_name = channel_title.split(" in ")[0]
+        return f"#{channel_name} in {guild_name}" if guild_name else f"#{channel_name}"
+    return channel_title
 
+
+def _sender_name(message: Dict[str, Any]) -> str:
+    """Return who sent a message. Without a sender it is from a data package."""
+    return message.get("sender") or "me"  # Those only have messages of the owner
+
+
+def _source_entry(occurrence: Occurrence, export_username: str) -> SourceEntry:
+    """Describe one Discord message in the unified format."""
     return SourceEntry(
         processor=PLATFORM_DISCORD,
         username=export_username,
-        conversation=conv_name,
+        sender=_sender_name(occurrence.message),
+        conversation=_conversation_label(occurrence.conversation),
         content=occurrence.message.get("content", ""),
     )
 
@@ -456,6 +452,8 @@ def _process_working_directory(
     # Build list of media files from source_paths in metadata
     log.logger.info("Collecting media files from source_path entries...")
     media_files = []
+    # The files in an export can have other names, also the same in several folders
+    names: Dict[Path, str] = {}
     for filename, info in filename_index.items():
         message = info.get("message", {})
         source_paths = message.get("source_paths", {})
@@ -464,6 +462,7 @@ def _process_working_directory(
             source_path = Path(source_path_str)
             if get_media_type(source_path):
                 media_files.append(source_path)  # Copying reports it if it is gone
+                names[source_path] = filename
             else:
                 failure_tracker.add_orphaned_media(
                     media_path=source_path,
@@ -479,7 +478,7 @@ def _process_working_directory(
         original_count = len(media_files)
         filtered_files = []
         for f in media_files:
-            content_hash = file_hashes.get(f.name)
+            content_hash = file_hashes.get(names[f])
             source_path_str = str(f)
             if DiscordProcessor.should_skip_for_dedup(
                 dedup_manifest, content_hash, "Discord", source_path_str
@@ -526,15 +525,15 @@ def _process_working_directory(
     )
 
     for media_file in media_files:
-        if media_file.name in filename_index:
-            message_info = filename_index[media_file.name]
+        if names[media_file] in filename_index:
+            message_info = filename_index[names[media_file]]
             # Generate output filename from timestamp (FilenameGenerator handles date + uniqueness)
             ext = media_file.suffix.lower()
             timestamp = message_info["message"].get("timestamp", "")
             # Remove " UTC" suffix for parsing
             timestamp_clean = timestamp.replace(" UTC", "").strip() if timestamp else ""
             # Get content_hash from preprocessing
-            content_hash = file_hashes.get(media_file.name)
+            content_hash = file_hashes.get(names[media_file])
             canonical_ts = get_canonical_timestamp(
                 dedup_manifest, content_hash, timestamp_clean
             )
@@ -578,7 +577,7 @@ def _process_working_directory(
     process_args = []
     for media_file, message_info, output_filename, content_hash in matched_files:
         # Get original filename for XMP:PreservedFileName embedding
-        original_filename = media_file.name
+        original_filename = names[media_file]
 
         process_args.append(
             (

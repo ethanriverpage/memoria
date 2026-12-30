@@ -1,43 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { cancelCheck, getCheckFiles, startCheck } from '../../services/api';
+import { useCheckActions } from '../../hooks/useCheckActions';
 import { formatDateAndTime } from '../../utils/dateFormat';
-import { formatElapsed } from '../../utils/format';
 import {
-  describeCheck, getCheckKind, isActive, listCheckDetails, OUTPUT_GONE,
+  describeCheck, describeCheckActivity, getCheckKind, isActive, listCheckDetails, OUTPUT_GONE,
 } from '../../utils/runs';
 import { Button } from '../ui/Button';
 import { Group, Row } from '../ui/Group';
 import Notice from '../ui/Notice';
-import ProgressCard from '../ui/ProgressCard';
+import CheckProgress from './CheckProgress';
 import FilesDialog from './FilesDialog';
 import { StatusIcon } from './RunStatus';
 import styles from '../../styles/Runs.module.css';
-
-/** A check that is waiting or under way. */
-function CheckProgress({ check, onCancel, busy }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const isWaiting = check.state === 'queued';
-  let title = isWaiting ? 'Waiting to check the archive' : 'Checking the archive';
-  if (check.cancelling) title = 'Stopping the check';
-  let detail = check.current?.action || 'Preparing';
-  if (isWaiting) detail = check.waits_for_run ? 'Starts after the current run' : 'Starts in a moment';
-  return (
-    <ProgressCard
-      title={title}
-      waiting={isWaiting}
-      done={check.current?.done}
-      total={check.current?.total}
-      detail={!check.cancelling && detail}
-      elapsed={check.started_at && formatElapsed((now - new Date(check.started_at)) / 1000)}
-      action={<Button onClick={onCancel} disabled={check.cancelling || busy}>Cancel</Button>}
-    />
-  );
-}
 
 function describeEnd({ state, counts }) {
   if (counts) return 'Checked';
@@ -68,41 +42,19 @@ function CheckRow({ check, earlier = false, onClick }) {
  * @param {function} refresh - Loads the run again. Returns a promise.
  */
 function ArchiveCheck({ run, refresh }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
   const [files, setFiles] = useState(null); // Those that are listed: {title, kind}
   const fetchFiles = useCallback(
     (page) => getCheckFiles(run.id, files?.kind, page), [run.id, files?.kind]
   );
-  const sectionRef = useRef(null);
-  const actedRef = useRef(false);
 
   const { check, earlier_check: earlier } = run;
   const active = Boolean(check && isActive(check));
+  const { act, busy, error, sectionRef } = useCheckActions(active, refresh);
   const isUploading = Boolean(run.later_upload && isActive(run.later_upload));
-  const canStart = run.can_check === 'available' && !active && !isUploading;
-  useEffect(() => {
-    // The button that was just used is gone
-    if (actedRef.current && document.activeElement === document.body) {
-      sectionRef.current.focus({ preventScroll: true });
-    }
-  }, [active]);
+  const canStart = run.can_check === 'available' && !active && !isUploading
+    && !run.is_cleaning_up;
 
   if (!run.can_check) return null;
-
-  const act = async (request) => {
-    actedRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await request(run.id);
-    } catch (err) {
-      setError(err.message);
-    }
-    // It can have started or ended somewhere else, which the new state then says
-    await refresh();
-    setBusy(false);
-  };
 
   const shown = active ? earlier : check;
   const details = shown?.counts ? listCheckDetails(shown.counts) : [];
@@ -123,14 +75,19 @@ function ArchiveCheck({ run, refresh }) {
       aria-label="Archive check"
     >
       {active && (
-        <CheckProgress check={check} busy={busy} onCancel={() => act(cancelCheck)} />
+        <CheckProgress
+          check={check}
+          title={describeCheckActivity(check)}
+          busy={busy}
+          onCancel={() => act(() => cancelCheck(run.id))}
+        />
       )}
       {(!active || earlier) && (
         <Group
           title="Archive check"
           footer={footer}
           accessory={canStart && (
-            <Button onClick={() => act(startCheck)} busy={busy}>Check archive</Button>
+            <Button onClick={() => act(() => startCheck(run.id))} busy={busy}>Check archive</Button>
           )}
         >
           {!shown && (

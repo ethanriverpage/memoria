@@ -188,8 +188,11 @@ class InstagramMessagesProcessor(ProcessorBase):
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
             """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-            if "conversation_title" in entry:
-                result["conversation"] = entry["conversation_title"]
+            if "conversation_details" in entry:
+                result["conversation"] = _conversation_label(
+                    entry["conversation_details"]
+                )
+                result["content"] = entry["message"].get("content") or ""
             if "sender" in entry:
                 result["sender"] = entry["sender"]
             if "timestamp" in entry:
@@ -233,6 +236,11 @@ class InstagramMessagesProcessor(ProcessorBase):
 # ============================================================================
 
 
+def _conversation_label(conversation: Dict[str, Any]) -> str:
+    """Return how a conversation is named in descriptions."""
+    return conversation.get("conversation_title", "unknown")
+
+
 def _build_metadata_requests(
     file_info: List[
         Tuple[str, dict, List[Occurrence], str, Optional[str], Optional[str]]
@@ -268,9 +276,7 @@ def _build_metadata_requests(
                     username=export_username,
                     service=SERVICE_MESSAGES,
                     sender=occurrence.message["sender"],
-                    conversation=occurrence.conversation.get(
-                        "conversation_title", "unknown"
-                    ),
+                    conversation=_conversation_label(occurrence.conversation),
                     content=occurrence.message.get("content", ""),
                 )
                 for occurrence in occurrences

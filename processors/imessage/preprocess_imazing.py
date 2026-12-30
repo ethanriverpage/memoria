@@ -21,7 +21,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from common.dedup import compute_content_hash
 from common.detection import DetectionResult
-from common.files.scanner import iter_files
+from common.files.scanner import iter_files, list_matching
 from common.files.types import (
     ALL_EXTENSIONS as ALL_MEDIA_EXTENSIONS,
     get_media_type,
@@ -254,7 +254,7 @@ class ImazingPreprocessor(PreprocessorBase):
         Parses all "Messages - *.csv" files and caches the data
         for looking up sender info, message type, etc.
         """
-        csv_files = list(self.export_path.glob("Messages - *.csv"))
+        csv_files = list_matching(self.export_path, "Messages - *.csv")
 
         for csv_file in progress_bar(csv_files, PHASE_PREPROCESS, "Loading CSV files"):
             try:

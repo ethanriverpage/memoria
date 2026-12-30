@@ -7,6 +7,9 @@ and creates cleaned metadata for processing.
 
 Discord exports are obtained via "Request My Data" in User Settings.
 Only messages sent by the exporting user are included.
+
+Instead of that, or as well, the folder can have JSON files of DiscordChatExporter.
+These have what others sent too, and can have the files of the attachments.
 """
 
 import json
@@ -16,7 +19,7 @@ import shutil
 import time
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse, unquote
 
 import requests
@@ -27,8 +30,20 @@ from common.files.types import ALL_EXTENSIONS, UNSUPPORTED_EXTENSIONS
 from common.output.logging import get_processor_logger
 from common.output.progress import PHASE_PREPROCESS
 from common.output.summary import print_preprocessing_stats
+from common.preprocess.discord_chat_exporter import (
+    DIRECT,
+    DIRECT_GROUP,
+    ChatExports,
+    attachment_name,
+    dicts,
+    find_files,
+    is_link,
+    message_parts,
+    normalize_username,
+)
 from common.processing import process_parallel_threaded
-from processors.preprocess_base import PreprocessorBase
+from common.text.parse import normalize_timestamp
+from processors.preprocess_base import CopyTask, PreprocessorBase
 
 # Standard logger for worker processes and exception logging
 logger = logging.getLogger(__name__)
@@ -73,6 +88,12 @@ def extract_filename_from_url(url: str) -> str:
     except Exception:
         pass
     return "unknown"
+
+
+def extract_attachment_id(url: str) -> Optional[str]:
+    """Extract the ID of an attachment from its Discord CDN URL."""
+    parts = urlparse(url).path.split("/")
+    return parts[-2] if len(parts) > 1 and parts[-2].isdigit() else None
 
 
 def is_media_file(filename: str) -> bool:
@@ -147,8 +168,12 @@ class DiscordPreprocessor(PreprocessorBase):
                 "banned_files_skipped": 0,
                 "unique_files": 0,
                 "duplicate_files": 0,
+                "links_skipped": 0,  # Not downloaded by DiscordChatExporter
             }
         )
+
+        # IDs of attachments whose file DiscordChatExporter downloaded
+        self.local_attachments: Set[str] = set()
 
         # Channel index cache
         self.channel_index: Dict[str, str] = {}
@@ -167,6 +192,9 @@ class DiscordPreprocessor(PreprocessorBase):
         """
         if not self.require_exists(self.export_path, label="Export path"):
             return False
+
+        if find_files(self.export_path):
+            return True
 
         if not self.require_exists(self.messages_dir, label="Messages directory"):
             return False
@@ -684,6 +712,7 @@ class DiscordPreprocessor(PreprocessorBase):
                     for url in attachments_str.split(" ")
                     if url.strip()
                     and urlparse(url.strip()).scheme in ("http", "https", "file")
+                    and extract_attachment_id(url) not in self.local_attachments
                 ]
 
                 with self.stats_lock:
@@ -697,12 +726,11 @@ class DiscordPreprocessor(PreprocessorBase):
                 # Convert timestamp to canonical ISO 8601 format
                 canonical_ts = ""
                 if timestamp:
-                    from common.text.parse import normalize_timestamp
-
                     canonical_ts = normalize_timestamp(timestamp) or ""
                 channel_messages.append(
                     {
                         "id": msg_id,
+                        "sender": "me",  # A data package has nothing from others
                         "timestamp": canonical_ts,
                         "content": content,
                         "original_urls": attachment_urls,
@@ -806,6 +834,146 @@ class DiscordPreprocessor(PreprocessorBase):
 
         return conversations
 
+    def read_chat_exports(self) -> Dict[str, Any]:
+        """Read the files of DiscordChatExporter.
+
+        Attachments that are only links are counted, but not downloaded: the links
+        expire, and the tool can download the files itself.
+
+        Returns:
+            The conversations that have files, in the form of metadata.json
+
+        Raises:
+            ValueError: If the files can't be used. The message is meant for the user
+        """
+        owner = self.detect_username().username
+        exports = ChatExports(
+            self.export_path, normalize_username(owner) if owner else None
+        )
+        conversations: Dict[str, Any] = {}
+        # A chat can be in several files. By the IDs of the channel and the message
+        messages: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # The same, and the ID of the attachment
+        attachments: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        paths: Dict[Tuple[str, str, str], Path] = {}
+
+        for data in exports.read():
+            channel_id = str(data["channel"]["id"])
+            if channel_id not in conversations:
+                conversations[channel_id] = self._describe_channel(data, exports)
+            for item in dicts(data.get("messages")):
+                try:
+                    message = self._parse_chat_message(item, exports)
+                except (KeyError, TypeError, AttributeError) as e:
+                    log.logger.warning(
+                        "Failed to parse a Discord message: %s", type(e).__name__
+                    )
+                    continue
+                messages.setdefault((channel_id, message["id"]), message)
+                for part in message_parts(item):
+                    for attachment in dicts(part.get("attachments")):
+                        key = (channel_id, message["id"], str(attachment.get("id")))
+                        attachments.setdefault(key, attachment)
+                        # Another export of the chat may have the file
+                        path = exports.find_attachment(attachment)
+                        if path:
+                            paths.setdefault(key, path)
+
+        self.stats["total_channels"] += len(conversations)
+        self.stats["total_messages"] += len(messages)
+        self.stats["messages_with_attachments"] += len({k[:2] for k in attachments})
+        self.stats["total_attachments"] += len(attachments)
+
+        tasks: Dict[Tuple[str, str, str], CopyTask] = {}
+        for key, attachment in attachments.items():
+            name = attachment_name(attachment)
+            path = paths.get(key)
+            if not is_media_file(name):
+                self.stats["downloads_skipped"] += 1
+            elif self.banned_filter.is_banned(Path(name)):
+                self.stats["banned_files_skipped"] += 1
+            elif path:
+                unique_name = self.generate_unique_filename(name, key[1])
+                tasks[key] = CopyTask(path, unique_name)
+                self.local_attachments.add(key[2])
+            elif is_link(attachment):
+                self.stats["links_skipped"] += 1
+            else:
+                self.stats["files_missing"] += 1
+                self.failure_tracker.add_orphaned_metadata(
+                    {"channel_id": key[0], "message_id": key[1], "filename": name},
+                    reason="Attachment file not found in filesystem",
+                )
+
+        results = self.hash_with_dedup(list(tasks.values()))
+        for key, task in tasks.items():
+            result = results[task.source_path]
+            source_paths = messages[key[:2]]["source_paths"]
+            source_paths[result.dest_filename] = str(result.primary_source)
+        unique = len({result.dest_filename for result in results.values()})
+        self.stats["unique_files"] += unique
+        self.stats["duplicate_files"] += len(tasks) - unique
+
+        for (channel_id, _), message in messages.items():
+            if message["source_paths"]:
+                message["media_files"] = list(message["source_paths"])
+                conversations[channel_id]["messages"].append(message)
+        for conversation in conversations.values():
+            conversation["message_count"] = len(conversation["messages"])
+
+        links = self.stats["links_skipped"]
+        if links:
+            log.logger.warning(
+                "Skipped %d photos, videos or audio files that are only links. Export "
+                'these chats again with "Download assets" turned on to get them.',
+                links,
+            )
+        return {id: c for id, c in conversations.items() if c["messages"]}
+
+    @staticmethod
+    def _describe_channel(data: Dict[str, Any], exports: ChatExports) -> Dict[str, Any]:
+        """Describe a channel in the way that a data package does."""
+        channel = data["channel"]
+        name = channel.get("name")
+        guild_name = None
+        if channel.get("type") == DIRECT:
+            conv_type = "dm"
+            # Without a message of theirs, only the display name is known
+            partner = exports.partners.get(str(channel["id"]))
+            title = f"Direct Message with {partner['name'] if partner else name}"
+        elif channel.get("type") == DIRECT_GROUP:
+            conv_type = "group_dm"
+            title = name or "Group DM"
+        else:
+            conv_type = "server"
+            guild_name = (data.get("guild") or {}).get("name")
+            title = name or "unknown"
+            if guild_name:
+                title = f"{title} in {guild_name}"
+        return {
+            "type": conv_type,
+            "title": title,
+            "guild_name": guild_name,
+            "messages": [],
+        }
+
+    @staticmethod
+    def _parse_chat_message(
+        item: Dict[str, Any], exports: ChatExports
+    ) -> Dict[str, Any]:
+        """Describe a message in the way that metadata.json has it, without its files."""
+        author = item["author"]
+        is_owner = exports.identify(author) == exports.owner
+        texts = [part.get("content") for part in message_parts(item)]
+        return {
+            "id": str(item["id"]),
+            "sender": "me" if is_owner else str(author["name"]),
+            "timestamp": normalize_timestamp(item.get("timestamp")) or "",
+            "content": "\n".join(text for text in texts if text),
+            "media_files": [],
+            "source_paths": {},
+        }
+
     def get_content_key(self) -> str:
         """Return the content key for Discord metadata."""
         return "conversations"
@@ -830,6 +998,8 @@ class DiscordPreprocessor(PreprocessorBase):
             "Downloads OK": self.stats["downloads_successful"],
             "Downloads failed": self.stats["downloads_failed"],
             "Skipped (non-media)": self.stats["downloads_skipped"],
+            "Skipped (only links)": self.stats["links_skipped"],
+            "Missing files": self.stats["files_missing"],
             "Unique files": self.stats["unique_files"],
             "Duplicates avoided": self.stats["duplicate_files"],
             "Banned skipped": self.stats["banned_files_skipped"],
@@ -843,6 +1013,41 @@ class DiscordPreprocessor(PreprocessorBase):
 
         Returns:
             True if processing succeeded, False otherwise
+        """
+        # First, as files that are there already don't have to be downloaded
+        conversations: Dict[str, Any] = {}
+        if find_files(self.export_path):
+            log.logger.info("Reading the files of DiscordChatExporter...")
+            conversations = self.read_chat_exports()
+
+        if self.index_file.exists():
+            for channel_id, found in self.read_data_package().items():
+                known = conversations.setdefault(channel_id, found)
+                if known is not found:
+                    known["messages"].extend(found["messages"])
+                    known["message_count"] = len(known["messages"])
+
+        # Save metadata
+        self.save_metadata(
+            conversations,
+            extra_export_info={
+                "total_channels": self.stats["total_channels"],
+                "total_attachments": self.stats["total_attachments"],
+                "downloads_successful": self.stats["downloads_successful"],
+                "downloads_failed": self.stats["downloads_failed"],
+                "links_skipped": self.stats["links_skipped"],
+                "unique_files": self.stats["unique_files"],
+                "duplicate_files": self.stats["duplicate_files"],
+            },
+        )
+
+        return True
+
+    def read_data_package(self) -> Dict[str, Any]:
+        """Read a data package from Discord, and download its attachments.
+
+        Returns:
+            The conversations that have files, in the form of metadata.json
         """
         # Load indexes
         self.load_channel_index()
@@ -861,21 +1066,4 @@ class DiscordPreprocessor(PreprocessorBase):
         message_files = self.download_all_attachments(download_tasks)
 
         # Update conversations with downloaded filenames
-        conversations = self.update_conversations_with_downloads(
-            conversations, message_files
-        )
-
-        # Save metadata
-        self.save_metadata(
-            conversations,
-            extra_export_info={
-                "total_channels": self.stats["total_channels"],
-                "total_attachments": self.stats["total_attachments"],
-                "downloads_successful": self.stats["downloads_successful"],
-                "downloads_failed": self.stats["downloads_failed"],
-                "unique_files": self.stats["unique_files"],
-                "duplicate_files": self.stats["duplicate_files"],
-            },
-        )
-
-        return True
+        return self.update_conversations_with_downloads(conversations, message_files)

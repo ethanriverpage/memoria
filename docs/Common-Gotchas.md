@@ -147,7 +147,7 @@ snapchat-username-20251122/
 
 **The reason**: This is a limitation of Discord's export system, not Memoria. Discord only provides data about your own activity.
 
-**What to do**: Understand that you'll only get media from messages you sent. If you need media from messages others sent, you'll need to request exports from those users or use other methods to save those files. To read whole chats in the web interface, see [Both Sides of a Chat](Discord-Export#both-sides-of-a-chat).
+**What to do**: Understand that you'll only get media from messages you sent. If you need media from messages others sent, you'll need to request exports from those users, or save whole chats as described in [Both Sides of a Chat](Discord-Export#both-sides-of-a-chat).
 
 ## Discord Attachment URLs May Expire
 

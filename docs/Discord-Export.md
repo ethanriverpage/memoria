@@ -15,9 +15,9 @@ This guide covers processing Discord data exports, including downloading attachm
 
 ## Overview
 
-Memoria can process Discord data exports obtained via Discord's "Request My Data" feature. The processor:
+Memoria can process Discord data exports obtained via Discord's "Request My Data" feature, and [whole chats from DiscordChatExporter](#both-sides-of-a-chat). The processor:
 
-- Downloads media attachments from Discord CDN URLs
+- Downloads media attachments from Discord CDN URLs, or takes the files that DiscordChatExporter downloaded
 - Extracts message context (channel, server, timestamp)
 - Embeds metadata directly into files
 - Organizes by channel and conversation type
@@ -28,7 +28,7 @@ Memoria can process Discord data exports obtained via Discord's "Request My Data
 
 > **Sent Messages Only:**
 >
-> Discord exports only include messages **sent by you**. Received messages from other users are NOT included in the export. This is a limitation of Discord's export system, not Memoria.
+> Discord exports only include messages **sent by you**. Received messages from other users are NOT included in the export. This is a limitation of Discord's export system, not Memoria. For photos that others sent, see [Both Sides of a Chat](#both-sides-of-a-chat).
 
 > **Attachment URLs May Expire:**
 >
@@ -85,13 +85,13 @@ discord-johndoe-20251215/
 
 ## Both Sides of a Chat
 
-[The web interface](Web-Runs#what-the-viewer-shows) also reads the JSON files of [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter), a separate tool that saves whole chats, with what others wrote.
+Memoria also reads the JSON files of [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter), a separate tool that saves whole chats, with what others wrote and sent. [The web interface](Web-Runs#what-the-viewer-shows) shows the messages, and `memoria.py` and runs process the photos, videos and audio files.
 
 > **This can cost you your account:**
 >
 > Discord [forbids](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots) using the tool with the token of your own account, and can close accounts for it. A bot is allowed, but can only read servers that it was added to, not your direct messages. The token gives full access to your account, so never share it. Memoria doesn't need it.
 
-1. Export the chats with **JSON** as the format. Turn on **Download assets** (`--media`) to get photos and other files too. Otherwise there are only links, and attachments are shown as missing.
+1. Export the chats with **JSON** as the format. Turn on **Download assets** (`--media`) to get photos and other files too. Otherwise there are only links. The web interface shows these attachments as missing, and processing skips them.
 2. Put everything into one folder, including the folders with a name that ends in `_Files`:
 
 ```
@@ -102,13 +102,22 @@ discord-username-YYYYMMDD/
 ```
 
 3. Use your Discord username (not display name) in the name of the folder. The files don't say whose they are, so this is how your own messages are recognized.
-4. Add the export on the site.
+4. Add the export on the site, or process the folder [like any other](#processing-your-export).
+
+In the web interface:
 
 - Chats in several parts, and later exports of the same chat, are put together. Nothing is added twice.
 - It works with a data package from Discord as well. Photos that the package only had links to are shown once an export has the files. Messages that are already there keep the text of the package.
 - Reactions are shown at the time of the message, as the files don't have their own.
 - What a message replies to isn't shown.
-- Only the web interface reads these files. `memoria.py` and runs, which send photos to Immich, need the data package.
+
+When processing:
+
+- The description has the username of who sent a file, or "me" if it was you.
+- Links are never opened. The log says how many attachments were skipped because they are only links.
+- The folder can have a data package from Discord as well. Attachments that DiscordChatExporter downloaded are not downloaded again.
+- Photos that a data package had already are recognized by their content, also in a later run, so Immich doesn't get them twice. A message that mentions somebody can be in the description twice, as only DiscordChatExporter writes the name.
+- Stickers, emoji, profile pictures and previews of links are left out.
 
 ---
 
@@ -210,22 +219,26 @@ Memoria embeds comprehensive metadata into all processed Discord files.
 
 ```
 Source: Discord/johndoe
-  - johndoe in "general in ServerName": "Check this out!"
+  - me in "#general in ServerName": "Check this out!"
 ```
 
 **Direct Message:**
 
 ```
 Source: Discord/johndoe
-  - johndoe in "Direct Message with friend#1234": "Here's the photo"
+  - me in "DM with friend": "Here's the photo"
 ```
 
 **Group DM:**
 
 ```
 Source: Discord/johndoe
-  - johndoe in "Group DM": "Shared with the group"
+  - me in "Group DM": "Shared with the group"
 ```
+
+Your messages have `me` as their sender, and those from others their username. Only [DiscordChatExporter](#both-sides-of-a-chat) exports messages from others.
+
+Files from before this was added have no sender. If you upload them, or another copy, memoria adds `me` to the captions in Immich. This works with the processed files, so you don't need the original export or links that still work. The files themselves aren't changed.
 
 ---
 
@@ -292,6 +305,8 @@ Verify your export structure:
 - `Messages/index.json` must be present
 - At least one `Messages/c{channel_id}/` folder with `messages.json` must exist
 
+Or, with DiscordChatExporter, its JSON files must be directly in the folder. HTML, TXT and CSV files can't be read.
+
 ### "No media files found to process"
 
 Possible causes:
@@ -299,6 +314,7 @@ Possible causes:
 - All attachment URLs expired (download export promptly)
 - No messages with attachments in your export
 - All attachments were non-media files (skipped)
+- The files of DiscordChatExporter only have links. Export the chats again with **Download assets**
 
 Check the preprocessing log for details.
 

@@ -17,6 +17,7 @@ from viewer.api.routes import captions, runs
 from viewer.captions import status as states
 from viewer.captions.jobs import CaptionJobs
 from viewer.db import get_connection
+from viewer.immich import ImmichSettings
 from viewer.runs.manager import RunError
 from viewer.site import create_site
 
@@ -230,6 +231,19 @@ def test_immich_not_configured(client, jobs, monkeypatch):
     assert client.get(URL).json()["immich_configured"] is False
     response = client.post(URL, json={"action": "preview"})
     assert code(response) == "IMMICH_NOT_CONFIGURED"
+
+
+def test_with_the_settings_of_the_page(
+    setup, client, jobs, tmp_path, monkeypatch  # noqa: F811
+):
+    monkeypatch.delenv("IMMICH_INSTANCE_URL")
+    monkeypatch.delenv("IMMICH_API_KEY")
+    ImmichSettings(setup.data, tmp_path / ".env").connect(setup.immich.url, KEY)
+    assert client.get(URL).json()["immich_configured"] is True
+    setup.contact("Jordan Blake", ("imessage", "phone", PHONE))
+    photo = setup.photo(ORIGINAL)
+    assert do(client, jobs, "apply")["state"] == "finished"
+    assert caption(photo) == renamed("Jordan Blake")
 
 
 def test_not_during_an_import(setup, client, jobs):  # noqa: F811

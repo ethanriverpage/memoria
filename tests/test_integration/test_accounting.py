@@ -360,3 +360,51 @@ class TestInProcess:
         (report,) = reports(tmp_path / "out").values()
         (failure,) = report["export_failures"]
         assert failure["context"] == {"folder": "locked"}
+
+
+def test_pictures_of_discord_chat_exporter_that_nobody_sent(tmp_path):
+    """It saves avatars and so on next to the photos. Only photos can be lost."""
+    export = tmp_path / "in/discord-alexrivera-20261229"
+    files = export / "chat.json_Files"
+    names = ("sent", "again", "lost", "avatar", "server", "emoji", "sticker", "preview")
+    for color, name in enumerate(names, 1):
+        picture(files / f"{name}.png", color)
+    shutil.copy(files / "avatar.png", files / "avatar-of-another-chat.png")
+
+    def path(name):
+        return f"chat.json_Files/{name}.png"
+
+    person = {"id": "5", "name": "blake", "avatarUrl": path("avatar")}
+    emoji = {"name": "x", "imageUrl": path("emoji")}
+
+    def message(id, **fields):
+        sent = {"id": id, "timestamp": "2024-03-01T20:30:00+00:00", "content": "SECRET"}
+        return {**sent, "author": person, "attachments": [], **fields}
+
+    def attachment(id, name):
+        return {"id": id, "url": path(name), "fileName": f"{name}.png"}
+
+    messages = [
+        message("1", attachments=[attachment("1", "sent"), attachment("2", "again")]),
+        # Somebody sent a picture that is also their avatar
+        message("2", attachments=[attachment("3", "avatar-of-another-chat")]),
+        message("3", stickers=[{"id": "1", "sourceUrl": path("sticker")}]),
+        message("4", embeds=[{"thumbnail": {"url": path("preview")}}]),
+        message("5", reactions=[{"emoji": emoji, "count": 1, "users": [person]}]),
+        # It can't be used, so its photo is lost
+        {"id": "6", "attachments": [attachment("4", "lost")]},
+    ]
+    data = {
+        "guild": {"id": "0", "name": "Direct Messages", "iconUrl": path("server")},
+        "channel": {"id": "1", "type": "DirectTextChat", "name": "Blake"},
+        "messages": messages,
+        "messageCount": len(messages),
+    }
+    (export / "chat.json").write_text(json.dumps(data, indent=2))
+
+    code, events, _, output = run(tmp_path, str(export))
+    assert code == 0, output[-3000:]
+    assert entries(tmp_path / "out") == {"lost.png": UNACCOUNTED}
+    (check,) = checked(events)
+    assert (check["status"], check["unaccounted"]) == ("complete", 1)
+    assert check["left_out"] == {"emoji": 2, "link_preview": 1, "profile_picture": 2}

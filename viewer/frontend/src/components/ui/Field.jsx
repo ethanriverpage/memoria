@@ -87,7 +87,7 @@ export function SegmentedControl({ options, value, onChange, label }) {
  */
 export function TabBar({ options, value, onChange, label }) {
   return (
-    <nav className={styles.segments} aria-label={label}>
+    <nav className={styles.segments} aria-label={label} data-many={options.length > 4 || undefined}>
       {options.map((option) => (
         <button
           key={option.value}

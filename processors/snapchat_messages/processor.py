@@ -210,35 +210,15 @@ class SnapchatMessagesProcessor(ProcessorBase):
         threads = kwargs.get("threads", 4)
 
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
-            """Extract metadata from preprocessed entry.
-
-            Handles both single-occurrence entries (top-level fields) and
-            duplicate entries (fields nested in messages array).
-            """
+            """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-
-            # For duplicate entries, metadata is in the messages array
-            if "messages" in entry and isinstance(entry["messages"], list):
-                # Use first message for context (primary occurrence)
-                first_msg = entry["messages"][0] if entry["messages"] else {}
-                if "sender" in first_msg:
-                    result["sender"] = first_msg["sender"]
-                if "conversation_title" in first_msg:
-                    result["conversation"] = first_msg["conversation_title"]
-                # Use primary_created for timestamp (already merged)
-                if "primary_created" in entry:
-                    result["timestamp"] = entry["primary_created"]
-                elif "created" in first_msg:
-                    result["timestamp"] = first_msg["created"]
-            else:
-                # Single occurrence - fields at top level
-                if "sender" in entry:
-                    result["sender"] = entry["sender"]
-                if "conversation_title" in entry:
-                    result["conversation"] = entry["conversation_title"]
-                if "created" in entry:
-                    result["timestamp"] = entry["created"]
-
+            if "sender" in entry:
+                result["sender"] = entry["sender"]
+            if "message" in entry:
+                result["conversation"] = _conversation_label(entry["message"])
+                result["content"] = entry["message"].get("content") or ""
+            if "timestamp" in entry:
+                result["timestamp"] = entry["timestamp"]
             return result
 
         catalog_iter = SnapchatMessagesProcessor.catalog_from_preprocessed_if_available(
@@ -294,6 +274,16 @@ class SnapchatMessagesProcessor(ProcessorBase):
         )
 
 
+def _conversation_label(message: Dict[str, Any]) -> str:
+    """Return how the conversation of a message is named, or "" if it isn't known."""
+    conversation_id = message.get("conversation_id")
+    if not conversation_id:
+        return ""
+    if message.get("conversation_type") == "dm":
+        return f"DM with {conversation_id}"
+    return message.get("conversation_title", "Unknown Group")
+
+
 def _build_description(message: dict, export_username: str) -> str:
     """Build the description string for a Snapchat message using unified format."""
     is_merged = "messages" in message and isinstance(message["messages"], list)
@@ -310,22 +300,16 @@ def _build_description(message: dict, export_username: str) -> str:
     if is_merged:
         # Merged message - list all conversations in unified format
         for msg in message["messages"]:
-            conv_type = msg.get("conversation_type")
             conv_id = msg.get("conversation_id")
             sender = msg.get("sender", "unknown")
             content = msg.get("content", "")
 
             if conv_id:
-                if conv_type == "dm":
-                    conv_name = f"DM with {conv_id}"
-                else:
-                    conv_name = msg.get("conversation_title", "Unknown Group")
-
                 # Use unified message context format
                 msg_entry = SourceEntry(
                     processor=PLATFORM_SNAPCHAT,
                     sender=sender,
-                    conversation=conv_name,
+                    conversation=_conversation_label(msg),
                     content=content,
                 )
                 msg_line = format_message_line(msg_entry)
@@ -343,11 +327,6 @@ def _build_description(message: dict, export_username: str) -> str:
             return build_description(source_entry)
         else:
             # Normal message with unified format
-            if conv_type == "dm":
-                conv_name = f"DM with {conv_id}"
-            else:
-                conv_name = message.get("conversation_title", "Unknown Group")
-
             sender = message.get("sender", "unknown")
             content = message.get("content", "")
 
@@ -355,7 +334,7 @@ def _build_description(message: dict, export_username: str) -> str:
             msg_entry = SourceEntry(
                 processor=PLATFORM_SNAPCHAT,
                 sender=sender,
-                conversation=conv_name,
+                conversation=_conversation_label(message),
                 content=content,
             )
             msg_line = format_message_line(msg_entry)

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
 from common.detection import resolve_username, detect_from_dirname, DetectionResult
-from common.files.scanner import iter_media_files
+from common.files.scanner import iter_media_files, list_matching
 from common.output.logging import get_processor_logger
 from common.output.progress import PHASE_PREPROCESS
 from common.output.summary import print_preprocessing_stats
@@ -612,7 +612,7 @@ class InstagramPreprocessor(PreprocessorBase):
         """List the names of the HTML files with posts, and the type of each."""
         # Large accounts are split into numbered pages (posts_1.html, posts_2.html)
         html_files: List[Tuple[str, str]] = []
-        for html_path in sorted(self.html_dir.glob("*.html")):
+        for html_path in list_matching(self.html_dir, "*.html"):
             stem = html_path.stem
             for basename, media_type in self.MEDIA_TYPES.items():
                 name = re.sub(r"_\d+$", "", basename)

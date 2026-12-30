@@ -138,6 +138,10 @@ function App() {
     ? { ...option, count: issueCount, countLabel: `${issueCount} not reviewed` } : option));
 
   const activeTab = route.active;
+  // Runs can end while another tab is open, or on the command line
+  useEffect(() => {
+    if (activeTab === 'issues') refreshIssues();
+  }, [activeTab, refreshIssues]);
 
   const changeRoute = useCallback((active, tab, changes) => {
     const next = { ...routeRef.current, active, [tab]: { ...routeRef.current[tab], ...changes } };

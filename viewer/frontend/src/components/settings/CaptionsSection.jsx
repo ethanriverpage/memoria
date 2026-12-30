@@ -160,7 +160,7 @@ function CaptionsSection({ captions }) {
   if (!status.immich_configured) {
     return (
       <EmptyState icon="alert" title="Immich isn't set up">
-        Set IMMICH_INSTANCE_URL and IMMICH_API_KEY, then restart the site.
+        Connect it under General.
       </EmptyState>
     );
   }

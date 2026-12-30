@@ -145,19 +145,19 @@
   }
 
   /* Six tabs have to fit on a phone */
-  nav.segments {
+  .segments[data-many] {
     gap: 0;
     max-width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
   }
 
-  nav .segment {
+  [data-many] .segment {
     padding-inline: 5px;
     font-size: var(--text-xs);
   }
 
-  nav .count {
+  [data-many] .count {
     margin-left: 3px;
     font-size: 0.625rem;
   }

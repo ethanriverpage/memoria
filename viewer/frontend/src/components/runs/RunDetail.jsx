@@ -6,7 +6,8 @@ import { useRun } from '../../hooks/useRuns';
 import { formatDateAndTime } from '../../utils/dateFormat';
 import { formatElapsed, plural } from '../../utils/format';
 import {
-  announceCheck, canUploadAgain, countLost, describeActivity, describeCounts, describeMessages, describeOutcome,
+  announceCheck, announceCopies, canUploadAgain, countLost, describeActivity, describeCounts,
+  describeMessages, describeOutcome,
   describeStatus, describeTask, explainOutcome, getRunName, groupProblems, isActive, isContactsRun,
   isUploadProblem,
 } from '../../utils/runs';
@@ -19,6 +20,7 @@ import ProgressCard from '../ui/ProgressCard';
 import { ErrorState, ListSkeleton } from '../ui/StateView';
 import ArchiveCheck from './ArchiveCheck';
 import CancelRunDialog from './CancelRunDialog';
+import CopiesCleanup from './CopiesCleanup';
 import FilesDialog from './FilesDialog';
 import OverlayMatching from './OverlayMatching';
 import { StatusIcon } from './RunStatus';
@@ -27,7 +29,7 @@ import styles from '../../styles/Runs.module.css';
 
 function describeWait(run) {
   if (run.runs_ahead) return `Starts after ${plural(run.runs_ahead, 'other run')}`;
-  return run.waits_for_check ? 'Starts after an archive check' : 'Starts in a moment';
+  return run.waits_for_check ? 'Starts after a check of Immich' : 'Starts in a moment';
 }
 
 /** The step a run is at, with a button to cancel it. */
@@ -232,6 +234,7 @@ function ProblemGroup({ run }) {
 /** Why overlays can't be matched now, if so. */
 function getMatchingBlock(run) {
   if (run.later_upload && isActive(run.later_upload)) return 'Available after the upload';
+  if (run.is_cleaning_up) return 'Available after the copies in Immich';
   return run.is_checking ? 'Available after the archive check' : undefined;
 }
 
@@ -247,6 +250,7 @@ function FactsGroup({ run }) {
     <Group title="Details">
       {run.exports.length > 1 && <Row label="Exports" detail={run.exports.join(', ')} />}
       <Row label="Task" value={describeTask(run)} />
+      {run.from_command_line && <Row label="Started from" value="Command line" />}
       {run.upload_of && run.upload_of !== run.id && (
         <Row label="Uploads the output of" value={<RunLink id={run.upload_of}>The original run</RunLink>} />
       )}
@@ -318,7 +322,7 @@ function RunDetail({
     }
   }, [phase]);
 
-  const state = run && `${run.state} ${run.messages?.state} ${run.cancelling} ${run.check?.id} ${run.is_checking}`;
+  const state = run && `${run.state} ${run.messages?.state} ${run.cancelling} ${run.check?.id} ${run.is_checking} ${run.is_cleaning_up}`;
   const stateRef = useRef(null);
   useEffect(() => {
     if (stateRef.current && stateRef.current !== state) onChange();
@@ -383,6 +387,7 @@ function RunDetail({
           <Notice tone="error">The server isn&apos;t responding. Trying again.</Notice>
         )}
         {!active && <ArchiveCheck run={run} refresh={refresh} />}
+        {!active && <CopiesCleanup run={run} refresh={refresh} />}
         {!active && (
           <OverlayMatching
             id={run.id}
@@ -429,6 +434,9 @@ function RunDetail({
       </p>
       <p className={styles.srOnly} role="status">
         {run && !isActive(run) && announceCheck(run.check)}
+      </p>
+      <p className={styles.srOnly} role="status">
+        {run && !isActive(run) && announceCopies(run.copies)}
       </p>
     </div>
   );
