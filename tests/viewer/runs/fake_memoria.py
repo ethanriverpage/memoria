@@ -87,8 +87,48 @@ def check_uploaded(args) -> int:
     return int(failed)
 
 
+def find_copies(args) -> int:
+    """The file "copies-mode" in the output says what to do, or how many there are."""
+    assert not {"-o", "-v", "--skip-upload", "--skip-uploaded", "--check-names"} & set(args)
+    output = Path(args[1])
+    mode = output / "copies-mode"
+    mode = mode.read_text() if mode.exists() else "3"
+    events = JsonlEvents(args[args.index("--events-file") + 1], os.environ["MEMORIA_RUN_ID"])
+    events.emit("run_started", mode="find_copies", exports=[], upload=False)
+    if mode == "crash":
+        os._exit(1)
+    who = {"export": None, "processor": None}
+    try:
+        while mode == "slow" and not (output / "continue").exists():
+            events.emit("progress", **who, step="Upload", action="Looking", done=1, total=3)
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        events.emit("run_finished", status="interrupted", reason=None)
+        return 130
+    if mode in ("trash_off", "immich_unavailable"):
+        events.emit("run_finished", status="failed", reason=mode)
+        return 1
+    extra = int(mode) if mode.isdigit() else 3
+    expected = None
+    if "--move-to-trash" in args:
+        expected = int(args[args.index("--move-to-trash") + 1])
+    changed = expected is not None and expected != extra
+    moved = 0 if expected is None or changed else extra - (mode == "partly")
+    left = {"other_time": 2, "live_photo": 0, "marked": 1, "other_details": 0, "not_ready": 0}
+    events.emit("copies_found", files=9, in_immich=8, extra=extra, moved=moved, left=left)
+    failed = changed or (expected is not None and moved < extra)
+    events.emit(
+        "run_finished",
+        status="failed" if failed else "succeeded",
+        reason="copies_changed" if changed else None,
+    )
+    return int(failed)
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args[0] == "--find-copies":
+        return find_copies(args)
     if args[0] == "--check-uploaded":
         return check_uploaded(args)
     if args[0] == "--upload-only":

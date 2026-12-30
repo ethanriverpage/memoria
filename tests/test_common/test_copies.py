@@ -175,8 +175,13 @@ def test_copy_stays_if_something_fails(immich, clean, uploaded, asked):
 
 def test_never_without_a_trash(immich, clean, uploaded):
     immich.trash = False
-    assert clean(1).reason == "immich_unavailable"
+    assert clean(1).reason == "trash_off"
     assert trashed(immich) == [] and immich.count("DELETE", "/assets") == 0
+
+
+def test_refused_key(immich, clean, uploaded):
+    immich.fail = lambda method, path: 403
+    assert clean().reason == "immich_auth_failed"
 
 
 class TestUpload:

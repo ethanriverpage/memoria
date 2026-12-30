@@ -224,7 +224,7 @@ The path can also be a folder with several outputs, or one of their subfolders. 
 ./memoria.py --find-copies /path/to/processed/output --move-to-trash 120
 ```
 
-If it finds another number by then, it moves nothing.
+If it finds another number by then, it moves nothing. The [web interface](Web-Runs#cleaning-up-copies) can do the same for the output of a run.
 
 A copy is only moved if it shows [exactly the same](#how-files-are-recognized) and is from the same minute. The one that stays is the one with a place, camera details or the more exact time. Before the others are moved, it gets their albums, tags, captions and seconds, and memoria checks that Immich saved them.
 

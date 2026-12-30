@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
+from viewer.runs import store as states
 from viewer.runs.manager import OLDER_OUTPUT, RunError, RunManager, RunsOff
 
 router = APIRouter(prefix="/api/runs")
@@ -74,6 +75,14 @@ class MatchOverlaysRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     overlays: List[Optional[Annotated[StrictInt, Field(ge=0)]]] = Field(max_length=1000)
+
+
+class MoveCopiesRequest(BaseModel):
+    """The number of copies that the user confirmed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected: Annotated[StrictInt, Field(ge=1, le=2**31)]
 
 
 @router.get("/status")
@@ -159,6 +168,29 @@ def start_check(run_id: RunId, manager: Manager) -> Dict[str, Any]:
 def cancel_check(run_id: RunId, manager: Manager) -> Dict[str, Any]:
     """Cancel the check of the output of a run."""
     return manager.cancel_check(run_id)
+
+
+@router.post("/{run_id}/copies", status_code=201)
+def find_copies(run_id: RunId, manager: Manager) -> Dict[str, Any]:
+    """Look for extra copies of the output of a run in Immich. Changes nothing there."""
+    return manager.clean_up_copies(run_id)
+
+
+@router.post("/{run_id}/copies/move", status_code=201)
+def move_copies(
+    run_id: RunId, body: MoveCopiesRequest, manager: Manager
+) -> Dict[str, Any]:
+    """Move the copies that were found to the trash of Immich.
+
+    Nothing is moved if there is another number of them by now.
+    """
+    return manager.clean_up_copies(run_id, body.expected)
+
+
+@router.post("/{run_id}/copies/cancel")
+def cancel_copies(run_id: RunId, manager: Manager) -> Dict[str, Any]:
+    """Stop looking for copies or moving them. Those that were moved stay moved."""
+    return manager.cancel_check(run_id, states.COPIES)
 
 
 @router.get("/{run_id}/events")

@@ -85,6 +85,7 @@ class RunProgress:
         self.uploads: List[Dict[str, Any]] = []
         self.warnings: List[Dict[str, Any]] = []
         self.checked: Optional[Dict[str, Any]] = None  # The result of a check
+        self.copies: Optional[Dict[str, Any]] = None  # The copies that were found
 
     def follow(self, path: Path, run_id: str) -> None:
         """Take in the events that were added since the last time."""
@@ -155,6 +156,8 @@ class RunProgress:
             self.warnings.append({k: event[k] for k in fields if k in event})
         elif kind == "output_checked":
             self.checked = event
+        elif kind == "copies_found":
+            self.copies = event
         elif kind == "run_finished":
             self.finished = event
             self.close()

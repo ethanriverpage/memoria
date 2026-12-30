@@ -144,6 +144,17 @@ It does the same as [`--check-uploaded`](Immich-Upload#checking-that-everything-
 
 `check` in a run is the newest check of its output, or `null`. Its `state` is `queued`, `running`, `finished`, `failed`, `cancelled` or `interrupted`. Only a `finished` one has a `status`: `complete`, `missing` or `unchecked`. `counts` and `reason` are those of [`output_checked`](Run-Events). `counts` is `null` if nothing is known about any file. `earlier_check` is the newest one with counts, if that is another one. `can_check` is `available`, `output_missing`, or `null` if nothing was uploaded.
 
+## Cleaning up copies
+
+**Look for copies** in a run that uploaded something does the same as [`--find-copies`](Immich-Upload#clean-up-copies) for its output: it counts the extra copies that Immich has of the same photos and videos, and changes nothing. The page shows how many can be moved, and how many stay for each reason.
+
+- **Move to trash** asks first, with the number. If there is another number by the time it starts, nothing is moved, and you can confirm the new one.
+- It compares the files of one output only. For copies across several outputs, use the command line with the folder that has all of them.
+- It waits and goes on like an archive check, and is never at the same time as one. If you cancel it while it moves copies, those that were moved stay in the trash.
+- It needs the output, a trash in Immich, and a key that may delete assets.
+
+`copies` in a run is the newest search or move, or `null`. `state`, `reason` and `current` are like those of `check`, and `counts` is from [`copies_found`](Run-Events). `expected` is the number that was confirmed, or `null` for a search. `movable` is the number that can be moved now, which is 0 after a move until you look again. `is_cleaning_up` says whether one is waiting or under way.
+
 ## Matching Snapchat overlays
 
 If a Snapchat message has several videos or overlays, memoria [can't tell which belong together](Snapchat-Export#ambiguous-overlay-matching). The run then has **Match Snapchat overlays**. Choose the overlay of each video, or None, and it is shown on the video right away. Several videos can have the same overlay, such as two copies of one video. **Skip** leaves a message for later.
@@ -151,7 +162,7 @@ If a Snapchat message has several videos or overlays, memoria [can't tell which 
 - Saving goes on in the background while you look at the next message. If you close the page meanwhile, it is finished all the same.
 - The video with its overlay replaces the one without in the output. If you choose None for all of them, only the copies in `issues/needs_matching` are deleted. Your export is never changed.
 - If the run uploaded its files, the new videos are uploaded too. This starts about a minute after the last one was saved, as a run of its own that has nothing but these videos. The ones without overlay stay in Immich, so delete them there if you don't want both.
-- It isn't possible while the output is being uploaded or checked.
+- It isn't possible while the output is being uploaded or checked, or its copies are cleaned up.
 - It works for output of earlier versions as well.
 - Overlays that are completely transparent are left out, as there is nothing to add. If a message has no others, you aren't asked about it.
 - For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is above the list of exports. Don't upload or process that output at the same time, as the site can't know about it. If Immich is configured, the new videos are uploaded, and nothing else from that folder.
@@ -188,6 +199,9 @@ All of it needs the login, unless the site runs with `--no-login`. Names of file
 | `POST /api/runs/{id}/upload-again` | Adds a run that uploads the output of this one again |
 | `POST /api/runs/{id}/check` | Checks whether the output is in Immich. Returns the run |
 | `POST /api/runs/{id}/check/cancel` | Cancels that check. Returns the run |
+| `POST /api/runs/{id}/copies` | Looks for extra copies of the output in Immich. Returns the run |
+| `POST /api/runs/{id}/copies/move` | Moves them to the trash of Immich: `{"expected": 120}` has the number that was found. Returns the run |
+| `POST /api/runs/{id}/copies/cancel` | Cancels either of these. Returns the run |
 | `GET /api/runs/{id}/events?since=&limit=` | [Events](Run-Events) after a position. Continue with `next` until `finished` |
 | `GET /api/runs/{id}/problems` | Number of problems for each reason |
 | `GET /api/runs/{id}/problems/files?reason=&limit=&offset=` | Names of the files with one of these reasons. `unnamed` is the number of files whose name isn't known |

@@ -97,7 +97,7 @@ export function useRunHistory(watching) {
 }
 
 /**
- * A run with its progress, up to date until it and the check of its output are over.
+ * A run with its progress, up to date until it and the checks of its output are over.
  *
  * @returns {{run: Object, error: string, connectionLost: boolean, refresh: function}}
  *   `error` is set if it could not be loaded at all

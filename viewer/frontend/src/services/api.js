@@ -733,6 +733,31 @@ export async function cancelCheck(id) {
   ));
 }
 
+/** Look for extra copies of the output of a run in Immich. Returns the run. */
+export async function findCopies(id) {
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/copies`, { method: 'POST' }
+  ));
+}
+
+/**
+ * Move the copies that were found to the trash of Immich. Returns the run.
+ * @param {number} expected - What the user confirmed. Nothing is moved if it is another number.
+ */
+export async function moveCopies(id, expected) {
+  return handleResponse(await fetch(`${API_BASE_URL}/runs/${encodeURIComponent(id)}/copies/move`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected }),
+  }));
+}
+
+export async function cancelCopies(id) {
+  return handleResponse(await fetch(
+    `${API_BASE_URL}/runs/${encodeURIComponent(id)}/copies/cancel`, { method: 'POST' }
+  ));
+}
+
 export async function cancelRun(id) {
   return handleResponse(await fetch(
     `${API_BASE_URL}/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }
