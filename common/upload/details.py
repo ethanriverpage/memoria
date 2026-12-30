@@ -30,6 +30,12 @@ _ANY_MESSAGE = re.compile(
     r'(?P<start>\s*- |\+(?:(?P<path>(?:Google|Discord|\.)/[^:"]*)(?:: |$))?)'
     r'(?P<sender>[^"(]*?)(?P<rest> ?(?:in ".*|\(\d{4}-\d\d-\d\d\))?)$'
 )
+# A message that was combined from another source, such as "+iMessage/mac: Ann in ...".
+# Older descriptions lacked everything after the sender, and sometimes the sender too
+_COMBINED = re.compile(r'\+(?P<path>[^:"]+): (?P<sender>[^"]*?) ?\bin "')
+_WITHOUT_CHAT = re.compile(
+    r'\+(?P<path>[^:"]+?)(?:: (?P<sender>[^"]*?))??(?::? \(\d{4}-\d\d-\d\d\))?$'
+)
 _Block = Tuple[str, List[str]]  # A source, and what is known from it
 
 
@@ -121,13 +127,15 @@ def merge_descriptions(current: str, others: Iterable[str]) -> str:
 
     Returns:
         The current text, followed by the messages and sources that it lacks. Senders
-        that it lacks are filled in. It stays as it is if memoria didn't write it.
+        and conversations that it lacks are filled in. It stays as it is if memoria
+        didn't write it.
     """
     if not can_merge(current):
         return current
     blocks = _split(current)
     for other in others:
         _fill_senders(blocks, other)
+        _fill_chats(blocks, other)
         _add(blocks, other)
     return _join(blocks) if blocks != _split(current) else correct_senders(current)
 
@@ -148,9 +156,7 @@ def correct_senders(description: str) -> str:
         message = _ANY_MESSAGE.match(line) if source else None
         if not message:
             continue
-        origin = (message["path"] or "/".join(source)).split("/")
-        same = zip_longest(origin, source[: len(origin)])
-        origin = [ours if part == "." else part for part, ours in same]
+        origin = _origin(message["path"], source)
         if origin[0] == "Discord":
             is_owner = not message["sender"]
         else:
@@ -161,6 +167,13 @@ def correct_senders(description: str) -> str:
             start = message["start"] + (": " if line == message["start"] else "")
             lines[i] = f"{start}me {message['rest'].lstrip()}".rstrip()
     return "\n".join(lines)
+
+
+def _origin(path: Optional[str], source: List[str]) -> List[str]:
+    """Return the parts of a path, with those that are the same as in the source."""
+    parts = path.split("/") if path else source
+    same = zip_longest(parts, source[: len(parts)])
+    return [ours or "" if part == "." else part for part, ours in same]
 
 
 def missing_lines(current: str, other: str) -> str:
@@ -209,12 +222,17 @@ def _add(blocks: List[_Block], other: str) -> List[_Block]:
         known = {_message_key(line, source) for line in before}
         known |= _find_renamed_owner(source, before, lines)
         senderless = {_without_sender(line, source) for line in before}
+        with_chat = _chat_keys(before, source)
+        without_chat = {_key_without_chat(line, source) for line in before} - {None}
         missing = [
             line
             for line in lines
             if _message_key(line, source) not in known | senderless
             # It is there without a sender, such as in a caption with contact names
             and _without_sender(line, source) not in known
+            # The same goes for the conversation, on either side
+            and _key_without_chat(line, source) not in with_chat
+            and not without_chat & _chat_keys([line], source)
         ]
         if missing:
             same[0][1].extend(missing)
@@ -278,6 +296,59 @@ def _fill_senders(blocks: List[_Block], other: str) -> None:
                 filled += [n for n in named[key] if n not in lines and n not in filled]
             else:
                 filled.append(line)
+        lines[:] = filled
+
+
+def _key_without_chat(line: str, source: str) -> Optional[Tuple[str, str]]:
+    """Return the path and sender of a combined message that lacks its conversation."""
+    message = _WITHOUT_CHAT.match(_squeeze(line))
+    return _combined_key(message, source) if message else None
+
+
+def _chat_keys(lines: Iterable[str], source: str) -> Set[Tuple[str, str]]:
+    """Return what _key_without_chat() gives for older versions of combined messages."""
+    found = set()
+    for line in lines:
+        message = _COMBINED.match(_squeeze(line))
+        if message:
+            path, sender = _combined_key(message, source)
+            found |= {(path, sender), (path, "")}
+    return found
+
+
+def _combined_key(message: "re.Match[str]", source: str) -> Tuple[str, str]:
+    parts = _squeeze(source)[len(_SOURCE) :].split("/")
+    path = "/".join(_origin(message["path"], parts))
+    sender = message["sender"] or ""
+    owner = _OWNED_SOURCE.match(_SOURCE + path)
+    if owner and sender.lower() == owner["username"].lower():
+        sender = "me"
+    return path, sender
+
+
+def _fill_chats(blocks: List[_Block], other: str) -> None:
+    """Replace combined messages without a conversation with those that have it."""
+    if not can_merge(other):
+        return
+    complete = _split(other)
+    for source, lines in blocks:
+        same = [
+            line
+            for theirs, some in complete
+            if _squeeze(theirs) == _squeeze(source)
+            for line in some
+        ]
+        known = {_message_key(line, source) for line in lines}
+        filled: List[str] = []
+        for line in lines:
+            key = _key_without_chat(line, source)
+            found = [n for n in same if key and key in _chat_keys([n], source)]
+            if not found:
+                filled.append(line)
+            for new in found:
+                if _message_key(new, source) not in known:
+                    known.add(_message_key(new, source))
+                    filled.append(new)
         lines[:] = filled
 
 

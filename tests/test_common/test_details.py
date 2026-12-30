@@ -18,6 +18,10 @@ DISCORD = 'Source: Discord/jane\n  - {}in "DM with friend": "Seen in "x""'
 VOICE = "Source: Google/jane/voice"
 NOBODY, ANN, I = (f'\n  - {name}in "Trip"' for name in ("", "Ann ", "me "))
 PHOTOS = "Source: Google/jane/photos"
+IN_ONE, IN_TWO = (
+    f'\n+iMessage/mac: Ann in "{name}": "Look (2024)"'
+    for name in ("DM with Ann", "Two")
+)
 
 
 @pytest.mark.parametrize(
@@ -110,6 +114,48 @@ PHOTOS = "Source: Google/jane/photos"
             ]
         ],
         (PHOTOS + "\n+././voice: Ann\n+././chat: jane\n+iMessage/mac", "", None),
+        # Combined messages used to have no conversation, and some had no sender
+        (PHOTOS + "\n+iMessage/mac: Ann", PHOTOS + IN_ONE, PHOTOS + IN_ONE),
+        (PHOTOS + "\n+iMessage/mac", PHOTOS + IN_ONE, PHOTOS + IN_ONE),
+        (
+            PHOTOS + "\n+iMessage/mac: Ann (2024-01-02)",
+            PHOTOS + IN_ONE + IN_TWO,
+            PHOTOS + IN_ONE + IN_TWO,
+        ),
+        (
+            PHOTOS + "\n+iMessage/mac: (2024-01-02)\n+Discord/x",
+            PHOTOS + IN_ONE,
+            PHOTOS + IN_ONE + "\n+Discord/x: me",
+        ),
+        (PHOTOS + IN_ONE, PHOTOS + "\n+iMessage/mac: Ann", None),
+        (PHOTOS + IN_ONE, PHOTOS + "\n+iMessage/mac", None),
+        (PHOTOS + IN_ONE + "\n+iMessage/mac: Ann", PHOTOS + IN_ONE, PHOTOS + IN_ONE),
+        (
+            PHOTOS + "\n+././voice: jane",
+            PHOTOS + '\n+././voice: me in "DM with Ann"',
+            PHOTOS + '\n+././voice: me in "DM with Ann"',
+        ),
+        (
+            PHOTOS + "\n+Snapchat/jane_doe/messages: jane_doe",
+            PHOTOS + '\n+Snapchat/jane_doe/messages: me in "DM with Bo"',
+            PHOTOS + '\n+Snapchat/jane_doe/messages: me in "DM with Bo"',
+        ),
+        # Someone else, another device, or the same photo in another source
+        (
+            PHOTOS + "\n+iMessage/mac: Bo",
+            PHOTOS + IN_ONE,
+            PHOTOS + "\n+iMessage/mac: Bo" + IN_ONE,
+        ),
+        (
+            PHOTOS + "\n+iMessage/phone: Ann",
+            PHOTOS + IN_ONE,
+            PHOTOS + "\n+iMessage/phone: Ann" + IN_ONE,
+        ),
+        (
+            PHOTOS + "\n+iMessage/mac: Ann",
+            CHAT + IN_ONE,
+            PHOTOS + "\n+iMessage/mac: Ann\n" + CHAT + IN_ONE,
+        ),
         # Written by the user or by a camera
         ("Our holiday", CHAT, "Our holiday"),
         (CHAT, "Our holiday", CHAT),

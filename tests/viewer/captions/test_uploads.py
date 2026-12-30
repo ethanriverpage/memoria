@@ -262,6 +262,26 @@ def test_google_voice_captions_without_a_sender(world):
     assert caption(photo) == text.format("", "Jordan")
 
 
+def test_combined_messages_without_a_conversation(world):
+    old = f"Source: Google/jane/photos\n+iMessage/mac: {PHONE}"
+    new = old + f' in "DM with {PHONE}": "Hi"'
+    first = world.file("a", old)
+    world.upload(first)
+    photo = world.immich.find("a.jpg")
+    second = world.file("b", new, progressive=True)
+    world.upload(second)
+    assert caption(photo) == new
+    world.upload(first)
+    assert caption(photo) == new
+
+    # With contact names, it stays as it is
+    photo["exifInfo"]["description"] = old
+    world.run("--apply")
+    assert caption(photo) == old.replace(PHONE, "Jordan")
+    world.upload(second)
+    assert caption(photo) == old.replace(PHONE, "Jordan")
+
+
 def test_sending_an_old_discord_file_again_corrects_its_caption(world):
     file = world.file("a", 'Source: Discord/jane\n  - in "Trip"')
     world.upload(file)

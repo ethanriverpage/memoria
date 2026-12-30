@@ -175,8 +175,10 @@ class GoogleChatProcessor(ProcessorBase):
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
             """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-            if "conversation_name" in entry:
-                result["conversation"] = entry["conversation_name"]
+            if "conversation_details" in entry:
+                result["conversation"] = _conversation_label(
+                    entry["conversation_details"]
+                )
             if "sender" in entry:
                 result["sender"] = entry["sender"]
             if "timestamp" in entry:
@@ -218,6 +220,11 @@ class GoogleChatProcessor(ProcessorBase):
 # ============================================================================
 
 
+def _conversation_label(conversation: Dict[str, Any]) -> str:
+    """Return how a conversation is named in descriptions."""
+    return conversation.get("conversation_name", "unknown")
+
+
 def _build_metadata_requests(
     file_info: List[
         Tuple[str, dict, List[Occurrence], str, Optional[str], Optional[str]]
@@ -253,9 +260,7 @@ def _build_metadata_requests(
                     username=export_username,
                     service=SERVICE_CHAT,
                     sender=occurrence.message["sender"],
-                    conversation=occurrence.conversation.get(
-                        "conversation_name", "unknown"
-                    ),
+                    conversation=_conversation_label(occurrence.conversation),
                 )
                 for occurrence in occurrences
             ]
