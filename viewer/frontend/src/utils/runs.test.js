@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  announceCheck, announceCopies, canUploadAgain, chooseDefaults, countParts, describeActivity, describeCheck,
+  announceCheck, announceCopies, canRun, canUploadAgain, chooseDefaults, countParts, describeActivity, describeCheck,
   describeCopies, describeCounts, describeExportFiles, describeExportMessages, describeOutcome, describeStatus,
   describeTask, explainOutcome, getCheckKind, getRunName, groupFiles, groupProblems, isChanging,
   listCheckDetails, listCopiesLeft,
@@ -565,4 +565,11 @@ test('files that are not accounted for are never a plain success', () => {
   assert.equal(describeOutcome(run), 'Processed 5 files, 2 not accounted for');
   const unreadable = { ...run, files_unaccounted: 0, folders_unreadable: 1 };
   assert.equal(describeStatus(unreadable).label, 'Processed, 1 folder unreadable');
+});
+
+test('exports can run once it is known what is in them', () => {
+  assert.equal(canRun({ messages: null, can_process: true, is_checking: false }), true);
+  assert.equal(canRun({ messages: {}, can_process: false }), true);
+  assert.equal(canRun({ messages: null, can_process: false }), false);
+  assert.equal(canRun({ messages: null, can_process: true, is_checking: true }), false);
 });

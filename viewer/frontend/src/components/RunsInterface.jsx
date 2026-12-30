@@ -16,6 +16,9 @@ import Notice from './ui/Notice';
 import { EmptyState, ErrorState, ListSkeleton } from './ui/StateView';
 import styles from '../styles/Runs.module.css';
 
+// How long to wait before asking again for exports that are looked into
+const CHECKING_INTERVAL = 1000;
+
 /** The parts of a run to do again: those that didn't work, or else all of them. */
 function getParts(run) {
   const parts = { messages: Boolean(run.messages), process: run.process, upload: run.upload };
@@ -50,6 +53,12 @@ function Runs({
     lookAgainRef.current = true;
     reload();
   }, [reload]);
+  // The server looks into new exports meanwhile
+  useEffect(() => {
+    if (!exports.data?.checking || !watching) return undefined;
+    const timer = setTimeout(reload, CHECKING_INTERVAL);
+    return () => clearTimeout(timer);
+  }, [exports.data, watching, reload]);
   // Other tabs show the new messages
   useEffect(() => {
     onRunsChange();

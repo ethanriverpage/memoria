@@ -21,7 +21,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 from common.config.env import read_dotenv_file
 from common.runs.options import RUN_ID_VARIABLE, new_run_id
@@ -30,11 +30,11 @@ from common.runs.uploads import is_processed_output, list_upload_only_albums
 from viewer.db import get_db_path
 from viewer.immich import saved_variables
 from viewer.locks import Locked, file_lock
-from viewer.pipeline.coordinator import CONTACTS_FILE
 from viewer.processed import OutputLinker
 from viewer.runs import command_line, import_step
 from viewer.runs import store as states
 from viewer.runs.errors import RunError
+from viewer.runs.details import ExportDetails
 from viewer.runs.exports import ExportError, ExportFolder
 from viewer.runs.issues import Filter, IssueIndex, Source
 from viewer.runs.log import find_log, read_log
@@ -138,6 +138,10 @@ _NOTHING_TO_UPLOAD = (
 )
 
 
+# What to look for in exports
+_FILES = "files"
+_MESSAGES = "messages"
+
 # In place of the ID of a run, for output that no run of the site made
 OLDER_OUTPUT = "older"
 
@@ -239,6 +243,7 @@ class RunManager:
         self._data_lock: Optional[AbstractContextManager] = None
         self._store: Optional[RunStore] = None
         self._issue_index: Optional[IssueIndex] = None
+        self._export_details: Optional[ExportDetails] = None
         self._forget()
 
     def _forget(self) -> None:
@@ -268,6 +273,12 @@ class RunManager:
         self._store = RunStore(self._data / "runs.db")
         self._stopping = False
         self._forget()
+        parts: Dict[str, Callable[[Path], Any]] = {}
+        if self.exports:
+            parts[_FILES] = self.exports.describe
+        if self.messages:
+            parts[_MESSAGES] = self.messages.describe
+        self._export_details = ExportDetails(self._data / "runs.db", parts)
         self._issue_index = IssueIndex(
             self._data / "runs.db", self.exports.root if self.exports else None
         )
@@ -294,6 +305,9 @@ class RunManager:
         if self._issue_index:
             self._issue_index.stop()
             self._issue_index = None
+        if self._export_details:
+            self._export_details.stop()
+            self._export_details = None
         if self._store:
             self._store.close()
             self._store = None
@@ -359,28 +373,47 @@ class RunManager:
         # Without the only other folder, there is just nothing in it
         return self.messages is not None and self.messages.root.is_dir()
 
-    def list_exports(self, refresh: bool = False) -> List[Dict[str, Any]]:
-        """List the exports for the API, each of them once.
+    def list_exports(
+        self, refresh: bool = False, wait: bool = True
+    ) -> List[Dict[str, Any]]:
+        """List the exports for the API, each of them once. See look_at_exports()."""
+        return self.look_at_exports(refresh, wait)[0]
+
+    def look_at_exports(
+        self, refresh: bool = False, wait: bool = True
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """List the exports, and say whether the list may still change by itself.
 
         Args:
             refresh: Look into them again, also if they seem to be the same.
+            wait: Look into those that are new or have changed first, which can take
+                minutes. If not, is_checking is true for those that nothing is known of
+                yet, and for others it is what was found before.
         """
-        found = self._message_exports(refresh)
+        folder = self.exports
+        names = folder.names() if folder else []
+        roots = self._message_folders()
+        keys = [(_FILES, folder.root / name) for name in names if folder]
+        keys += [(_MESSAGES, path) for path in roots]
+        # Each export is done with before the next one
+        keys.sort(key=lambda key: (key[1].name, key[0]))
+        details, is_looking = self._details.get(keys, refresh, wait)
+        found = self._name_messages(roots, details)
         added = count_added(found) if found else {}
         runs = self.last_runs("process")
         imports = self.last_runs("messages")
+        unknown = {path.name for part, path in keys if (part, path) not in details}
         items: Dict[str, Dict[str, Any]] = {}
-        folder = self.exports
-        for name in folder.names() if folder else []:
-            processors = folder.processors(name, refresh)
-            if not processors and any(e.nested_in == name for e in found.values()):
+        for name in names:
+            files = (details.get((_FILES, folder.root / name)) if folder else None) or {}
+            if not files and any(e.nested_in == name for e in found.values()):
                 continue  # The exports in it are listed instead
             items[name] = {
-                "processors": processors,
-                "albums": folder.albums(name),
-                "can_process": not self.processing_off and folder.has_media(name),
+                "processors": files.get("processors", []),
+                "albums": files.get("albums", []),
+                "can_process": not self.processing_off and files.get("has_media", False),
             }
-        for name in found:
+        for name in [*found, *unknown]:
             items.setdefault(
                 name, {"processors": [], "albums": [], "can_process": False}
             )
@@ -395,19 +428,56 @@ class RunManager:
                 "last_run": imports.get(name),
             }
             result.append(
-                {"name": name, **item, "last_run": runs.get(name), "messages": messages}
+                {
+                    "name": name,
+                    **item,
+                    "last_run": runs.get(name),
+                    "messages": messages,
+                    "is_checking": name in unknown,
+                }
             )
-        return result
+        return result, is_looking
 
-    def _message_exports(self, refresh: bool) -> Dict[str, MessageExport]:
-        """Return the exports whose messages can be added."""
+    @property
+    def _details(self) -> ExportDetails:
+        assert self._export_details is not None, "The manager was not started"
+        return self._export_details
+
+    def _message_folders(self) -> List[Path]:
+        """List the folders that can have something for the site."""
+        if self.messages is None:
+            return []
+        folders = self.messages.folders()
+        if self.exports is None or not self._is_shared_folder():
+            return folders
+        # The same rules as for runs, which keep out links to other places
+        names = set(self.exports.names())
+        return [path for path in folders if path.name in names]
+
+    def _name_messages(
+        self, folders: List[Path], details: Dict[Tuple[str, Path], Any]
+    ) -> Dict[str, MessageExport]:
         if self.messages is None:
             return {}
-        exports = self.messages.exports(refresh)
-        if self.exports is None or not self._is_shared_folder():
-            return exports
-        names = {CONTACTS_FILE, *self.exports.names()}
-        return {n: e for n, e in exports.items() if (e.nested_in or n) in names}
+        return self.messages.exports(
+            details.get((_MESSAGES, path)) or [] for path in folders
+        )
+
+    def _message_exports(self) -> Dict[str, MessageExport]:
+        """Return the exports whose messages can be added."""
+        folders = self._message_folders()
+        details, _ = self._details.get((_MESSAGES, path) for path in folders)
+        return self._name_messages(folders, details)
+
+    def _find_messages(self, name: str) -> Optional[MessageExport]:
+        """Return one of these exports. Waits for others only if it has to."""
+        folders = self._message_folders()
+        own = [path for path in folders if path.name == name.split("/")[0]]
+        self._details.get((_MESSAGES, path) for path in own)
+        known, _ = self._details.get([(_MESSAGES, p) for p in folders], wait=False)
+        export = self._name_messages(folders, known).get(name)
+        # It can be in a folder that wasn't looked into yet
+        return export or self._message_exports().get(name)
 
     def _is_shared_folder(self) -> bool:
         """Whether messages are read from the same folder that runs use."""
@@ -419,7 +489,7 @@ class RunManager:
 
     def names_of(self, paths: Optional[List[str]]) -> List[str]:
         """Return the names of exports with messages. All of them without paths."""
-        exports = self._message_exports(refresh=True)
+        exports = self._message_exports()
         return [
             name
             for name, export in exports.items()
@@ -497,7 +567,14 @@ class RunManager:
     def _resolve_messages(self, name: str) -> Path:
         if self.messages is None:
             raise ExportError("NO_MESSAGES", "This site can't read messages.")
-        export = self.messages.resolve(name)
+        export = self._find_messages(name)
+        if export is None or not export.path.exists():
+            if self.exports and self._is_shared_folder():
+                if any(path.name == name for path in self.messages.folders()):
+                    self.exports.resolve(name)  # Says so if it isn't allowed
+            raise ExportError(
+                "NO_MESSAGES", "There is nothing in this export that can be added."
+            )
         if self.exports and self._is_shared_folder() and export.path.is_dir():
             # The same rules as for runs, which keep out links to other files
             self.exports.resolve(export.nested_in or name)

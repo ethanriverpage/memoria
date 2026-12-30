@@ -1,5 +1,6 @@
 """memoria runs, with a real site."""
 
+import shutil
 import threading
 import time
 
@@ -7,6 +8,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from tests.helpers.sample_exports import SAMPLES
 from viewer import auth
 from viewer.api.routes import runs
 from viewer.runs import command
@@ -109,9 +111,8 @@ def test_ctrl_c_leaves_the_run_alone(call, folders, manager, monkeypatch):
     assert manager.recent(1)[0]["state"] in ("queued", "running")
 
 
-def test_exports(call, folders, manager, monkeypatch):
-    monkeypatch.setattr(manager.exports, "has_media", lambda name: name == "a")
-    folders.export("a")
+def test_exports(call, folders):
+    shutil.copytree(SAMPLES / "imessage-mac-20251202", folders.exports / "a")
     folders.export("b")
     assert call("exports")[1].out.splitlines() == [
         "a: Not processed",

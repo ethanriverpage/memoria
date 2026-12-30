@@ -113,13 +113,18 @@ def status(runs: Annotated[Any, Depends(_runs)]) -> Dict[str, Any]:
 
 
 @router.get("/exports")
-def list_exports(manager: ManagerWithExports, refresh: bool = False) -> Dict[str, Any]:
+def list_exports(
+    manager: ManagerWithExports, refresh: bool = False, wait: bool = True
+) -> Dict[str, Any]:
     """List the exports with what can be done with them, and what was done.
 
     albums can receive files if the run uploads. Some may get none. messages is null if
-    the site can't read any. refresh looks into all exports again.
+    the site can't read any. refresh looks into all exports again. Without wait, this
+    returns what is known now: checking says whether to ask again, and is_checking in an
+    export that nothing is known of it yet.
     """
-    return {"exports": manager.list_exports(refresh)}
+    exports, checking = manager.look_at_exports(refresh, wait)
+    return {"exports": exports, "checking": checking}
 
 
 @router.post("", status_code=201)
