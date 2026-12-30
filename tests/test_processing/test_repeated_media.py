@@ -33,7 +33,7 @@ CASES = {
         {"platform": "Google", "service": "voice"},
         {"conversation_name": "Sam"},
         {"conversation_name": "Kim"},
-        ['in "DM with Kim"', 'in "DM with Sam"'],
+        ['Alex in "DM with Kim"', 'Alex in "DM with Sam"'],
     ),
     "instagram_messages": (
         instagram_messages,

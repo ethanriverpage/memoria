@@ -236,7 +236,9 @@ Source: Discord/johndoe
   - me in "Group DM": "Shared with the group"
 ```
 
-Messages from others have their username instead of "me". Only [DiscordChatExporter](#both-sides-of-a-chat) exports these.
+Your messages have `me` as their sender, and those from others their username. Only [DiscordChatExporter](#both-sides-of-a-chat) exports messages from others.
+
+Files from before this was added have no sender. If you upload them, or another copy, memoria adds `me` to the captions in Immich. This works with the processed files, so you don't need the original export or links that still work. The files themselves aren't changed.
 
 ---
 

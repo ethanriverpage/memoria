@@ -166,19 +166,14 @@ class DiscordProcessor(ProcessorBase):
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
             """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-            # Build conversation from guild + channel
-            guild_name = entry.get("guild_name")
-            channel_title = entry.get("channel_title", "")
-            if guild_name:
-                result["conversation"] = f"{guild_name} / {channel_title}"
-            elif channel_title:
-                result["conversation"] = channel_title
-            if "sender" in entry:
-                result["sender"] = entry["sender"]
+            if "conversation_details" in entry:
+                result["conversation"] = _conversation_label(
+                    entry["conversation_details"]
+                )
+                result["content"] = entry["message"].get("content") or ""
+            result["sender"] = _sender_name(entry.get("message") or {})
             if "timestamp" in entry:
                 result["timestamp"] = entry["timestamp"]
-            if "content" in entry:
-                result["content"] = entry["content"]
             return result
 
         catalog_iter = DiscordProcessor.catalog_from_preprocessed_if_available(
@@ -222,40 +217,36 @@ def _build_description(message_info: dict, export_username: str) -> str:
     )
 
 
-def _source_entry(occurrence: Occurrence, export_username: str) -> SourceEntry:
-    """Describe one Discord message in the unified format."""
-    channel_type = occurrence.conversation.get("type", "unknown")
-    channel_title = occurrence.conversation.get("title", "Unknown")
-    guild_name = occurrence.conversation.get("guild_name")
+def _conversation_label(conversation: Dict[str, Any]) -> str:
+    """Return how a conversation is named in descriptions."""
+    channel_type = conversation.get("type", "unknown")
+    channel_title = conversation.get("title", "Unknown")
+    guild_name = conversation.get("guild_name")
 
-    # Build conversation name based on channel type
     if channel_type == "dm":
         # Extract username, stripping discriminator (e.g., #0) if present
         match = re.search(r"Direct Message with (.+?)(?:#\d+)?$", channel_title)
-        if match:
-            recipient = match.group(1)
-            conv_name = f"DM with {recipient}"
-        else:
-            conv_name = f"DM with {channel_title}"
-    elif channel_type == "group_dm":
-        conv_name = "Group DM"
-    elif channel_type == "server":
-        if " in " in channel_title:
-            channel_name = channel_title.split(" in ")[0]
-        else:
-            channel_name = channel_title
-        if guild_name:
-            conv_name = f"#{channel_name} in {guild_name}"
-        else:
-            conv_name = f"#{channel_name}"
-    else:
-        conv_name = channel_title
+        return f"DM with {match.group(1) if match else channel_title}"
+    if channel_type == "group_dm":
+        return "Group DM"
+    if channel_type == "server":
+        channel_name = channel_title.split(" in ")[0]
+        return f"#{channel_name} in {guild_name}" if guild_name else f"#{channel_name}"
+    return channel_title
 
+
+def _sender_name(message: Dict[str, Any]) -> str:
+    """Return who sent a message. Without a sender it is from a data package."""
+    return message.get("sender") or "me"  # Those only have messages of the owner
+
+
+def _source_entry(occurrence: Occurrence, export_username: str) -> SourceEntry:
+    """Describe one Discord message in the unified format."""
     return SourceEntry(
         processor=PLATFORM_DISCORD,
         username=export_username,
-        conversation=conv_name,
-        sender=occurrence.message.get("sender") or "",
+        sender=_sender_name(occurrence.message),
+        conversation=_conversation_label(occurrence.conversation),
         content=occurrence.message.get("content", ""),
     )
 

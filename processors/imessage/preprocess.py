@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from common.detection import resolve_username, DetectionResult
 from common.files.letter_case import find_file
 from common.files.scanner import iter_media_files
+from common.files.sqlite import open_readonly
 from common.media.probe import (
     quick_isobmff_header_check,
     get_video_metadata_with_failure,
@@ -365,20 +366,6 @@ class IMessagePreprocessor(PreprocessorBase):
         else:
             return export_path / "SMS" / "sms.db"
 
-    def _connect_database(self, export_path: Path) -> sqlite3.Connection:
-        """Connect to iMessage SQLite database.
-
-        Args:
-            export_path: Path to export directory
-
-        Returns:
-            SQLite connection with row factory
-        """
-        db_path = self._get_database_path(export_path)
-        conn = sqlite3.connect(str(db_path))
-        conn.row_factory = sqlite3.Row
-        return conn
-
     def _is_placeholder_video(self, file_path: Path) -> Tuple[bool, str]:
         """Check if a video file is an iCloud placeholder attachment.
 
@@ -570,6 +557,10 @@ class IMessagePreprocessor(PreprocessorBase):
 
         return None
 
+    def source_paths(self) -> List[Path]:
+        """Return the exports, which are processed together."""
+        return self.export_paths
+
     def validate_export(self) -> bool:
         """Validate that at least one export directory exists with a database.
 
@@ -610,9 +601,6 @@ class IMessagePreprocessor(PreprocessorBase):
         Returns:
             List of attachment dictionaries with metadata
         """
-        conn = self._connect_database(export_path)
-        cursor = conn.cursor()
-
         # Main attachment query with message and chat context
         query = """
         SELECT
@@ -648,8 +636,9 @@ class IMessagePreprocessor(PreprocessorBase):
         ORDER BY m.date
         """
 
-        cursor.execute(query)
-        rows = cursor.fetchall()
+        with open_readonly(self._get_database_path(export_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(query).fetchall()
 
         attachments = []
         export_type = self._detect_export_type(export_path)
@@ -780,8 +769,6 @@ class IMessagePreprocessor(PreprocessorBase):
                 mov_attachment["is_live_photo_video"] = True
                 attachments.append(mov_attachment)
                 self.stats["live_photos"] += 1
-
-        conn.close()
 
         if attachments_not_found > 0:
             logger.debug("Attachments not found: %d", attachments_not_found)

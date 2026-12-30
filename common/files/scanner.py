@@ -10,12 +10,18 @@ Key functions:
 - iter_files: Scan for any files with extension/pattern filtering
 - iter_subdirs: Scan for subdirectories with banned pattern filtering
 - collect_media_files: Collect media files from multiple paths
+- list_matching: List what matches a pattern in one folder
+- find_unreadable_folders: List the folders of an export that can't be read
+
+What scans exports raises an OSError if a folder can't be listed. Going on would leave
+out its files without anybody noticing. Only a folder that doesn't exist is empty.
 """
 
+import fnmatch
 import logging
 import os
 from pathlib import Path
-from typing import Callable, Iterator, Optional, Set
+from typing import Callable, Iterator, List, Optional, Set
 
 from common.files.filter import BannedFilesFilter
 from common.files.types import ALL_MEDIA_EXTENSIONS
@@ -25,6 +31,66 @@ logger = logging.getLogger(__name__)
 # Names starting with a single underscore are real content: cameras write files such
 # as _MG_1234.JPG, and Instagram conversation folders start with the username.
 HIDDEN_DIR_PREFIXES = (".", "__MACOSX")
+
+
+def _list_folder(directory: Path) -> List[os.DirEntry]:
+    """List a folder, or nothing if it doesn't exist.
+
+    Raises:
+        OSError: If the folder can't be listed completely.
+    """
+    try:
+        # Use os.scandir() for efficiency - DirEntry.is_dir() uses cached info
+        with os.scandir(directory) as entries:
+            return list(entries)
+    except FileNotFoundError as e:
+        logger.warning("Error scanning %s: %s", directory, e)
+        return []
+
+
+def list_matching(directory: Path, pattern: str) -> List[Path]:
+    """List what matches a pattern in a folder, sorted by name.
+
+    Path.glob() does the same, but ignores errors.
+
+    Args:
+        directory: Folder to list (non-recursive)
+        pattern: Such as "*.html". Upper and lower case are different
+
+    Raises:
+        OSError: If the folder can't be listed completely.
+    """
+    return sorted(
+        Path(entry.path)
+        for entry in _list_folder(directory)
+        if fnmatch.fnmatchcase(entry.name, pattern)
+    )
+
+
+def find_unreadable_folders(
+    directory: Path, banned_filter: Optional[BannedFilesFilter] = None
+) -> List[OSError]:
+    """Look for folders that can't be listed, without the ones that scans skip.
+
+    Args:
+        directory: Export to check, with everything in it
+        banned_filter: Optional BannedFilesFilter instance for pattern matching
+
+    Returns:
+        The error for each such folder. Its filename is the path of the folder.
+    """
+    if banned_filter is None:
+        banned_filter = BannedFilesFilter()
+
+    errors: List[OSError] = []
+    for root, dirs, _ in os.walk(directory, onerror=errors.append):
+        dirs[:] = [
+            d
+            for d in dirs
+            if not d.startswith(HIDDEN_DIR_PREFIXES)
+            and not banned_filter.is_banned(Path(root, d))
+        ]
+    return errors
 
 
 def iter_subdirs(
@@ -52,6 +118,9 @@ def iter_subdirs(
     Yields:
         Path objects for each matching subdirectory
 
+    Raises:
+        OSError: If the folder can't be listed completely.
+
     Example:
         >>> from common.files.scanner import iter_subdirs
         >>> for album_dir in iter_subdirs(photos_dir):
@@ -64,16 +133,7 @@ def iter_subdirs(
     if banned_filter is None:
         banned_filter = BannedFilesFilter()
 
-    try:
-        # Use os.scandir() for efficiency - DirEntry.is_dir() uses cached info
-        with os.scandir(directory) as scan_iter:
-            entries = list(scan_iter)
-    except PermissionError as e:
-        logger.warning("Permission denied scanning %s: %s", directory, e)
-        return
-    except OSError as e:
-        logger.warning("Error scanning %s: %s", directory, e)
-        return
+    entries = _list_folder(directory)
 
     if sorted_:
         entries.sort(key=lambda e: e.name)
@@ -123,6 +183,9 @@ def iter_files(
     Yields:
         Path objects for each matching file
 
+    Raises:
+        OSError: If the folder can't be listed completely.
+
     Example:
         >>> from common.files.scanner import iter_files
         >>> for json_file in iter_files(conv_dir, extensions={".json"}):
@@ -131,16 +194,7 @@ def iter_files(
     if banned_filter is None:
         banned_filter = BannedFilesFilter()
 
-    try:
-        # Use os.scandir() for efficiency - DirEntry.is_file() uses cached info
-        with os.scandir(directory) as scan_iter:
-            entries = list(scan_iter)
-    except PermissionError as e:
-        logger.warning("Permission denied scanning %s: %s", directory, e)
-        return
-    except OSError as e:
-        logger.warning("Error scanning %s: %s", directory, e)
-        return
+    entries = _list_folder(directory)
 
     if sorted_:
         entries.sort(key=lambda e: e.name)
@@ -201,6 +255,9 @@ def iter_media_files(
     Yields:
         Path objects for each matching media file
 
+    Raises:
+        OSError: If the folder, or one in it, can't be listed completely.
+
     Example:
         >>> from common.files.scanner import iter_media_files
         >>> for media_file in iter_media_files(Path("/exports/photos")):
@@ -212,55 +269,45 @@ def iter_media_files(
     if banned_filter is None:
         banned_filter = BannedFilesFilter()
 
-    try:
-        if recursive:
-            # Use os.walk for recursive traversal with directory pruning
-            for root, dirs, files in os.walk(directory):
-                root_path = Path(root)
+    def fail(error: OSError) -> None:
+        # Only the folder itself may be missing. One in it was there a moment ago
+        if isinstance(error, FileNotFoundError) and error.filename == str(directory):
+            logger.warning("Error scanning %s: %s", directory, error)
+            return
+        raise error
 
-                # Filter out banned and hidden directories in-place
-                dirs[:] = [
-                    d
-                    for d in dirs
-                    if not banned_filter.is_banned(root_path / d)
-                    and not (skip_hidden and d.startswith(HIDDEN_DIR_PREFIXES))
-                ]
+    def include(filepath: Path) -> bool:
+        return _should_include_file(
+            filepath,
+            filepath.name,
+            extensions,
+            banned_filter,
+            skip_hidden,
+            skip_overlays,
+            skip_thumbnails,
+        )
 
-                for filename in files:
-                    filepath = root_path / filename
+    if not recursive:
+        for entry in _list_folder(directory):
+            if entry.is_file() and include(Path(entry.path)):
+                yield Path(entry.path)
+        return
 
-                    if _should_include_file(
-                        filepath,
-                        filename,
-                        extensions,
-                        banned_filter,
-                        skip_hidden,
-                        skip_overlays,
-                        skip_thumbnails,
-                    ):
-                        yield filepath
-        else:
-            # Non-recursive: use os.scandir() for efficiency
-            with os.scandir(directory) as scan_iter:
-                for entry in scan_iter:
-                    if not entry.is_file():
-                        continue
+    # Without onerror, os.walk leaves out folders that can't be listed
+    for root, dirs, files in os.walk(str(directory), onerror=fail):
+        root_path = Path(root)
 
-                    filepath = Path(entry.path)
-                    if _should_include_file(
-                        filepath,
-                        entry.name,
-                        extensions,
-                        banned_filter,
-                        skip_hidden,
-                        skip_overlays,
-                        skip_thumbnails,
-                    ):
-                        yield filepath
-    except PermissionError as e:
-        logger.warning("Permission denied scanning %s: %s", directory, e)
-    except OSError as e:
-        logger.warning("Error scanning %s: %s", directory, e)
+        # Filter out banned and hidden directories in-place
+        dirs[:] = [
+            d
+            for d in dirs
+            if not banned_filter.is_banned(root_path / d)
+            and not (skip_hidden and d.startswith(HIDDEN_DIR_PREFIXES))
+        ]
+
+        for filename in files:
+            if include(root_path / filename):
+                yield root_path / filename
 
 
 def _should_include_file(
@@ -416,8 +463,6 @@ def iter_all_files(
         >>> for f in iter_all_files(Path("/output"), ignore_patterns=["issues/**"]):
         ...     print(f)
     """
-    import fnmatch
-
     if ignore_patterns is None:
         ignore_patterns = []
 

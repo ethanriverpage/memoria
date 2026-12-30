@@ -535,7 +535,7 @@ Source: Google/johndoe/photos
 
 ```text
 Source: Google/johndoe/photos
-+././chat: in "Work Team": "Here's the file" (2024-01-15)
++././chat: Sam in "Work Team" (2024-01-15)
 ```
 
 **Same platform, different username** - use `./username/service`:
@@ -570,6 +570,10 @@ When secondary entries have partial context (e.g., sender but no conversation), 
 ```text
 Source: Google/johndoe/photos
 ```
+
+**Messages in other exports** - the conversation has the same name as in descriptions of that platform. The text of the message is there too, except for Google Chat and Google Voice, whose descriptions never have it. If a photo was sent several times in one iMessage or Snapchat export, the line has the first of these messages.
+
+Files from before this was added only have the sender, such as `+iMessage/mac: Jane`. If such a caption is in Immich, uploading a copy that was processed again completes the line, and doesn't add the same message a second time. Captions that `memoria captions` wrote contact names into keep the short line.
 
 #### Deduplication Logic
 
