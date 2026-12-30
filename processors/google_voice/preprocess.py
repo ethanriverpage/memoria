@@ -22,7 +22,7 @@ from common.detection import (
     find_google_path,
     resolve_username,
 )
-from common.files.scanner import iter_files
+from common.files.scanner import iter_files, list_matching
 from common.files.types import ALL_MEDIA_EXTENSIONS
 from common.output.logging import get_processor_logger
 from common.output.summary import print_preprocessing_stats
@@ -615,7 +615,7 @@ class GoogleVoicePreprocessor(PreprocessorBase):
         logger.info("Scanning text conversation files...")
 
         # Find all HTML files
-        html_files = sorted(self.voice_dir.glob("*.html"))
+        html_files = list_matching(self.voice_dir, "*.html")
         text_files = [f for f in html_files if self.is_text_conversation(f)]
 
         logger.info("   Found %d text conversation files", len(text_files))

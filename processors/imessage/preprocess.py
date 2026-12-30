@@ -557,6 +557,10 @@ class IMessagePreprocessor(PreprocessorBase):
 
         return None
 
+    def source_paths(self) -> List[Path]:
+        """Return the exports, which are processed together."""
+        return self.export_paths
+
     def validate_export(self) -> bool:
         """Validate that at least one export directory exists with a database.
 
