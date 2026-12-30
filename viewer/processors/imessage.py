@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Iterator, NamedTuple, Optional, Tuple, Union
 
 from common.files.letter_case import find_file
+from common.files.sqlite import open_readonly, pending_files
 from viewer.db.enums import Platform, MessageType, SystemAction
 from .base import BaseProcessor
 from .types import (
@@ -16,7 +17,6 @@ from .types import (
     MeIdentity,
     AttachmentRef,
 )
-from .readonly import open_readonly, pending_files
 
 logger = logging.getLogger(__name__)
 
