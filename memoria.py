@@ -12,6 +12,7 @@ Usage:
     memoria.py --originals <dir> --parallel
     memoria.py --list-processors
     memoria.py serve
+    memoria.py runs
     memoria.py captions
     memoria.py update-paths OLD NEW
 """
@@ -20,6 +21,7 @@ import argparse
 import logging
 import os
 import sys
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -38,6 +40,7 @@ from common.runs import (  # noqa: E402
     JsonlEvents,
     NullEvents,
     RunOptions,
+    SeveralEvents,
     execute_run,
     new_run_id,
 )
@@ -61,6 +64,10 @@ def main():
         from viewer.serve import main as serve
 
         return serve(sys.argv[2:])
+    if sys.argv[1:2] == ["runs"]:
+        from viewer.runs.command import main as runs
+
+        return runs(sys.argv[2:])
     if sys.argv[1:2] == ["captions"]:
         from viewer.captions.command import main as captions
 
@@ -156,6 +163,18 @@ Examples:
         "--events-file",
         metavar="PATH",
         help="Append what the run is doing to this file, as one JSON object per line",
+    )
+    parser.add_argument(
+        "--data",
+        metavar="DIR",
+        help="Data folder of memoria serve, which then lists the run if its exports are "
+        "in the folder of --run-exports (default: MEMORIA_DATA, or else the one that "
+        "memoria serve uses)",
+    )
+    parser.add_argument(
+        "--no-record",
+        action="store_true",
+        help="Don't list the run in the web interface",
     )
 
     # Immich/.env integration
@@ -396,8 +415,19 @@ Examples:
     events = (
         JsonlEvents(args.events_file, run_id) if args.events_file else NullEvents()
     )
+    if args.no_record:
+        recording = nullcontext(NullEvents())
+    else:
+        from viewer.runs.command_line import recorded_events
+        from viewer.serve import default_data_dir
+
+        data = args.data or os.environ.get("MEMORIA_DATA") or default_data_dir()
+        recording = recorded_events(Path(data).expanduser().resolve(), options)
     try:
-        result = execute_run(options, events, registry=registry)
+        with recording as recorded:
+            result = execute_run(
+                options, SeveralEvents(events, recorded), registry=registry
+            )
     except KeyboardInterrupt:
         if not compares:
             raise
