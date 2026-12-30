@@ -64,6 +64,13 @@ class WrittenFiles:
                     self._names[path.name.lower()] = path.name
                     base = _NUMBER.sub("", path.stem.lower())
                     self._groups.setdefault(base, []).append(path.name)
+        # Names that were given at first, before the extension was corrected. The file
+        # can have got another number then
+        self._former: Dict[str, List[str]] = {}
+        for name in self._record:
+            if name.lower() not in self._names:
+                base = _NUMBER.sub("", Path(name).stem.lower())
+                self._former.setdefault(base, []).append(name)
 
     def __contains__(self, name: str) -> bool:
         return name.lower() in self._names
@@ -71,13 +78,26 @@ class WrittenFiles:
     def stems_of(self, base: str, source: Source) -> List[str]:
         """Return the names, without extension, that a source was written to.
 
+        Names that files had before their extension was corrected come last.
+
         Args:
             base: Name without number and extension. Only its variants are returned.
             source: The source to look for.
         """
         names = self._groups.get(base.lower(), [])
-        found = {Path(name).stem for name in names if self.is_from(name, source)}
-        return sorted(found, key=lambda stem: (len(stem), stem))
+        former = self._former.get(base.lower(), [])
+        key = self._key(source) if former else None
+        found = []
+        for stems in (
+            {Path(name).stem for name in names if self.is_from(name, source)},
+            {Path(name).stem for name in former if key and self._record[name] == key},
+        ):
+            found += sorted(stems, key=lambda stem: (len(stem), stem))
+        return list(dict.fromkeys(found))
+
+    def was_used(self, name: str) -> bool:
+        """Return whether a file had this name before its extension was corrected."""
+        return name in self._record
 
     def recorded_names(self, source: Source) -> List[str]:
         """Return the files that were made from a source, as far as is recorded."""
@@ -155,9 +175,18 @@ class WrittenFiles:
         return self._media
 
 
-def same_source(first: Path, second: Path) -> bool:
-    """Return whether two files in one output folder were made from the same source."""
-    record = read_record(first.parent)
+def same_source(
+    first: Path, second: Path, record: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Return whether two files in one output folder were made from the same source.
+
+    Args:
+        first: A file.
+        second: Another one.
+        record: The record of their folder, if it was read already.
+    """
+    if record is None:
+        record = read_record(first.parent)
     if first.name in record and second.name in record:
         return bool(record[first.name]) and record[first.name] == record[second.name]
     media = _media_hashes([first, second])

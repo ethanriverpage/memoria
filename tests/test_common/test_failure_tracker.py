@@ -384,6 +384,11 @@ class TestCopyOrphanedMedia:
         # Both should be copied (one with modified name)
         assert len(copied_files) == 2
 
+        # A later run into the same output doesn't copy them again
+        tracker.copy_orphaned_media(output_dir)
+        assert sorted(dest_dir.iterdir()) == sorted(copied_files)
+        assert {f.read_bytes() for f in copied_files} == {b"content1", b"content2"}
+
 
 class TestSaveOrphanedMetadata:
     """Tests for save_orphaned_metadata method."""
@@ -423,6 +428,22 @@ class TestSaveOrphanedMetadata:
         dest_dir = output_dir / "issues" / "failed-matching" / "metadata"
         # Should contain sanitized title
         assert any("VacationPhoto" in f.name for f in dest_dir.iterdir())
+
+    def test_later_run_saves_only_what_is_new(self, tmp_path):
+        """Test that entries of an earlier run are not saved again."""
+        tracker = FailureTracker("Test", str(tmp_path))
+        tracker.add_orphaned_metadata({"title": "a", "id": 1}, "reason")
+        tracker.add_orphaned_metadata({"title": "a", "id": 2}, "reason")
+        folder = tmp_path / "output/issues/failed-matching/metadata"
+
+        tracker.save_orphaned_metadata(tmp_path / "output")
+        tracker.save_orphaned_metadata(tmp_path / "output")
+        assert sorted(f.name for f in folder.iterdir()) == ["a.json", "a_1.json"]
+
+        tracker.add_orphaned_metadata({"title": "a", "id": 3}, "reason")
+        tracker.save_orphaned_metadata(tmp_path / "output")
+        ids = {json.loads(f.read_text())["id"] for f in folder.iterdir()}
+        assert ids == {1, 2, 3}
 
 
 class TestSaveReport:

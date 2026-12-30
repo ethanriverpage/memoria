@@ -870,17 +870,21 @@ def create_video_with_overlay(
             return False
 
         # PASS 3: Combine both videos into dual-track MKV and embed metadata
+        # Under a hidden name, so that a run that is stopped leaves no incomplete video
+        unfinished_path = output_path.with_name(f".{output_path.name}")
+        temp_files.append(unfinished_path)
         try:
             success = _pass3_combine_and_embed(
                 with_overlay_path,
                 rotated_video_path,
-                output_path,
+                unfinished_path,
                 metadata,
                 description,
                 original_filename,
             )
             if not success:
                 return False
+            unfinished_path.replace(output_path)
         except Exception as e:
             logger.error(f"[{video_path.name}] Pass 3 failed: {e}")
             return False

@@ -190,7 +190,8 @@ class FilenameGenerator:
 
     def _is_taken(self, name: str) -> bool:
         return name in self.used_filenames or (
-            self.written is not None and name in self.written
+            self.written is not None
+            and (name in self.written or self.written.was_used(name))
         )
 
     def _variants(self, first: str) -> Iterator[str]:

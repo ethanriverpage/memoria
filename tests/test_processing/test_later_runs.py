@@ -1,5 +1,6 @@
 """A later run into the same output folder must not replace other files."""
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 from PIL import Image
 
 from common.files.written import RECORD_NAME
+from common.upload.media_hash import read_media
 from processors.discord import processor as discord
 from processors.google_chat import processor as google_chat
 from processors.google_photos import processor as google_photos
@@ -17,6 +19,7 @@ from processors.instagram_messages import processor as instagram_messages
 from processors.instagram_public_media import processor as instagram_public_media
 from processors.snapchat_memories import processor as snapchat_memories
 from processors.snapchat_messages import processor as snapchat_messages
+from tests.helpers.media import video
 
 pytestmark = pytest.mark.skipif(
     shutil.which("exiftool") is None, reason="exiftool not installed"
@@ -218,6 +221,66 @@ def test_corrected_extension_is_not_written_again(tmp_path, recorded):
     assert first.items() <= both.items()
     assert sorted(both.values()) == ["G", "R"]
     assert written(run(tmp_path, "google_chat", other, wrong)) == both
+
+
+@pytest.mark.parametrize("name", ["google_chat", "imessage"])
+def test_corrected_extension_with_two_numbers(tmp_path, name):
+    """The corrected name was taken, so that the file got a second number."""
+    pictures = [
+        make_picture(tmp_path / "a/1.png", RED),
+        make_picture(tmp_path / "a/2.png", GREEN),
+        make_picture(tmp_path / "a/3.jpg", BLUE),
+        make_picture(tmp_path / "a/4.jpg", (255, 255, 0), kind="PNG"),
+        make_picture(tmp_path / "a/5.jpg", (0, 255, 255), kind="PNG"),
+    ]
+    first = written(run(tmp_path, name, *pictures))
+    assert len(first) == 5
+    assert any(Path(n).stem.count("_") > 1 for n in first)
+
+    assert written(run(tmp_path, name, *pictures)) == first
+    assert written(run(tmp_path, name, *pictures[::-1])) == first
+
+    # Another export in the same folder
+    more = [
+        make_picture(tmp_path / "b/1.jpg", (255, 0, 255), kind="PNG"),
+        make_picture(tmp_path / "b/2.jpg", (0, 0, 0), kind="PNG"),
+    ]
+    both = written(run(tmp_path, name, *more))
+    assert first.items() <= both.items() and len(both) == 7
+    for pictures in ([*pictures, *more], [*more, *pictures], more):
+        assert written(run(tmp_path, name, *pictures)) == both
+
+
+@pytest.mark.parametrize("name", ["snapchat_messages", "snapchat_memories"])
+def test_videos_with_overlays_are_the_same_media(tmp_path, name):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    film = video(tmp_path / "a/p.mp4", 1)
+    overlays = []
+    for i in range(2):
+        overlays.append(tmp_path / f"overlay{i}.png")
+        Image.new("RGBA", (64, 48), (0, 255 * i, 0, 255)).save(overlays[-1])
+
+    def process(overlay, folder):
+        """Returns the SHA-256 and the media hash of each video."""
+        output = run(tmp_path, name, film, overlays=[overlay], folder=folder)
+        assert not list(output.rglob(".*.mkv"))
+        videos = list(output.rglob("*.mkv"))
+        media = read_media(videos, show_progress=False)
+        return {
+            hashlib.sha256(p.read_bytes()).hexdigest(): media[p].hash for p in videos
+        }
+
+    first = process(overlays[0], "output")
+    again = process(overlays[0], "output")
+    elsewhere = process(overlays[0], "another")
+    assert len(first) == len(again) == len(elsewhere) == 1
+    assert first.keys() != again.keys()  # Encoded again
+    assert [*first.values()] == [*again.values()] == [*elsewhere.values()]
+
+    other = process(overlays[1], "third")
+    assert None not in other.values()
+    assert [*other.values()] != [*first.values()]
 
 
 @pytest.mark.parametrize("name", ["snapchat_messages", "snapchat_memories"])

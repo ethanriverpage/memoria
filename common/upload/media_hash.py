@@ -8,6 +8,9 @@ match too much: it leaves out what a decoder needs to read the data, such as the
 the palette or the quantization tables, and videos that are attached to a photo. Two
 plain pictures of different shapes can have the same ImageDataHash. So the media hash
 here combines it with those parts. It has to be exact: a wrong match loses a photo.
+
+A video with an overlay is encoded again in every run, and is never the same file twice.
+It is recognized by the video and the overlay that it was made from.
 """
 
 import hashlib
@@ -23,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, NamedTuple, Optional, Sequence
 
+from common.files.written import read_record
 from common.output.progress import futures_progress
 
 logger = logging.getLogger(__name__)
@@ -129,10 +133,11 @@ def _read_batch(files: Sequence[Path]) -> Dict[Path, Media]:
         logger.warning("ExifTool could not read %d file(s): %s", len(files), e)
         tags = {}
     result = {}
+    records: Dict[Path, Dict[str, str]] = {}
     for path in files:
         found = tags.get(str(path), {})
         try:
-            media_hash = _hash_media(path, found)
+            media_hash = _hash_overlay_video(path, records) or _hash_media(path, found)
         except Exception as e:  # Decoders fail in many ways on damaged files
             logger.debug("Could not hash %s: %s", path, e)
             media_hash = None
@@ -181,6 +186,27 @@ def _tag(tags: Dict[str, Any], name: str) -> Optional[str]:
 def _content_id(tags: Dict[str, Any]) -> Optional[str]:
     # The same tags in the same order as Immich
     return _tag(tags, "ContentIdentifier") or _tag(tags, "MediaGroupUUID")
+
+
+def _hash_overlay_video(
+    path: Path, records: Dict[Path, Dict[str, str]]
+) -> Optional[str]:
+    """Return the media hash of a video that memoria put an overlay on.
+
+    Args:
+        path: The file.
+        records: What the files in each folder were made from. Filled when needed.
+
+    Returns:
+        The hash, or None if it is another file or its sources aren't known.
+    """
+    if path.suffix.lower() != ".mkv" or path.stat().st_size == 0:
+        return None
+    if path.parent not in records:
+        records[path.parent] = read_record(path.parent)
+    source = records[path.parent].get(path.name, "")
+    # Only sources with an overlay have two parts
+    return combine("overlay", source) if "+" in source else None
 
 
 def _hash_media(path: Path, tags: Dict[str, Any]) -> Optional[str]:
