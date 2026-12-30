@@ -84,6 +84,8 @@ _ADDED_COLUMNS = {
     "messages_started_at": "TEXT",
     "messages_finished_at": "TEXT",
     "messages_result": "TEXT",
+    "from_command_line": "INTEGER NOT NULL DEFAULT 0",
+    "command_output": "TEXT",
 }
 
 
@@ -119,6 +121,10 @@ class Run:
     messages_started_at: Optional[str] = None
     messages_finished_at: Optional[str] = None
     messages_result: Optional[Dict[str, Any]] = None  # Counts, and maybe an error
+    from_command_line: bool = False  # The site only lists it
+    # Whole path of the output folder of such a run, if known. Others can use it as well,
+    # so nothing in it is certain to be from this run
+    command_output: Optional[str] = None
 
     @property
     def is_over(self) -> bool:
@@ -174,6 +180,16 @@ def now() -> str:
     return format_time(utc_now())
 
 
+def _encode(values: Dict[str, Any]) -> Dict[str, Any]:
+    """Return values of columns the way they are stored."""
+    return {
+        name: json.dumps(value)
+        if name in ("progress", "messages_result") and value is not None
+        else value
+        for name, value in values.items()
+    }
+
+
 class RunStore:
     """Reads and writes runs. Can be used from several threads."""
 
@@ -201,7 +217,10 @@ class RunStore:
         upload_of: Optional[str] = None,
         **values: Any,
     ) -> Run:
-        """Add a run to the end of the queue. values are for other columns."""
+        """Add a run to the end of the queue. values are for other columns.
+
+        With another state than QUEUED among them, it is only listed.
+        """
         columns = {
             "id": id,
             "state": QUEUED,
@@ -210,7 +229,7 @@ class RunStore:
             "output": output,
             "upload_of": upload_of,
             "created_at": now(),
-            **values,
+            **_encode(values),
         }
         with self._lock:
             self._insert(columns)
@@ -227,9 +246,7 @@ class RunStore:
 
     def update(self, id: str, **values: Any) -> None:
         """Change columns of a run."""
-        for name in ("progress", "messages_result"):
-            if values.get(name) is not None:
-                values[name] = json.dumps(values[name])
+        values = _encode(values)
         columns = ", ".join(f"{name} = ?" for name in values)
         with self._lock:
             self._db.execute(
@@ -270,7 +287,8 @@ class RunStore:
     def with_output(self) -> List[Run]:
         """List the runs that made an output of their own, oldest first."""
         return self._select(
-            "WHERE output != '' AND upload_of IS NULL ORDER BY number"
+            "WHERE (output != '' OR command_output IS NOT NULL) AND upload_of IS NULL"
+            " ORDER BY number"
         )
 
     def importing(self) -> List[Run]:
@@ -394,7 +412,13 @@ class RunStore:
         for row in rows:
             columns = dict(row)
             columns["exports"] = json.loads(columns["exports"])
-            for name in ("upload", "process", "messages", "replace_messages"):
+            for name in (
+                "upload",
+                "process",
+                "messages",
+                "replace_messages",
+                "from_command_line",
+            ):
                 columns[name] = bool(columns[name])
             for name in ("progress", "messages_result"):
                 if columns[name]:

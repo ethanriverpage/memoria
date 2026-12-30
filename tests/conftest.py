@@ -53,6 +53,13 @@ def separate_upload_database(tmp_path_factory, monkeypatch) -> None:
     monkeypatch.setenv("UPLOAD_DATABASE_PATH", str(folder / "uploads.db"))
 
 
+@pytest.fixture(autouse=True)
+def separate_site_data(tmp_path_factory, monkeypatch) -> None:
+    """Keep tests from recording their runs in the user's own web interface."""
+    monkeypatch.delenv("MEMORIA_DATA", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path_factory.mktemp("site_data")))
+
+
 @pytest.fixture(scope="session")
 def project_root() -> Path:
     """Return the project root directory."""

@@ -122,6 +122,19 @@ class JsonlEvents:
             os.close(fd)
 
 
+class SeveralEvents:
+    """Passes events on to several sinks."""
+
+    def __init__(self, *sinks: EventSink):
+        self._sinks = [sink for sink in sinks if sink.enabled]
+        self.enabled = bool(self._sinks)
+
+    def emit(self, type: str, **fields: Any) -> None:
+        """Report an event to all of them."""
+        for sink in self._sinks:
+            sink.emit(type, **fields)
+
+
 def warn(events: EventSink, code: str, **fields: Any) -> None:
     """Report a problem that doesn't stop the run."""
     events.emit("warning", code=code, message=WARNINGS[code], **fields)
