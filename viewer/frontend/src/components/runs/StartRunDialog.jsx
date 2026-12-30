@@ -133,7 +133,7 @@ function StartRunDialog({ exports, status, defaults, onStarted, onChange, onClos
         )}
         {withFiles.length > 0 && renderPart(
           'upload', upload, 'Upload to Immich',
-          !canUpload && "Immich isn't configured", !canUpload || !process
+          !canUpload && "Immich isn't set up. Connect it in Settings", !canUpload || !process
         )}
       </Group>
       {messages && !isContacts && (

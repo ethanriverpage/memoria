@@ -41,7 +41,7 @@ function UploadAgainDialog({ run, canUpload, onStarted, onClose }) {
     >
       <UploadTarget albums={run.upload_again.albums} />
       {!canUpload && (
-        <Notice tone="error">Immich isn&apos;t configured.</Notice>
+        <Notice tone="error">Immich isn&apos;t set up. Connect it in Settings.</Notice>
       )}
       {error && <Notice tone="error">{error}</Notice>}
     </Dialog>

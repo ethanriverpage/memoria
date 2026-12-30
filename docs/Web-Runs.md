@@ -95,7 +95,7 @@ You can import a moved export again, which adds only messages that are not there
 - A step goes on if the site stops, and the site finds it again after a restart. If it ended in the meantime, the next step starts then. If you use a service manager or a container, make sure that it doesn't stop all processes together with the site (`KillMode=process` in systemd). On Windows, adding messages stops together with the site.
 - Cancelling stops the whole run. What it made so far is kept, but it is incomplete. Processing and uploading are forced to stop after 15 seconds. Messages that were already added stay, and are made ready to browse first, which can take a few minutes.
 - Only one job at a time can change the messages. While they are being added, merging, deleting data and similar changes are refused, and `update-paths` too. A run waits until such a job is done.
-- Settings come from the environment and from `.env` in the folder where you start the site, as on the command line. Runs use the same list of earlier uploads as the command line (`UPLOAD_DATABASE_PATH`). The settings include the Immich key, which is never shown, stored or logged. `MEMORIA_PARALLEL` is ignored.
+- Settings come from the environment and from `.env` in the folder where you start the site, as on the command line. Runs use the same list of earlier uploads as the command line (`UPLOAD_DATABASE_PATH`). What is missing there comes from [Settings](#immich). The Immich key is never shown or logged. `MEMORIA_PARALLEL` is ignored.
 - What a run did is in `runs.db` and `runs/` in the data folder. The logs and the results of checks there contain file names, so keep the folder private.
 
 ## Finding out what went wrong
@@ -157,6 +157,21 @@ If a Snapchat message has several videos or overlays, memoria [can't tell which 
 - For output of the command line, start the site with `--older-output DIR`. If there is something to match anywhere in that folder, **Match Snapchat overlays** is above the list of exports. Don't upload or process that output at the same time, as the site can't know about it. If Immich is configured, the new videos are uploaded, and nothing else from that folder.
 - The site shows the new videos right away, also in chats.
 - Processing the same export again starts over with the videos without overlay. The site goes on showing the ones that you matched, as long as you keep their output.
+
+## Immich
+
+Settings > General connects the site to Immich, for uploads, checks and captions. Enter the address and an API key. Before they are saved, the site checks that Immich accepts the key and that it has the [permissions](Immich-Upload#the-list-of-uploads) it needs. You can also choose how many files are uploaded at once, and whether they get a tag with their platform. Runs that have started keep the settings they had.
+
+- What is set in the environment or in `.env` wins, and the page says so. If the key is set there, the address has to be set there too, so that nobody can send your key to another address.
+- This needs a password for the site, and doesn't work on Windows.
+- The address and key are in `immich.json` in the data folder, which only you can read. The key is never sent back to the page. **Delete all data** deletes the file too.
+
+| Request | What it does |
+|---------|--------------|
+| `GET /api/immich` | The settings in use, without the key. `from_environment` lists those that can't be changed here |
+| `PUT /api/immich` | Checks and saves the connection: `{"url": "https://immich.example.com", "key": "..."}` |
+| `PATCH /api/immich` | Changes how to upload: `{"concurrency": 4, "tag_platforms": true}`. Both are optional |
+| `DELETE /api/immich` | Forgets the address and key |
 
 ## Contact names in captions
 

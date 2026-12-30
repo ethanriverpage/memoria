@@ -125,7 +125,7 @@ def _set_up_runs(
         data,
         exports,
         output,
-        env_file=env_file if env_file.is_file() else None,
+        env_file=env_file,
         messages=MessageFolder(messages),
         processing_off=off,
         detached=sys.platform != "win32",
@@ -151,6 +151,23 @@ def _set_up_captions(data: Path, login: bool) -> object:
     if sys.platform == "win32":
         return RunsOff("NOT_SUPPORTED", "This is not available on Windows.")
     return CaptionJobs(data, Path.cwd())
+
+
+def _set_up_immich(data: Path, login: bool) -> object:
+    """Return the settings for Immich, which need a password to be seen or changed."""
+    from viewer.immich import ImmichSettings
+    from viewer.runs.manager import RunsOff
+
+    off = None
+    if not login:
+        off = RunsOff(
+            "LOGIN_OFF",
+            "This can't be changed here because the site has no password. Start memoria "
+            "serve without --no-login to use it.",
+        )
+    if sys.platform == "win32":
+        off = RunsOff("NOT_SUPPORTED", "Uploads from here don't work on Windows.")
+    return ImmichSettings(data, Path.cwd() / ".env", off)
 
 
 def main(argv: list[str]) -> int:
@@ -208,6 +225,7 @@ def main(argv: list[str]) -> int:
         data, run_exports, run_output, not args.no_login, exports, older_output
     )
     app.state.captions = _set_up_captions(data, not args.no_login)
+    app.state.immich = _set_up_immich(data, not args.no_login)
     authenticator = None if args.no_login else Authenticator(password_file)
     uvicorn.run(
         create_site(app, authenticator),
