@@ -47,7 +47,7 @@ CASES = {
         {"platform": "Discord"},
         {"type": "dm", "title": "Direct Message with sam#0"},
         {"type": "dm", "title": "Direct Message with kim#0"},
-        ['me in "DM with kim": "second"', 'me in "DM with sam": "first"'],
+        ['Alex in "DM with kim": "second"', 'Alex in "DM with sam": "first"'],
     ),
 }
 

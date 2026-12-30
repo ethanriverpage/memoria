@@ -143,8 +143,8 @@ def merge_descriptions(current: str, others: Iterable[str]) -> str:
 def correct_senders(description: str) -> str:
     """Name the owner of an export as "me" where older descriptions didn't.
 
-    Only where the description alone shows that they sent the message: a Discord export
-    only has messages of its owner, and combined messages from Google Voice had the
+    Only where the description alone shows that they sent the message: on Discord, only
+    messages of the owner used to have no sender, and combined messages from Google Voice had the
     username of the export.
     """
     source: List[str] = []

@@ -59,7 +59,7 @@ def catalog(tmp_path, processor, conversation, message, **metadata):
             "Discord",
             DiscordProcessor,
             {"type": "dm", "title": "Direct Message with friend#0"},
-            {},
+            {"sender": None},  # Only the owner has no name
             '+Discord/jane: me in "DM with friend": "Hi"',
         ),
         (
@@ -67,7 +67,7 @@ def catalog(tmp_path, processor, conversation, message, **metadata):
             DiscordProcessor,
             {"type": "server", "title": "general in Club", "guild_name": "Club"},
             {},
-            '+Discord/jane: me in "#general in Club": "Hi"',
+            '+Discord/jane: Ann Lee in "#general in Club": "Hi"',
         ),
         (
             "Google Chat",

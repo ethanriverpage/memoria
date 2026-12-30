@@ -138,7 +138,7 @@ No. Encrypted iPhone backups must be decrypted first using tools like iMazing, i
 
 ### Why are only my sent messages included?
 
-Discord's "Request My Data" export only includes messages sent by you. Received messages from other users are not included. This is a limitation of Discord's export system, not Memoria. The web interface can also read [whole chats from DiscordChatExporter](Discord-Export#both-sides-of-a-chat), which has its own risks.
+Discord's "Request My Data" export only includes messages sent by you. Received messages from other users are not included. This is a limitation of Discord's export system, not Memoria. Memoria can also read [whole chats from DiscordChatExporter](Discord-Export#both-sides-of-a-chat), which has its own risks.
 
 ### Why are some attachments missing or failed to download?
 

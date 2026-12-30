@@ -15,6 +15,7 @@ JANE, BO, ME = (f'\n  - {name} in "Trip": "Hi"' for name in ("Jane Doe", "Bo", "
 BO_CHAT, ME_CHAT = (f'\n  - {name} in "Bo"' for name in ("Bo", "me"))
 
 DISCORD = 'Source: Discord/jane\n  - {}in "DM with friend": "Seen in "x""'
+BO_DISCORD = '\n  - bo in "DM with friend": "Seen in "x""'
 VOICE = "Source: Google/jane/voice"
 NOBODY, ANN, I = (f'\n  - {name}in "Trip"' for name in ("", "Ann ", "me "))
 PHOTOS = "Source: Google/jane/photos"
@@ -57,10 +58,11 @@ IN_ONE, IN_TWO = (
         (INSTA + JANE, INSTA + ME_CHAT, INSTA + JANE + ME_CHAT),
         # Another platform always had "me", or doesn't use it
         (CHAT, CHAT.replace("Ann", "me"), CHAT + '\n  - me in "One": "Hi"'),
-        # There used to be no sender. Discord exports only have messages of the owner
+        # There used to be no sender. On Discord that was always the owner
         (DISCORD.format(""), DISCORD.format("me "), DISCORD.format("me ")),
         (DISCORD.format("me "), DISCORD.format(""), None),
         (DISCORD.format(""), "", DISCORD.format("me ")),
+        (DISCORD.format(""), DISCORD.format("bo "), DISCORD.format("me ") + BO_DISCORD),
         (DISCORD.format(""), CHAT, DISCORD.format("me ") + "\n" + CHAT),
         (VOICE + NOBODY, VOICE + ANN, VOICE + ANN),
         (VOICE + ANN, VOICE + NOBODY, None),
