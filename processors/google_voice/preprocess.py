@@ -449,10 +449,10 @@ class GoogleVoicePreprocessor(PreprocessorBase):
             # Process messages
             messages = []
             for msg in parser.messages:
-                # Replace "Me" with export username
+                # The owner is "me", as in the other processors
                 sender = msg["sender"]
                 if sender == "Me":
-                    sender = self.export_username
+                    sender = "me"
 
                 timestamp = (
                     self.parse_timestamp(msg["timestamp"]) if msg["timestamp"] else None

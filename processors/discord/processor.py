@@ -169,8 +169,7 @@ class DiscordProcessor(ProcessorBase):
                 result["conversation"] = f"{guild_name} / {channel_title}"
             elif channel_title:
                 result["conversation"] = channel_title
-            if "sender" in entry:
-                result["sender"] = entry["sender"]
+            result["sender"] = "me"  # An export only has messages of its owner
             if "timestamp" in entry:
                 result["timestamp"] = entry["timestamp"]
             if "content" in entry:
@@ -250,6 +249,7 @@ def _source_entry(occurrence: Occurrence, export_username: str) -> SourceEntry:
     return SourceEntry(
         processor=PLATFORM_DISCORD,
         username=export_username,
+        sender="me",  # An export only has messages of its owner
         conversation=conv_name,
         content=occurrence.message.get("content", ""),
     )

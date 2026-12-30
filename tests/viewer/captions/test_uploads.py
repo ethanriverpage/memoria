@@ -224,3 +224,48 @@ def test_deleted_captions_file_does_not_stop_uploads(world):
 def test_what_counts_as_an_edit(current, edited):
     saved = Saved(ORIGINAL, renamed("Jordan"), ORIGINAL)
     assert saved.is_edited(current) == edited
+
+
+def test_discord_captions_without_a_sender(world):
+    """The files from before are enough to correct the captions."""
+    old = 'Source: Discord/jane\n  - in "DM with riley_m": "Hi"'
+    new = 'Source: Discord/jane\n  - {}in "DM with {}": "Hi"'
+    contact = world.contact("Riley", ("vcard", "phone", "+14045550177", "riley_m"))
+    file = world.file("a", old)
+    world.upload(file)
+    photo = world.immich.find("a.jpg")
+    world.run("--apply", "--match-names")
+    assert caption(photo) == new.format("", "Riley")
+
+    world.upload(world.file("b", old, progressive=True))
+    assert caption(photo) == new.format("me ", "Riley")
+    world.rename(contact, "Riley Moss")
+    world.run("--apply", "--match-names")
+    assert caption(photo) == new.format("me ", "Riley Moss")
+    world.run("--undo", "--apply")
+    assert caption(photo) == new.format("me ", "riley_m")
+
+
+def test_google_voice_captions_without_a_sender(world):
+    text = 'Source: Google/jane/voice\n  - {}in "DM with {}"'
+    world.upload(world.file("a", text.format("", PHONE)))
+    photo = world.immich.find("a.jpg")
+    second = world.file("b", text.format("me ", PHONE), progressive=True)
+    world.upload(second)
+    assert caption(photo) == text.format("me ", PHONE)
+
+    # With contact names, it stays as it is
+    photo["exifInfo"]["description"] = text.format("", PHONE)
+    world.run("--apply")
+    assert caption(photo) == text.format("", "Jordan")
+    world.upload(second)
+    assert caption(photo) == text.format("", "Jordan")
+
+
+def test_sending_an_old_discord_file_again_corrects_its_caption(world):
+    file = world.file("a", 'Source: Discord/jane\n  - in "Trip"')
+    world.upload(file)
+    photo = world.immich.find("a.jpg")
+    photo["exifInfo"]["description"] = 'Source: Discord/jane\n  - in "Trip"'
+    world.upload(file)
+    assert caption(photo) == 'Source: Discord/jane\n  - me in "Trip"'
