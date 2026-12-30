@@ -39,12 +39,12 @@ function describeItem(item) {
   ].filter(Boolean).join(' ');
 }
 
-/** A photo or video in the grid. */
-function MediaTile({ item, onOpen }) {
+/** A photo or video in a grid. */
+export function MediaTile({ item, label, onOpen }) {
   const [failed, setFailed] = useState(false);
   const url = item.thumbnail_url || (!item.is_video && item.media_url);
   return (
-    <button type="button" className={styles.tile} aria-label={describeItem(item)} onClick={onOpen}>
+    <button type="button" className={styles.tile} aria-label={label || describeItem(item)} onClick={onOpen}>
       {url && !failed ? (
         <img src={`${API_HOST}${url}`} alt="" loading="lazy" onError={() => setFailed(true)} />
       ) : (

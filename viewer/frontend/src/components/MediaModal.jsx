@@ -109,10 +109,11 @@ function getOrigin(item) {
 /**
  * A photo or video in full size, next to its messages, if it has any, and details.
  *
+ * @param {React.ReactNode} info - What to show next to it, instead of its messages
  * @param {function} onPrevious - Shows the previous item. Null if there is none.
  * @param {function} onNext - Shows the next item. Null if there is none.
  */
-function MediaModal({ item, onClose, onPrevious, onNext }) {
+function MediaModal({ item, info, onClose, onPrevious, onNext }) {
   const handleKeyDown = (e) => {
     // The arrow keys seek in videos, and scroll the messages
     if (e.target.closest('video, [role="region"]')) return;
@@ -128,7 +129,7 @@ function MediaModal({ item, onClose, onPrevious, onNext }) {
     })}`;
   };
 
-  const origin = getOrigin(item);
+  const origin = info ? null : getOrigin(item);
   const kind = item.is_video ? 'Video' : 'Photo';
   const details = [
     ['Name', item.filename],
@@ -141,7 +142,7 @@ function MediaModal({ item, onClose, onPrevious, onNext }) {
     <Dialog
       full
       keepOnNavigate
-      title={`${kind} from ${origin.name}`}
+      title={origin ? `${kind} from ${origin.name}` : `${kind} ${item.filename || ''}`}
       onClose={onClose}
       onKeyDown={handleKeyDown}
     >
@@ -180,37 +181,41 @@ function MediaModal({ item, onClose, onPrevious, onNext }) {
         </div>
 
         <aside className={styles.info} aria-label="Details">
-          <div className={styles.origin}>
-            {item.message_id ? (
-              <Avatar name={origin.name} photoUrl={origin.photoUrl} isMe={origin.isMe} size={38} />
-            ) : <PlatformIcon platform={item.platform} size="xl" decorative />}
-            <div className={styles.originText}>
-              <h2 className={styles.name}>{origin.name}</h2>
-              {origin.detail && <p className={styles.secondary}>{origin.detail}</p>}
-              <p className={styles.secondary}>{formatFullTimestamp(item.timestamp)}</p>
-            </div>
-          </div>
-          {item.caption && <p className={styles.caption} dir="auto">{item.caption}</p>}
-          {item.message_id && (
+          {info || (
             <>
-              <MessageContext itemId={item.id} />
-              <Button icon="message" onClick={showConversation}>Show in conversation</Button>
+              <div className={styles.origin}>
+                {item.message_id ? (
+                  <Avatar name={origin.name} photoUrl={origin.photoUrl} isMe={origin.isMe} size={38} />
+                ) : <PlatformIcon platform={item.platform} size="xl" decorative />}
+                <div className={styles.originText}>
+                  <h2 className={styles.name}>{origin.name}</h2>
+                  {origin.detail && <p className={styles.secondary}>{origin.detail}</p>}
+                  <p className={styles.secondary}>{formatFullTimestamp(item.timestamp)}</p>
+                </div>
+              </div>
+              {item.caption && <p className={styles.caption} dir="auto">{item.caption}</p>}
+              {item.message_id && (
+                <>
+                  <MessageContext itemId={item.id} />
+                  <Button icon="message" onClick={showConversation}>Show in conversation</Button>
+                </>
+              )}
+              <Group>
+                {item.message_id && (
+                  <Row
+                    label="Platform"
+                    value={
+                      <>
+                        <PlatformIcon platform={item.platform} size="xs" decorative />
+                        {getPlatformName(item.platform)}
+                      </>
+                    }
+                  />
+                )}
+                {details.map(([label, value]) => <Row key={label} label={label} value={value} />)}
+              </Group>
             </>
           )}
-          <Group>
-            {item.message_id && (
-              <Row
-                label="Platform"
-                value={
-                  <>
-                    <PlatformIcon platform={item.platform} size="xs" decorative />
-                    {getPlatformName(item.platform)}
-                  </>
-                }
-              />
-            )}
-            {details.map(([label, value]) => <Row key={label} label={label} value={value} />)}
-          </Group>
         </aside>
       </div>
     </Dialog>

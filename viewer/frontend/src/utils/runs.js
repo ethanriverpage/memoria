@@ -131,12 +131,23 @@ function describeFilesStatus(run) {
     return { label, icon: 'alert', tone: 'danger' };
   }
   // Neither a success nor a failure
+  if (run.state === 'succeeded' && countLost(run)) {
+    return { label: `${label}, ${describeLost(run)}`, icon: 'alert' };
+  }
   if (run.state === 'succeeded' && run.files_set_aside) {
     const count = run.files_set_aside.toLocaleString();
     const done = run.upload ? 'Uploaded' : 'Processed';
     return { label: `${done}, ${count} ${run.upload ? 'left out' : 'set aside'}`, icon: 'alert' };
   }
   return { ...status, label };
+}
+
+/** Files that nothing is known about, or folders that could have some. */
+export const countLost = (run) => (run.files_unaccounted || 0) + (run.folders_unreadable || 0);
+
+function describeLost({ files_unaccounted: files, folders_unreadable: folders }) {
+  return files
+    ? `${files.toLocaleString()} not accounted for` : `${plural(folders, 'folder')} unreadable`;
 }
 
 /** What a run did before a check found files missing. */
@@ -264,6 +275,7 @@ function describeSuccess(run) {
   const upload = (files.total || run.upload_of) && UPLOAD_OUTCOMES[run.upload_result];
   const parts = [upload || describeFiles(files)];
   if (upload && files.failed) parts.push(`${files.failed.toLocaleString()} failed`);
+  if (countLost(run)) parts.push(describeLost(run));
   if (run.files_set_aside) {
     parts.push(`${run.files_set_aside.toLocaleString()} ${run.upload ? 'left out' : 'set aside'}`);
   }

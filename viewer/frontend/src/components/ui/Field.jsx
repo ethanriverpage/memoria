@@ -81,7 +81,10 @@ export function SegmentedControl({ options, value, onChange, label }) {
   );
 }
 
-/** Switch between pages, looking like a segmented control. */
+/**
+ * Switch between pages, looking like a segmented control. An option can have a count, with
+ * a countLabel for screen readers.
+ */
 export function TabBar({ options, value, onChange, label }) {
   return (
     <nav className={styles.segments} aria-label={label}>
@@ -93,7 +96,14 @@ export function TabBar({ options, value, onChange, label }) {
           aria-current={option.value === value ? 'page' : undefined}
           onClick={() => onChange(option.value)}
         >
-          {option.label}
+          <span>
+            {option.label}
+            {option.count > 0 && (
+              <span className={styles.count} aria-label={option.countLabel}>
+                {option.count > 999 ? '999+' : option.count}
+              </span>
+            )}
+          </span>
         </button>
       ))}
     </nav>
