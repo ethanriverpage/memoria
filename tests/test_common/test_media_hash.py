@@ -7,6 +7,7 @@ import subprocess
 import pytest
 from PIL import Image
 
+from common.files.written import RECORD_NAME
 from common.upload import media_hash
 from common.upload.media_hash import read_media
 from tests.helpers.media import animation, copy_with_details, picture, video
@@ -196,3 +197,15 @@ def test_videos_of_live_photos(tmp_path):
 def test_lengths(value, expected):
     """As JSON, which is what is hashed. 2 and 2.0 are different there."""
     assert json.dumps(media_hash._round(value)) == expected
+
+
+def test_unknown_mkv_is_compared_as_a_file(tmp_path):
+    """Without a record of an overlay, only the same file is the same media."""
+    first, second = video(tmp_path / "a.mkv", 1), video(tmp_path / "b.mkv", 2)
+    copy = tmp_path / "c.mkv"
+    shutil.copy(first, copy)
+    lines = [{"name": p.name, "source": "0123456789abcdef"} for p in (first, second)]
+    (tmp_path / RECORD_NAME).write_text("\n".join(map(json.dumps, lines)))
+    a, b, c = hashes(first, second, copy)
+    assert a == c != b
+    assert None not in (a, b)

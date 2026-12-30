@@ -7,10 +7,11 @@ import tempfile
 
 import pytest
 
+from common.files.sqlite import open_readonly
 from tests.helpers.export_state import snapshot
 from tests.helpers.sample_exports import copy_sample_exports
+from tests.helpers.wal import read_only, use_wal
 from viewer.processors.imessage import IMessageProcessor
-from viewer.processors.readonly import open_readonly
 from viewer.processors.types import NormalizedMessage
 
 SAMPLE = "imessage-mac-20251202"
@@ -28,29 +29,6 @@ def temporary(tmp_path, monkeypatch):
     folder.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(folder))
     return folder
-
-
-def use_wal(export, text=None):
-    """Put the database into WAL mode, with a change that is only in the -wal file."""
-    database = export / "chat.db"
-    writer = sqlite3.connect(database)
-    writer.execute("PRAGMA journal_mode = WAL")
-    if text is None:
-        writer.close()
-        assert not (export / "chat.db-wal").exists()
-        return
-    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    writer.execute("UPDATE message SET text = ? WHERE ROWID < 50", (text,))
-    writer.commit()
-    # Closing would move the change into the database, so take copies before that
-    wal = export / "copy"
-    shutil.copy(export / "chat.db-wal", wal)
-    main = export / "main"
-    shutil.copy(database, main)
-    writer.close()
-    os.replace(main, database)
-    os.replace(wal, export / "chat.db-wal")
-    (export / "chat.db-shm").unlink(missing_ok=True)
 
 
 def read_everything(export):
@@ -79,14 +57,8 @@ def test_database_in_wal_mode(export, temporary, pending):
 )
 def test_read_only_export(export, temporary, pending):
     use_wal(export, pending)
-    paths = [export, *export.rglob("*")]
-    for path in paths:
-        path.chmod(0o500 if path.is_dir() else 0o400)
-    try:
+    with read_only(export):
         assert read_everything(export)
-    finally:
-        for path in paths:
-            path.chmod(0o700)
     assert not list(temporary.iterdir())
 
 

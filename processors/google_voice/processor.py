@@ -171,13 +171,17 @@ class GoogleVoiceProcessor(ProcessorBase):
         input_path = Path(input_dir)
         threads = kwargs.get("threads", 4)
 
+        export_username = _read_export_username(input_path)
+
         def extract_preprocessed_metadata(entry: Dict[str, Any]) -> Dict[str, Any]:
             """Extract metadata from preprocessed entry."""
             result: Dict[str, Any] = {}
-            if "conversation_name" in entry:
-                result["conversation"] = entry["conversation_name"]
+            if "conversation_details" in entry:
+                result["conversation"] = _conversation_label(
+                    entry["conversation_details"]
+                )
             if "sender" in entry:
-                result["sender"] = entry["sender"]
+                result["sender"] = _sender_name(entry["sender"], export_username)
             if "timestamp" in entry:
                 result["timestamp"] = entry["timestamp"]
             return result
@@ -215,6 +219,24 @@ class GoogleVoiceProcessor(ProcessorBase):
 # ============================================================================
 # Helper Functions
 # ============================================================================
+
+
+def _sender_name(sender: Optional[str], export_username: Optional[str]) -> str:
+    """Return how a sender is named in descriptions.
+
+    Exports that were preprocessed before have the username of the export for messages
+    that its owner sent, instead of "me".
+    """
+    return "me" if sender and sender == export_username else sender or ""
+
+
+def _read_export_username(input_path: Path) -> Optional[str]:
+    """Return the username in the metadata of a preprocessed export, if there is one."""
+    metadata_file = input_path / "metadata.json"
+    if not metadata_file.exists():
+        return None
+    metadata = GoogleVoiceProcessor.load_metadata(metadata_file, validate=False)
+    return metadata.get("export_info", {}).get("export_username")
 
 
 def _conversation_label(conversation: Dict[str, Any]) -> str:
@@ -259,6 +281,9 @@ def _build_metadata_requests(
                     processor=PLATFORM_GOOGLE,
                     username=export_username,
                     service=SERVICE_VOICE,
+                    sender=_sender_name(
+                        occurrence.message.get("sender"), export_username
+                    ),
                     conversation=_conversation_label(occurrence.conversation),
                 )
                 for occurrence in occurrences

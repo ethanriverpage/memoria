@@ -33,7 +33,7 @@ CASES = {
         {"platform": "Google", "service": "voice"},
         {"conversation_name": "Sam"},
         {"conversation_name": "Kim"},
-        ['in "DM with Kim"', 'in "DM with Sam"'],
+        ['Alex in "DM with Kim"', 'Alex in "DM with Sam"'],
     ),
     "instagram_messages": (
         instagram_messages,
@@ -47,7 +47,7 @@ CASES = {
         {"platform": "Discord"},
         {"type": "dm", "title": "Direct Message with sam#0"},
         {"type": "dm", "title": "Direct Message with kim#0"},
-        ['in "DM with kim": "second"', 'in "DM with sam": "first"'],
+        ['Alex in "DM with kim": "second"', 'Alex in "DM with sam": "first"'],
     ),
 }
 
