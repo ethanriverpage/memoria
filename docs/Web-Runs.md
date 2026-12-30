@@ -62,7 +62,7 @@ Adding an export lets you browse and search it on the site. It reads the exports
 
 If a photo or video was processed, the site shows that file instead of the one in the export. So you see Snapchat overlays, for example. It doesn't matter whether you process an export before or after you add it.
 
-- It uses the output of all complete runs, and the folder from `--older-output`. If there are several versions, it shows the newest, but prefers one with an overlay.
+- It uses the output of all complete runs, also [those of the command line](#runs-of-the-command-line), and the folder from `--older-output`. If there are several versions, it shows the newest, but prefers one with an overlay.
 - It shows the original if there is no processed file, for example for PDFs, if you deleted the output, or if the output is from a version that didn't record where its files came from. Process the export again in that case.
 - If the same Snapchat video was sent with different overlays, or also without one, nothing says which message had which. The site then shows it without.
 - Browsers can't play the MKV files of videos with overlays, so the site converts them to MP4 the first time you open them. This needs ffmpeg and takes a few seconds. The converted videos are in `playable/` in the data folder, which is kept below 5 GB. You can delete it at any time.
@@ -95,8 +95,35 @@ You can import a moved export again, which adds only messages that are not there
 - A step goes on if the site stops, and the site finds it again after a restart. If it ended in the meantime, the next step starts then. If you use a service manager or a container, make sure that it doesn't stop all processes together with the site (`KillMode=process` in systemd). On Windows, adding messages stops together with the site.
 - Cancelling stops the whole run. What it made so far is kept, but it is incomplete. Processing and uploading are forced to stop after 15 seconds. Messages that were already added stay, and are made ready to browse first, which can take a few minutes.
 - Only one job at a time can change the messages. While they are being added, merging, deleting data and similar changes are refused, and `update-paths` too. A run waits until such a job is done.
-- Settings come from the environment and from `.env` in the folder where you start the site, as on the command line. Runs use the same list of earlier uploads as the command line (`UPLOAD_DATABASE_PATH`). The settings include the Immich key, which is never shown, stored or logged. `MEMORIA_PARALLEL` is ignored.
+- Settings come from the environment and from `.env` in the folder where you start the site, as on the command line. Runs use the same list of earlier uploads as the command line (`UPLOAD_DATABASE_PATH`). What is missing there comes from [Settings](#immich). The Immich key is never shown or logged. `MEMORIA_PARALLEL` is ignored.
 - What a run did is in `runs.db` and `runs/` in the data folder. The logs and the results of checks there contain file names, so keep the folder private.
+
+## On the command line
+
+`memoria.py runs` does the same as the Exports tab, while `memoria serve` is running:
+
+```bash
+./memoria.py runs exports                       # What there is to run
+./memoria.py runs start NAME --upload --follow  # Process and upload an export
+./memoria.py runs                               # List the runs
+./memoria.py runs follow run_0123456789ab
+./memoria.py runs cancel run_0123456789ab
+```
+
+- `start` processes the export. `--upload` also uploads it, and `--add-to-viewer` also adds its messages and media to the site. With `--no-process`, it does only the latter. Several exports each get their own run.
+- `follow` ends with the run. Its exit code is 0 if all of it worked, and 1 if not. Ctrl+C only stops following: use `cancel` to stop the run.
+- For a site on this computer, it needs no password if it can read the data folder. Set `--data` or `MEMORIA_DATA` if that isn't the default one. Otherwise it asks for the password.
+- `--url` is the address of the site, if it isn't `http://127.0.0.1:8000`.
+
+### Runs of the command line
+
+The site also lists runs that you start without it, such as `./memoria.py /path/to/exports/NAME -o /output`, and shows their exports as processed or uploaded.
+
+- The exports have to be in the folder of `--run-exports`. Runs with `--processor` are left out, as they do only a part of an export, and so are `--upload-only` and what only compares files with Immich.
+- The run needs the data folder of the site: the default one, or else `--data` or `MEMORIA_DATA`. The site must have used it before, but doesn't have to be running.
+- They appear when they are over. The site can't follow or cancel them, and doesn't wait for them before it starts its own.
+- Photos and videos from their output are [shown on the site](#processed-photos-and-videos). As other runs can use the same output folder, the site doesn't list problems with single files, check the archive, upload again or match overlays for them. Use [`--check-uploaded`](Immich-Upload#checking-that-everything-arrived), `--upload-only` and `--older-output` for that.
+- `--no-record` leaves a run out.
 
 ## Finding out what went wrong
 
@@ -169,6 +196,21 @@ If a Snapchat message has several videos or overlays, memoria [can't tell which 
 - The site shows the new videos right away, also in chats.
 - Processing the same export again starts over with the videos without overlay. The site goes on showing the ones that you matched, as long as you keep their output.
 
+## Immich
+
+Settings > General connects the site to Immich, for uploads, checks and captions. Enter the address and an API key. Before they are saved, the site checks that Immich accepts the key and that it has the [permissions](Immich-Upload#the-list-of-uploads) it needs. You can also choose how many files are uploaded at once, and whether they get a tag with their platform. Runs that have started keep the settings they had.
+
+- What is set in the environment or in `.env` wins, and the page says so. If the key is set there, the address has to be set there too, so that nobody can send your key to another address.
+- This needs a password for the site, and doesn't work on Windows.
+- The address and key are in `immich.json` in the data folder, which only you can read. The key is never sent back to the page. **Delete all data** deletes the file too.
+
+| Request | What it does |
+|---------|--------------|
+| `GET /api/immich` | The settings in use, without the key. `from_environment` lists those that can't be changed here |
+| `PUT /api/immich` | Checks and saves the connection: `{"url": "https://immich.example.com", "key": "..."}` |
+| `PATCH /api/immich` | Changes how to upload: `{"concurrency": 4, "tag_platforms": true}`. Both are optional |
+| `DELETE /api/immich` | Forgets the address and key |
+
 ## Contact names in captions
 
 Settings > Captions [writes the names of your contacts into the captions in Immich](Immich-Upload#contact-names-in-captions). It isn't a run, but it waits while a run uploads. It works without `--run-exports` and `--run-output`.
@@ -183,6 +225,8 @@ Settings > Captions [writes the names of your contacts into the captions in Immi
 ## API
 
 `upload_again` in a run is `null` if there is no reason to upload it again. Otherwise its `status` is `available` or `output_missing`, and `missing` says how many files a check found missing. `upload_of` is the ID of the original run, and `later_upload` the newest run that uploaded the same output.
+
+`from_command_line` says whether a run was [started without the site](#runs-of-the-command-line). Its `output` is the whole path of the folder, or only its name with `--no-login`.
 
 `messages` in a run is `null` if it adds nothing to the viewer. Its numbers include photos and videos without a message. Otherwise it has the `state`, a `reason` and `error` if it failed, what it is doing now in `current`, and the numbers `added`, `skipped` (they were there already), `failed`, `contacts_added` and `contacts_updated`. `process` says whether the run processes.
 

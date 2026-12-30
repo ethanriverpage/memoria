@@ -232,13 +232,7 @@ class GooglePhotosPreprocessor(PreprocessorBase):
 
         def has_files(album_dir: Path) -> bool:
             """Check if directory contains at least one file."""
-            try:
-                for item in album_dir.iterdir():
-                    if item.is_file():
-                        return True
-            except OSError:
-                pass
-            return False
+            return any(item.is_file() for item in album_dir.iterdir())
 
         for album_dir in iter_subdirs(
             self.photos_dir,
@@ -394,6 +388,8 @@ class GooglePhotosPreprocessor(PreprocessorBase):
                             (metadata_name, metadata_path)
                         )
 
+        except OSError:
+            raise  # The folder can't be read, so files would be missing
         except Exception as e:
             self.log_message(
                 "CATALOG_ERROR",
@@ -1095,7 +1091,11 @@ class GooglePhotosPreprocessor(PreprocessorBase):
             """Wrapper to include album_tuple in result for post-processing."""
             return (album_tuple, self._collect_album_tasks(album_tuple))
 
+        unreadable: List[OSError] = []
+
         def on_album_error(tid: Any, e: Exception) -> None:
+            if isinstance(e, OSError):
+                unreadable.append(e)
             self.log_message(
                 "ALBUM_PROCESSING_ERROR",
                 f"Failed to process album {tid}",
@@ -1112,6 +1112,9 @@ class GooglePhotosPreprocessor(PreprocessorBase):
             task_id_fn=lambda t: t[0],  # album_name
             on_error=on_album_error,
         )
+        if unreadable:
+            # Going on would leave out the files of these albums
+            raise unreadable[0]
 
         # Post-process results
         for album_tuple, result_data in results:

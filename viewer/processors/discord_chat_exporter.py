@@ -1,12 +1,18 @@
 """Reads the JSON files of DiscordChatExporter, which have both sides of a chat."""
 
-import json
 import logging
-import re
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Union
 from urllib.parse import urlparse
 
+from common.preprocess.discord_chat_exporter import (
+    DIRECT,
+    DIRECT_GROUP,
+    ChatExports,
+    attachment_name,
+    dicts,
+    message_parts,
+)
 from viewer.db.enums import MessageType, Platform, SystemAction
 from .base import parse_utc
 from .types import (
@@ -18,16 +24,6 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
-
-# How every file starts. Reading that is enough to recognize one
-_START = re.compile(r'\s*\{\s*"guild"\s*:\s*\{\s*"id"\s*:')
-_START_LENGTH = 200
-# How every complete file ends
-_END = re.compile(rb'"messageCount"\s*:\s*(\d+)\s*\}\s*$')
-_END_LENGTH = 200
-
-_DIRECT = "DirectTextChat"
-_DIRECT_GROUP = "DirectGroupTextChat"
 
 # What DiscordChatExporter describes in its own words. It only has numbers for some
 _SYSTEM_TYPES = {
@@ -44,45 +40,6 @@ _SYSTEM_TYPES = {
 }
 
 Record = Union[NormalizedConversation, NormalizedMessage]
-
-
-def find_files(folder: Path) -> list[Path]:
-    """List the files of DiscordChatExporter that are directly in a folder."""
-    try:
-        return sorted(
-            path
-            for path in folder.iterdir()
-            if path.suffix.lower() == ".json"
-            and not path.name.startswith(".")
-            and _is_export(path)
-        )
-    except OSError:
-        return []
-
-
-def count_messages(folder: Path) -> int:
-    """Count the messages, from what the files say about themselves."""
-    return sum(_read_count(path) or 0 for path in find_files(folder))
-
-
-def _is_export(path: Path) -> bool:
-    try:
-        with path.open(encoding="utf-8-sig", errors="replace") as file:
-            return bool(_START.match(file.read(_START_LENGTH)))
-    except OSError:
-        return False
-
-
-def _read_count(path: Path) -> Optional[int]:
-    """Read the number of messages. Returns None if the end of the file is missing."""
-    try:
-        with path.open("rb") as file:
-            size = file.seek(0, 2)
-            file.seek(max(0, size - _END_LENGTH))
-            found = _END.search(file.read())
-    except OSError:
-        return None
-    return int(found[1]) if found else None
 
 
 class DiscordChatExporterReader:
@@ -108,9 +65,7 @@ class DiscordChatExporterReader:
     ):
         self.folder = folder
         self.me = me
-        self._normalize = normalize
-        # Channel ID -> identifier and name of the other person in a direct chat
-        self._partners: dict[str, tuple[str, str]] = {}
+        self._exports = ChatExports(folder, me.identifier if me else None, normalize)
     
     def extract(self) -> Iterator[Record]:
         """
@@ -120,72 +75,16 @@ class DiscordChatExporterReader:
             ValueError: If a file is incomplete, or if it isn't clear who the owner is.
                 Messages are not imported twice, so this can't be corrected later
         """
-        files = find_files(self.folder)
-        broken = [path.name for path in files if _read_count(path) is None]
-        if broken:
-            raise ValueError(
-                f"{len(broken)} files are incomplete, such as \"{broken[0]}\". "
-                "Export these chats again, or remove the files."
-            )
-        if self.me is None:
-            raise ValueError(
-                "Rename the folder to discord-USERNAME-YYYYMMDD, with your Discord "
-                "username, so that your own messages can be recognized."
-            )
-        self._find_partners(files)
-        for path in files:
-            yield from self._read_file(path)
+        for data in self._exports.read():
+            yield from self._read_chat(data)
     
-    def _find_partners(self, files: list[Path]) -> None:
-        """Find out who the direct chats are with, which can be in several files."""
-        people: dict[str, dict[str, str]] = {}
-        for path in files:
-            if self._read_channel_type(path) != _DIRECT:
-                continue
-            data = self._load(path)
-            found = people.setdefault(str(data["channel"]["id"]), {})
-            for message in _dicts(data.get("messages")):
-                author = message.get("author")
-                if isinstance(author, dict) and author.get("name"):
-                    found[self._identifier(author)] = _display_name(author)
-        for channel_id, found in people.items():
-            others = [p for p in found.items() if p[0] != self.me.identifier]
-            if len(others) > 1:
-                raise ValueError(
-                    f"\"{self.me.identifier}\" is in the name of the folder, but isn't "
-                    "one of the two people in a direct chat. Rename the folder to "
-                    "discord-USERNAME-YYYYMMDD, with your Discord username."
-                )
-            if others:
-                self._partners[channel_id] = others[0]
-    
-    @staticmethod
-    def _read_channel_type(path: Path) -> Optional[str]:
-        """Read the type of the channel, without the messages of a large server."""
-        with path.open(encoding="utf-8-sig") as file:
-            start = file.read(20_000)
-        found = re.search(r'"channel"\s*:\s*\{\s*"id"\s*:\s*"\d+",\s*"type"\s*:\s*"(\w+)"', start)
-        return found[1] if found else None
-    
-    @staticmethod
-    def _load(path: Path) -> dict:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-            data["channel"]["id"]
-        except (ValueError, KeyError, TypeError):
-            raise ValueError(
-                f"\"{path.name}\" is damaged. Export this chat again, or remove the file."
-            ) from None
-        return data
-    
-    def _read_file(self, path: Path) -> Iterator[Record]:
-        data = self._load(path)
+    def _read_chat(self, data: dict) -> Iterator[Record]:
         channel = data["channel"]
         channel_id = str(channel["id"])
         is_first = True
-        for item in _dicts(data.get("messages")):
+        for item in dicts(data.get("messages")):
             try:
-                records = self._parse_message(item, channel_id, path.parent)
+                records = self._parse_message(item, channel_id)
             except Exception as e:
                 logger.warning(f"Failed to parse a Discord message: {type(e).__name__}")
                 continue
@@ -198,18 +97,20 @@ class DiscordChatExporterReader:
         self, channel_id: str, channel: dict, guild: Any
     ) -> NormalizedConversation:
         name = channel.get("name")
-        if channel.get("type") == _DIRECT:
+        if channel.get("type") == DIRECT:
             # Without a message of theirs, there is a name but no username
-            identifier, display_name = self._partners.get(
-                channel_id, (f"unknown-{channel_id}", name or "Unknown user")
-            )
+            identifier, display_name = f"unknown-{channel_id}", name or "Unknown user"
+            partner = self._exports.partners.get(channel_id)
+            if partner:
+                identifier = self._exports.identify(partner)
+                display_name = _display_name(partner)
             return NormalizedConversation(
                 platform=Platform.DISCORD,
                 platform_id=channel_id,
                 participant_identifiers=[identifier],
                 participant_display_names={identifier: display_name},
             )
-        if channel.get("type") == _DIRECT_GROUP:
+        if channel.get("type") == DIRECT_GROUP:
             name = name or "Group chat"
         elif name and isinstance(guild, dict) and guild.get("name"):
             name = f"{name} in {guild['name']}"
@@ -222,30 +123,27 @@ class DiscordChatExporterReader:
             participant_identifiers=[self.me.identifier],
         )
     
-    def _parse_message(
-        self, item: dict, channel_id: str, folder: Path
-    ) -> list[NormalizedMessage]:
+    def _parse_message(self, item: dict, channel_id: str) -> list[NormalizedMessage]:
         """Parse a message and the reactions to it. Returns nothing if it is empty."""
         message_id = str(item["id"])
         author = item["author"]
-        forwarded = item.get("forwardedMessage")
-        parts = [item] + ([forwarded] if isinstance(forwarded, dict) else [])
+        parts = message_parts(item)
         
         texts = [part.get("content") for part in parts]
         attachments = [
-            self._parse_attachment(attachment, folder)
+            self._parse_attachment(attachment)
             for part in parts
-            for attachment in _dicts(part.get("attachments"))
+            for attachment in dicts(part.get("attachments"))
         ]
         has_files = bool(attachments)
-        for sticker in (s for part in parts for s in _dicts(part.get("stickers"))):
+        for sticker in (s for part in parts for s in dicts(part.get("stickers"))):
             if sticker.get("format") == "Lottie":  # An animation that nothing here can show
                 texts.append(f"Sticker: {sticker.get('name')}")
             else:
                 url = str(sticker.get("sourceUrl") or "")
                 name = f"{sticker.get('name')}{Path(urlparse(url).path).suffix}"
                 attachments.append(
-                    self._parse_attachment({**sticker, "url": url, "fileName": name}, folder)
+                    self._parse_attachment({**sticker, "url": url, "fileName": name})
                 )
         text = "\n".join(t for t in texts if t and t.strip())
         if not text and not attachments:
@@ -253,7 +151,7 @@ class DiscordChatExporterReader:
             text = "\n".join(
                 str(embed[key])
                 for part in parts
-                for embed in _dicts(part.get("embeds"))
+                for embed in dicts(part.get("embeds"))
                 for key in ("title", "description", "url")
                 if embed.get(key)
             )
@@ -287,14 +185,14 @@ class DiscordChatExporterReader:
         self, item: dict, message: NormalizedMessage
     ) -> Iterator[NormalizedMessage]:
         """Parse the reactions to a message. Their time isn't known, so it has the same."""
-        for reaction in _dicts(item.get("reactions")):
+        for reaction in dicts(item.get("reactions")):
             emoji = reaction.get("emoji") or {}
             name = emoji.get("name")
             if not name:
                 continue
             if emoji.get("id"):  # A custom one of a server, which is a picture
                 name = f":{name}:"
-            for user in _dicts(reaction.get("users")):
+            for user in dicts(reaction.get("users")):
                 if not user.get("name"):
                     continue
                 yield self._build_message(
@@ -310,7 +208,7 @@ class DiscordChatExporterReader:
     def _build_message(
         self, platform_id: str, channel_id: str, user: dict, **fields: Any
     ) -> NormalizedMessage:
-        identifier = self._identifier(user)
+        identifier = self._exports.identify(user)
         return NormalizedMessage(
             platform=Platform.DISCORD,
             platform_id=platform_id,
@@ -321,41 +219,16 @@ class DiscordChatExporterReader:
             **fields,
         )
     
-    def _identifier(self, user: dict) -> str:
-        """Return the username, in the way that data packages from Discord have it."""
-        name = self._normalize(str(user["name"]))
-        discriminator = str(user.get("discriminator") or "0000")
-        if user.get("isBot"):
-            # A webhook can have the name of anybody
-            if discriminator == "0000":
-                return f"bot-{user.get('id')}"
-        elif name == self.me.identifier:
-            return name
-        return name if discriminator in ("0000", "0") else f"{name}#{discriminator}"
-    
-    @staticmethod
-    def _parse_attachment(attachment: dict, folder: Path) -> AttachmentRef:
+    def _parse_attachment(self, attachment: dict) -> AttachmentRef:
         """Find the file of an attachment, or describe where it would be."""
-        url = str(attachment.get("url") or "")
-        # Never a path, as the name comes from somebody else
-        name = PureWindowsPath(str(attachment.get("fileName") or "")).name or "file"
-        if urlparse(url).scheme not in ("http", "https"):
-            # Relative to the JSON file, also if that was written on Windows
-            path = folder / url.replace("\\", "/")
-            if url and path.resolve().is_relative_to(folder.resolve()) and path.is_file():
-                return AttachmentRef(source_path=path, original_filename=name)
-        attachment_id = str(attachment.get("id"))
-        if not attachment_id.isdigit():
-            attachment_id = "unknown"
-        return AttachmentRef(
-            source_path=folder / "attachments" / attachment_id / name,
-            original_filename=name,
-        )
-
-
-def _dicts(items: Any) -> list[dict]:
-    """Return the usable items of a list, which may not be there."""
-    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+        name = attachment_name(attachment)
+        path = self._exports.find_attachment(attachment)
+        if path is None:
+            attachment_id = str(attachment.get("id"))
+            if not attachment_id.isdigit():
+                attachment_id = "unknown"
+            path = self.folder / "attachments" / attachment_id / name
+        return AttachmentRef(source_path=path, original_filename=name)
 
 
 def _display_name(user: dict) -> str:

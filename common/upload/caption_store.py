@@ -10,7 +10,12 @@ import threading
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from common.upload.details import can_merge, merge_descriptions, missing_lines
+from common.upload.details import (
+    can_merge,
+    correct_senders,
+    merge_descriptions,
+    missing_lines,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS captions (
@@ -67,10 +72,10 @@ class Saved(NamedTuple):
         """Whether someone changed the caption, other than by adding to it."""
         if current in (self.written, self.previous, self.original):
             return False
-        return (
-            not can_merge(current)
-            or merge_descriptions(self.written, [current]) != current
-        )
+        if not can_merge(current):
+            return True
+        merged = merge_descriptions(self.written, [current])
+        return merged != correct_senders(current)
 
 
 class CaptionStore:

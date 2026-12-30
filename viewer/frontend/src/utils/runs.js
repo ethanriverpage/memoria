@@ -275,7 +275,7 @@ function describeSuccess(run) {
 export const OUTPUT_GONE = 'The output is gone.';
 
 const UPLOAD_REASONS = {
-  immich_not_configured: "Immich isn't configured.",
+  immich_not_configured: "Immich isn't set up. Connect it in Settings.",
   immich_cli_missing: "The Immich command line tool isn't installed.",
   immich_auth_failed: 'Immich refused the connection. Check its address and key.',
   upload_failed: 'Immich reported an error. Check that it is running and has free space.',
@@ -389,7 +389,7 @@ export function describeCopies({ state, reason, counts, expected, started_at: st
     }
     return {
       title: `${moved.toLocaleString()} of ${countCopies(extra)} moved to the trash of Immich`,
-      detail: 'Check that the key may delete assets, and look for copies again.',
+      detail: 'Check that the key has the asset.delete permission, and look for copies again.',
       icon: 'alert',
     };
   }

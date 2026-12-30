@@ -212,6 +212,10 @@ def clear_data(
             # Only copies: the zips they are from are in the import folder
             shutil.rmtree(unpacked_exports_folder(), ignore_errors=True)
             delete_playable()
+            # Kept in a file of its own, with the key
+            immich = getattr(request.app.state, "immich", None)
+            if immich is not None:
+                immich.clear()
         except TimeoutError as e:
             raise HTTPException(
                 status_code=503,

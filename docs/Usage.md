@@ -16,6 +16,7 @@ Complete reference for using Memoria to process social media exports.
 | Control thread count | `./memoria.py /path/to/export --threads 8` |
 | Process exports in parallel | `./memoria.py --originals /exports --parallel` |
 | Open the [web interface](Web-Runs) | `./memoria.py serve` |
+| Start, list, follow and cancel [runs of the web interface](Web-Runs#on-the-command-line) | `./memoria.py runs` |
 | Tell the web interface that exports were moved | `./memoria.py update-paths OLD NEW` |
 
 ## Table of Contents
@@ -137,6 +138,10 @@ Set the log file verbosity level. Choices: `debug`, `info`. Default: `debug`.
 ```bash
 ./memoria.py /path/to/export --file-log-level info
 ```
+
+**`--data DIR`** and **`--no-record`**
+
+If you use the [web interface](Web-Runs#runs-of-the-command-line) on this computer, it lists this run when it is over. `--data` says which data folder it uses, and `--no-record` leaves the run out.
 
 **`--events-file PATH`**
 Append what the run is doing to a file, as one JSON object per line, so that another program can follow it. See [Run Events](Run-Events).

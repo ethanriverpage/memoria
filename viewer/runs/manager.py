@@ -3,6 +3,8 @@
 Every run is a detached process that uses the normal command line, so it goes on if
 the site stops. The site follows it through its events file and its processes, and
 finds both again after a restart.
+
+Runs that somebody started on the command line are only listed, once they are over.
 """
 
 import json
@@ -26,10 +28,11 @@ from common.runs.options import RUN_ID_VARIABLE, new_run_id
 from common.runs.registry import REPO_ROOT
 from common.runs.uploads import is_processed_output, list_upload_only_albums
 from viewer.db import get_db_path
+from viewer.immich import saved_variables
 from viewer.locks import Locked, file_lock
 from viewer.pipeline.coordinator import CONTACTS_FILE
 from viewer.processed import OutputLinker
-from viewer.runs import import_step
+from viewer.runs import command_line, import_step
 from viewer.runs import store as states
 from viewer.runs.errors import RunError
 from viewer.runs.exports import ExportError, ExportFolder
@@ -43,7 +46,7 @@ from viewer.runs.problems import (
 )
 from viewer.runs.processes import Process, ProcessListError, find_processes
 from viewer.runs.progress import EventPage, RunProgress, read_events
-from viewer.runs.store import Check, Run, RunStore, now
+from viewer.runs.store import Check, Run, RunStore, format_time, now
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +92,7 @@ CHECK_MESSAGES = {
     "did_not_start": "The check couldn't start.",
     "files_unreadable": "The site may not read some files of the output.",
     "immich_auth_failed": "Immich refused the key. Check it and its permissions.",
-    "immich_not_configured": "Immich isn't configured.",
+    "immich_not_configured": "Immich isn't set up. Connect it in Settings.",
     "immich_unavailable": "Immich didn't answer. Check that it is running.",
     "memory_unavailable": "The list of earlier uploads can't be read. Check "
     "UPLOAD_DATABASE_PATH.",
@@ -152,6 +155,14 @@ class RunsOff:
 
 def _set_aside(run: Run) -> Optional[int]:
     return run.progress["files"].get("set_aside") if run.progress else None
+
+
+def _state_of(finished: Dict[str, Any]) -> str:
+    """Return the state that the last event of a run stands for."""
+    return {
+        "succeeded": states.SUCCEEDED,
+        "interrupted": states.INTERRUPTED,
+    }.get(finished.get("status", ""), states.FAILED)
 
 
 class RunManager:
@@ -285,6 +296,8 @@ class RunManager:
 
     def _link(self, run: Run) -> None:
         output = self._output_of(run)
+        if run.command_output:
+            output = Path(run.command_output)
         # Files can be cut off if a run was stopped
         is_complete = run.state == states.SUCCEEDED or (
             run.state == states.FAILED and run.reason == "exports_failed"
@@ -578,6 +591,13 @@ class RunManager:
         self._require_immich()
         with self._lock:
             run = self._find(id)
+            if run.from_command_line:
+                raise RunError(
+                    409,
+                    "COMMAND_LINE_RUN",
+                    "This run was started on the command line. Check its output there, "
+                    "with --check-uploaded.",
+                )
             can_check = self._can_check(run)
             if can_check is None:
                 raise RunError(
@@ -617,6 +637,13 @@ class RunManager:
         self._require_immich()
         with self._lock:
             run = self._find(id)
+            if run.from_command_line:
+                raise RunError(
+                    409,
+                    "COMMAND_LINE_RUN",
+                    "This run was started on the command line. Look for copies there, "
+                    "with --find-copies.",
+                )
             can_check = self._can_check(run)
             if can_check is None:
                 raise RunError(
@@ -710,6 +737,8 @@ class RunManager:
 
     def _can_check(self, run: Run) -> Optional[str]:
         """Return "available" or "output_missing", or None if nothing was uploaded."""
+        if run.from_command_line:
+            return None  # Its output can have the files of other runs
         runs = self._db.runs_of(run.upload_of or run.id)
         if not run.is_over or not any(r.upload_result in _UPLOADED for r in runs):
             return None
@@ -725,7 +754,10 @@ class RunManager:
             return True  # It is there. The check says that it can't be read
 
     def _output_of(self, run: Run) -> Optional[Path]:
-        """Return the folder with the output of a run, or None if it has none."""
+        """Return the folder with the output of a run, or None if it has none.
+
+        Runs of the command line have none here, as others can share it.
+        """
         if run.upload_of and not run.output:
             return self._matched_folder(run.upload_of)
         if self._output is None or not run.output:
@@ -737,8 +769,8 @@ class RunManager:
             raise RunError(
                 409,
                 "IMMICH_NOT_CONFIGURED",
-                "Immich is not configured. Set IMMICH_INSTANCE_URL and "
-                "IMMICH_API_KEY, or process without uploading.",
+                "Immich isn't set up. Connect it in Settings, or process without "
+                "uploading.",
             )
 
     def recent(self, limit: int, before: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -1073,12 +1105,20 @@ class RunManager:
             "finished_at": run.finished_at,
             "process": run.process,
             "messages": self._describe_import(run),
-            "output": run.output if self._has_begun(run) else None,
+            "from_command_line": run.from_command_line,
+            "output": self._name_output(run) if self._has_begun(run) else None,
             "output_is_partial": self._has_begun(run)
             and run.is_over
             and not run.upload_of
             and run.state != states.SUCCEEDED,
         }
+
+    def _name_output(self, run: Run) -> Optional[str]:
+        if not run.command_output:
+            return None if run.from_command_line else run.output
+        # It can be anywhere, so only the whole path says where
+        path = run.command_output
+        return path if self._show_names else os.path.basename(path)
 
     @staticmethod
     def _has_begun(run: Run) -> bool:
@@ -1178,6 +1218,10 @@ class RunManager:
             if current and not self._is_between_parts(current):
                 self._look_after(current)
             self._delete_temporary_files()
+            try:
+                self._take_over_recorded()
+            except Exception:  # The queue has to go on
+                logger.exception("Can't list the runs of the command line")
         while not self._stopping:
             with self._lock:
                 run = self._current()
@@ -1411,6 +1455,8 @@ class RunManager:
         environment["MEMORIA_PARALLEL"] = "false"
         # The run has its own working folder, so relative paths would change
         settings = self._settings()
+        # The run reads the environment and .env itself, but not what the page saved
+        environment |= saved_variables(self._data, self._outside_settings())
         temporary = settings.get("PREPROCESSING_DIR")
         environment["PREPROCESSING_DIR"] = (
             os.path.abspath(temporary)
@@ -1424,6 +1470,11 @@ class RunManager:
 
     def _settings(self) -> Dict[str, str]:
         """Return the settings that a run gets. They hold the key: keep them inside."""
+        outside = self._outside_settings()
+        return {**outside, **saved_variables(self._data, outside)}
+
+    def _outside_settings(self) -> Dict[str, str]:
+        """Return the settings from the environment and .env, which always win."""
         from_file = read_dotenv_file(self._env_file) if self._env_file else {}
         return {**from_file, **os.environ}
 
@@ -1527,10 +1578,7 @@ class RunManager:
         if run.cancel_requested_at:
             self._finish(run, states.CANCELLED)
         elif finished:
-            state = {
-                "succeeded": states.SUCCEEDED,
-                "interrupted": states.INTERRUPTED,
-            }.get(finished.get("status", ""), states.FAILED)
+            state = _state_of(finished)
             reason = finished.get("reason")
             if state == states.INTERRUPTED:
                 reason = "stopped_from_outside"
@@ -1677,6 +1725,79 @@ class RunManager:
         self._link(self._find(run.id))
         if upload[0] in _UPLOADED and state != states.CANCELLED:
             self._add_check(run.upload_of or run.id)
+
+    def _take_over_recorded(self) -> None:
+        """List the runs of the command line that are over."""
+        for path in self._folder.glob(f"run_*/{command_line.RECORD_NAME}"):
+            folder = path.parent
+            if command_line.is_running(folder):
+                continue
+            is_listed = self._db.get(folder.name) is not None
+            if is_listed or self._add_recorded(folder):
+                path.unlink()
+            else:
+                shutil.rmtree(folder)
+
+    def _add_recorded(self, folder: Path) -> bool:
+        """List a run of the command line. Returns False if it isn't about this site."""
+        id = folder.name
+        record = command_line.read_record(folder)
+        page = read_events(folder / command_line.EVENTS_NAME, id)
+        started = page.events[0] if page.events else {}
+        names = started.get("exports")
+        # Exports elsewhere can have the same names as those of the site
+        if (
+            record is None
+            or started.get("type") != "run_started"
+            or not names
+            or record.folder != self._exports_root()
+        ):
+            return False
+        progress = RunProgress()
+        for event in page.events:
+            progress.add(event)
+        progress.close()
+
+        finished = progress.finished
+        state, reason = states.FAILED, "stopped_unexpectedly"
+        if finished:
+            state, reason = _state_of(finished), finished.get("reason")
+            if state == states.INTERRUPTED:
+                reason = "stopped_from_outside"
+            elif state == states.FAILED:
+                reason = reason or "exports_failed"
+        # The command line doesn't have to be told not to upload if Immich isn't set up
+        codes = {warning.get("code") for warning in progress.warnings}
+        upload = record.upload and "immich_not_configured" not in codes
+        result = progress.upload_result() if upload else ("not_requested", None)
+        start = format_time(datetime.fromisoformat(started["time"]))
+        end = format_time(datetime.fromisoformat(page.events[-1]["time"]))
+        run = self._db.add(
+            id,
+            names,
+            upload,
+            "",
+            state=state,
+            reason=reason,
+            created_at=start,
+            started_at=start,
+            process_started_at=start,
+            finished_at=end,
+            upload_result=result[0],
+            upload_reason=result[1],
+            events_end=page.next,
+            progress=progress.to_dict(),
+            from_command_line=True,
+            command_output=str(record.output) if record.output else None,
+        )
+        self._link(run)
+        return True
+
+    def _exports_root(self) -> Optional[Path]:
+        """Return the folder whose exports are listed."""
+        if self.exports:
+            return self.exports.root
+        return self.messages.root.resolve() if self.messages else None
 
     def _delete_temporary_files(self) -> None:
         """Delete what finished runs left in their own temporary folders."""

@@ -467,6 +467,44 @@ export async function syncFromWeaver() {
 }
 
 /**
+ * Get the settings for Immich. The key is never included.
+ *
+ * @returns {Promise<{enabled: boolean, message: string|null, configured: boolean,
+ *   url: string|null, concurrency: number, tag_platforms: boolean,
+ *   from_environment: string[]}>} `from_environment` has the names of those that can't be
+ *   changed here: url, key, concurrency and tag_platforms
+ */
+export async function getImmichSettings() {
+  return handleResponse(await fetch(`${API_BASE_URL}/immich`));
+}
+
+/**
+ * Connect to Immich. Fails if it doesn't accept the key, or the key may not do enough.
+ * @param {string|null} url - Null if the environment has it
+ */
+export async function connectImmich(url, key) {
+  return handleResponse(await fetch(`${API_BASE_URL}/immich`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, key }),
+  }));
+}
+
+/** @param {{concurrency?: number, tag_platforms?: boolean}} changes */
+export async function updateImmichSettings(changes) {
+  return handleResponse(await fetch(`${API_BASE_URL}/immich`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
+  }));
+}
+
+/** Forget the address and key of Immich. */
+export async function disconnectImmich() {
+  return handleResponse(await fetch(`${API_BASE_URL}/immich`, { method: 'DELETE' }));
+}
+
+/**
  * Get merge history entries.
  * @param {Object} options - Filter options
  * @param {number} options.offset - Pagination offset

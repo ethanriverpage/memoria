@@ -18,6 +18,7 @@ from uuid import uuid4
 from common.config.env import read_dotenv_file
 from common.runs.registry import REPO_ROOT
 from viewer.captions import status as states
+from viewer.immich import saved_variables
 from viewer.runs.manager import RunError
 
 _EXIT_SECONDS = 5.0
@@ -53,6 +54,7 @@ class CaptionJobs:
         """Whether the URL and key of Immich are set. Doesn't check them."""
         file = self._folder / ".env"
         settings = {**(read_dotenv_file(file) if file.is_file() else {}), **os.environ}
+        settings |= saved_variables(self._data, settings)
         return bool(
             settings.get("IMMICH_INSTANCE_URL") and settings.get("IMMICH_API_KEY")
         )
@@ -71,8 +73,7 @@ class CaptionJobs:
             raise RunError(
                 409,
                 "IMMICH_NOT_CONFIGURED",
-                "Immich is not configured. Set IMMICH_INSTANCE_URL and "
-                "IMMICH_API_KEY, then restart the site.",
+                "Immich isn't set up. Connect it in Settings.",
             )
         with self._lock:
             if self._is_busy():

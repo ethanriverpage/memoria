@@ -239,6 +239,7 @@ function FactsGroup({ run }) {
     <Group title="Details">
       {run.exports.length > 1 && <Row label="Exports" detail={run.exports.join(', ')} />}
       <Row label="Task" value={describeTask(run)} />
+      {run.from_command_line && <Row label="Started from" value="Command line" />}
       {run.upload_of && run.upload_of !== run.id && (
         <Row label="Uploads the output of" value={<RunLink id={run.upload_of}>The original run</RunLink>} />
       )}
